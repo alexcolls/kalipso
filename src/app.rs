@@ -2058,6 +2058,7 @@ mod tests {
             head: Some("abc".to_owned()),
             changes,
             bases: vec![(dir.join("sub/a.txt"), Some("one\ntwo\nthree\n".to_owned()))],
+            status: Vec::new(),
         };
         app.handle(Event::Git(Some(snapshot)));
         assert!(!app.git_running);
