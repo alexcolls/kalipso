@@ -114,7 +114,7 @@ pub struct Areas {
 }
 
 impl Areas {
-    pub fn compute(area: Rect, zoomed: Option<Focus>) -> Areas {
+    pub fn compute(area: Rect, zoomed: Option<Focus>, hide_files: bool) -> Areas {
         let [main, status] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
         let mut areas = Areas {
@@ -126,7 +126,7 @@ impl Areas {
             return areas;
         }
         let [files, editor, claude] = Layout::horizontal([
-            Constraint::Percentage(18),
+            Constraint::Percentage(if hide_files { 0 } else { 18 }),
             Constraint::Min(0),
             Constraint::Percentage(40),
         ])
@@ -430,6 +430,7 @@ pub struct App {
     tx: SyncSender<Event>,
     pub focus: Focus,
     pub zoom: bool,
+    pub hide_files: bool,
     pub areas: Areas,
     pub needs_draw: bool,
     pub should_quit: bool,
@@ -465,6 +466,7 @@ impl App {
             tx,
             focus: Focus::Files,
             zoom: false,
+            hide_files: false,
             areas: Areas::default(),
             needs_draw: true,
             should_quit: false,
@@ -987,6 +989,8 @@ impl App {
 
     fn set_focus(&mut self, pane: Focus) {
         self.focus = pane;
+        // Going to the files brings them back.
+        self.hide_files &= pane != Focus::Files;
     }
 
     fn on_key(&mut self, key: KeyEvent) {
@@ -1027,6 +1031,17 @@ impl App {
             && self.focus != Focus::Claude
         {
             self.find_file();
+            return true;
+        }
+        // Not in the Claude pane either, where Ctrl+B runs a command in the background.
+        if key.modifiers == KeyModifiers::CONTROL
+            && key.code == KeyCode::Char('b')
+            && self.focus != Focus::Claude
+        {
+            self.hide_files = !self.hide_files;
+            if self.hide_files && self.focus == Focus::Files {
+                self.focus = Focus::Editor;
+            }
             return true;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q') {
@@ -1509,7 +1524,11 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
-        self.areas = Areas::compute(frame.area(), self.zoom.then_some(self.focus));
+        self.areas = Areas::compute(
+            frame.area(),
+            self.zoom.then_some(self.focus),
+            self.hide_files,
+        );
         for pane in Focus::ALL {
             let area = self.areas.get(pane);
             if area.is_empty() {
@@ -1916,6 +1935,22 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_b_hides_the_files_and_going_to_them_brings_them_back() {
+        let mut app = test_app();
+        let ctrl_b = |app: &mut App| press(app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        ctrl_b(&mut app);
+        assert!(app.hide_files);
+        assert_eq!(app.focus, Focus::Editor, "focus leaves the hidden pane");
+        let areas = Areas::compute(Rect::new(0, 0, 100, 30), None, app.hide_files);
+        assert!(areas.files.is_empty());
+        app.handle(alt(KeyCode::Char('1')));
+        assert!(!app.hide_files);
+        app.focus = Focus::Claude;
+        ctrl_b(&mut app);
+        assert!(!app.hide_files, "Ctrl+B belongs to Claude in its pane");
+    }
+
+    #[test]
     fn alt_numbers_focus_the_panes() {
         let mut app = test_app();
         for (key, pane) in [
@@ -1931,7 +1966,7 @@ mod tests {
     #[test]
     fn zoom_gives_focused_pane_everything_except_the_status_line() {
         let area = Rect::new(0, 0, 100, 40);
-        let areas = Areas::compute(area, Some(Focus::Claude));
+        let areas = Areas::compute(area, Some(Focus::Claude), false);
         assert_eq!(areas.claude, Rect::new(0, 0, 100, 39));
         assert!(areas.files.is_empty() && areas.editor.is_empty());
     }
@@ -2671,7 +2706,7 @@ mod tests {
     #[test]
     fn click_focuses_the_pane_under_the_mouse() {
         let mut app = test_app();
-        app.areas = Areas::compute(Rect::new(0, 0, 100, 30), None);
+        app.areas = Areas::compute(Rect::new(0, 0, 100, 30), None, false);
         let claude = app.areas.claude;
         app.handle(Event::Input(TermEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),

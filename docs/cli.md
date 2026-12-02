@@ -27,6 +27,7 @@ These work everywhere, including inside the Claude pane.
 | Alt+←/→ | Files ↔ Editor ↔ Claude |
 | Alt+1/2/3 | Focus Files / Editor / Claude |
 | Alt+Z | Zoom the focused pane to full screen and back |
+| Ctrl+B | Hide / show the Files pane (not in the Claude pane, where Claude Code uses it). Going to Files shows it |
 | Alt+T / Alt+W | New / close a tab in the focused pane |
 | Alt+PgUp / Alt+PgDn | Previous / next tab |
 | Ctrl+Q | Quit |
