@@ -7,6 +7,7 @@ mod ide;
 mod lsp;
 mod search;
 mod term;
+mod update;
 
 use std::io::{self, IsTerminal, stdout};
 use std::path::PathBuf;
@@ -74,9 +75,16 @@ fn main() -> ExitCode {
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
-        let result = run(terminal, root);
+        let result = run(terminal, root.clone());
         release_terminal()?;
         result
+    });
+    let result = result.and_then(|reopen| {
+        if reopen {
+            update::reopen(&root)
+        } else {
+            Ok(())
+        }
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -98,7 +106,8 @@ fn release_terminal() -> io::Result<()> {
     )
 }
 
-fn run(terminal: &mut ratatui::DefaultTerminal, root: PathBuf) -> io::Result<()> {
+/// Runs until the user quits. True if they took an update, to open it once the terminal is released.
+fn run(terminal: &mut ratatui::DefaultTerminal, root: PathBuf) -> io::Result<bool> {
     let (tx, rx) = mpsc::sync_channel(CHANNEL_SIZE);
 
     let input_tx = tx.clone();
@@ -117,6 +126,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, root: PathBuf) -> io::Result<()>
     });
 
     thread::spawn(editor::syntax); // Slow to load, so have it ready before the first file opens.
+    update::watch(tx.clone());
 
     let mut app = App::new(root, tx);
     app.start_ide();
@@ -148,5 +158,5 @@ fn run(terminal: &mut ratatui::DefaultTerminal, root: PathBuf) -> io::Result<()>
             next_frame = Instant::now() + FRAME;
         }
     }
-    Ok(())
+    Ok(app.reopen)
 }
