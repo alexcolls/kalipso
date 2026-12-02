@@ -29,7 +29,8 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const CHECKPOINT_EVERY: usize = 256;
 /// Longer lines (minified bundles) render plain: syntect gets very slow on them.
 const MAX_HIGHLIGHT_LINE: usize = 4096;
-pub const SELECTION_BG: Color = Color::Rgb(60, 70, 95);
+/// Selected text swaps its colors, which reads well in any color scheme.
+pub const SELECTED: Modifier = Modifier::REVERSED;
 
 const PROPOSAL_HINTS: &str =
     "Proposed by Claude, editable.  Ctrl+S accept  Alt+W reject  Ctrl+Z/Y undo  Ctrl+F find";
@@ -900,6 +901,23 @@ pub fn syntax() -> &'static Syntax {
     })
 }
 
+/// The theme's base16 colors as the terminal's own, so code follows its color scheme.
+fn ansi(color: syntect::highlighting::Color) -> Color {
+    match (color.r, color.g, color.b) {
+        (0xc0, 0xc5, 0xce) => Color::Reset,
+        (0x65, 0x73, 0x7e) | (0x4f, 0x5b, 0x66) => Color::DarkGray,
+        (0xbf, 0x61, 0x6a) => Color::Red,
+        (0xd0, 0x87, 0x70) | (0xab, 0x79, 0x67) => Color::LightRed,
+        (0xeb, 0xcb, 0x8b) => Color::Yellow,
+        (0xa3, 0xbe, 0x8c) => Color::Green,
+        (0x96, 0xb5, 0xb4) => Color::Cyan,
+        (0x8f, 0xa1, 0xb3) => Color::Blue,
+        (0xb4, 0x8e, 0xad) => Color::Magenta,
+        (0xef, 0xf1, 0xf5) => Color::White,
+        (r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+
 /// The syntax for a language name or file extension, or plain text.
 pub fn syntax_for_token(token: &str) -> &'static SyntaxReference {
     let set = &syntax().set;
@@ -927,8 +945,7 @@ fn syntax_for(path: Option<&Path>, first_line: &str) -> &'static SyntaxReference
 }
 
 pub fn to_style(style: syntect::highlighting::Style) -> Style {
-    let fg = style.foreground;
-    let mut out = Style::new().fg(Color::Rgb(fg.r, fg.g, fg.b));
+    let mut out = Style::new().fg(ansi(style.foreground));
     if style.font_style.contains(FontStyle::BOLD) {
         out = out.add_modifier(Modifier::BOLD);
     }
@@ -1030,7 +1047,7 @@ pub fn render_line(
         }
         let mut style = runs.get(run).map_or(Style::new(), |r| r.1);
         if selected.is_some_and(|(start, end)| i >= start && i < end) {
-            style = style.bg(SELECTION_BG);
+            style = style.add_modifier(SELECTED);
         }
         let visible_from = display.max(x);
         let visible_to = (display + w).min(x + width);
@@ -1052,7 +1069,7 @@ pub fn render_line(
         && display >= x
         && display < x + width
     {
-        push(" ", Style::new().bg(SELECTION_BG));
+        push(" ", Style::new().add_modifier(SELECTED));
     }
     Line::from(spans)
 }

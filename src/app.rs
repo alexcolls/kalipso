@@ -12,12 +12,12 @@ use ratatui::buffer::Buffer as ScreenBuffer;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
 use crate::editor::{
-    self, Buffer, Doc, Editor, EditorCmd, Proposal, SELECTION_BG, col_to_display, render_line,
+    self, Buffer, Doc, Editor, EditorCmd, Proposal, SELECTED, col_to_display, render_line,
 };
 use crate::files::{self, FileTree, FilesCmd, safe_join};
 use crate::git;
@@ -394,7 +394,7 @@ fn read_selection(buffer: &mut ScreenBuffer, rect: Rect, a: (u16, u16), b: (u16,
         let mut skip = 0;
         for col in from..=to {
             let cell = &mut buffer[(col, row)];
-            cell.set_bg(SELECTION_BG);
+            cell.modifier.insert(SELECTED);
             if skip > 0 {
                 skip -= 1; // The second half of a wide character.
                 continue;
@@ -1550,6 +1550,7 @@ pub fn pane_block(pane: Focus, focused: bool) -> Block<'static> {
         )
     };
     Block::bordered()
+        .border_type(BorderType::Rounded)
         .border_style(border)
         .title(Span::styled(pane.title(), title))
 }
@@ -1582,6 +1583,7 @@ fn draw_modal(frame: &mut Frame, modal: &Modal) {
         height,
     };
     let block = Block::bordered()
+        .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(Color::Yellow))
         .title(Span::styled(
             format!(" {title} "),
@@ -2543,7 +2545,7 @@ mod tests {
             "first line\n日本語 wide\nthird",
             "clamped to the pane"
         );
-        assert_eq!(buffer[(6, 0)].style().bg, Some(SELECTION_BG));
+        assert!(buffer[(6, 0)].modifier.contains(SELECTED));
     }
 
     #[test]
