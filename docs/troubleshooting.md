@@ -30,7 +30,7 @@ local function kalipso_or(key, fallback)
   end)
 end
 
--- Do the same for the other arrows, and Alt+1-4 if you've bound them.
+-- Do the same for the other arrows, and Alt+1-3 if you've bound them.
 { key = 'LeftArrow', mods = 'ALT', action = kalipso_or('LeftArrow', act.ActivatePaneDirection 'Left') },
 ```
 
@@ -56,10 +56,11 @@ It needs an OpenGL driver, which some virtual machines lack. The log in
 
 It only runs in WSL terminals (or Git Bash, which hands over to WSL), not in PowerShell or cmd.
 
-## The agent can't be chosen / no chat opens
+## The Claude pane says Claude Code isn't installed
 
-No provider key is set. Export one from [AI providers](agents.md#providers) before starting
-kalipso-cli.
+kalipso-cli looks for `claude` on your `PATH`, then in `~/.local/bin`, then on your interactive
+shell's `PATH` (for nvm and similar). Type `y` to run Anthropic's installer there, or install
+[Claude Code](https://claude.com/claude-code) yourself and press Alt+T in the pane.
 
 ## F12 or F8 does nothing
 

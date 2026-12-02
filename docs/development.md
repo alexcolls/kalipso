@@ -4,9 +4,9 @@
 
 | Path | Contents |
 |---|---|
-| `src/` | kalipso-cli: `app` (UI and key handling), `chat`, `llm` (providers), `tools` (agent tools), `editor`, `files`, `git`, `lsp`, `term` (PTY and VT emulation), `main` |
+| `src/` | kalipso-cli: `app` (UI and key handling), `editor`, `files`, `git`, `lsp`, `term` (the Claude pane: PTY and VT emulation), `tools` (project search), `main` |
 | `desktop/` | The Kalipso program: bundle script, WezTerm config (`kalipso.lua`), launcher |
-| `tests/` | End-to-end and installer tests, plus mock LLM and language servers |
+| `tests/` | End-to-end and installer tests, plus a mock language server |
 | `install.sh`, `install.ps1`, `install-cli.sh` | Installers |
 | `docs/` | This documentation and its [web viewer](index.html) |
 
@@ -22,7 +22,7 @@ Rust 1.89 or newer.
 
 ```sh
 cargo test              # unit and integration tests, offline
-tests/e2e.sh            # drives the real binary in an isolated tmux, against tests/mock_llm.py and tests/mock_lsp.py
+tests/e2e.sh            # drives the real binary in an isolated tmux, with a fake claude and tests/mock_lsp.py
 tests/install.sh        # drives install-cli.sh and install.sh offline, with stubs for downloads and builds
 desktop/bundle.sh dev   # builds the Kalipso program for this OS into target/bundle, and checks it loads
 tests/install.ps1       # Windows only: drives install.ps1 against that bundle, then opens the program
@@ -30,17 +30,8 @@ tests/install.ps1       # Windows only: drives install.ps1 against that bundle, 
 
 All of these run in CI, with `cargo fmt --check` and `cargo clippy`.
 
-### Live tests
-
-Skipped by default. Some need no key; the rest make real, billed API calls:
-
-```sh
-cargo test -- --ignored live_openrouter_model_list live_claude_rejects   # no keys needed
-ANTHROPIC_API_KEY=... cargo test -- --ignored live_claude_tool
-OPENAI_API_KEY=... KALIPSO_TEST_MODEL=<model> cargo test -- --ignored live_openai_tool
-XAI_API_KEY=... KALIPSO_TEST_MODEL=<model> cargo test -- --ignored live_grok_tool
-OPENROUTER_API_KEY=... KALIPSO_TEST_MODEL=<model> cargo test -- --ignored live_openrouter_tool
-```
+Unit tests run `sh` in the Claude pane, and the e2e test a fake `claude`, so neither starts a real
+Claude session.
 
 ## Releasing
 

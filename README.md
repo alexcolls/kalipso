@@ -19,16 +19,16 @@ Kalipso is two separate programs that work well together:
 | | **Kalipso** | **kalipso-cli** |
 |---|---|---|
 | **What** | Desktop terminal: [WezTerm](https://wezterm.org) with [a curated config](https://github.com/alexcolls/wezterm-config), ten live-switchable themes and FiraCode Nerd Font | VS Code/Cursor-style IDE that runs entirely in a terminal |
-| **Includes** | Nothing else to install | Project files, multiple shells, an editor, git gutter, language servers, multi-chat with AI agents |
-| **AI** | n/a | Claude, OpenAI, Grok and OpenRouter with an API key, or Claude Code, Codex and Antigravity with your own plan |
+| **Includes** | Nothing else to install | Project files, an editor, git gutter, language servers, and Claude Code |
+| **AI** | n/a | [Claude Code](https://claude.com/claude-code), Opus 5.5 at xhigh effort |
 | **Platforms** | Linux x86_64, Apple silicon macOS, Windows x86_64 | Linux x86_64, Apple silicon macOS, Windows via WSL |
 
 ```
-┌ 1 Files ┬ 3 Editor ────────┬ 4 Chat ──┐
-│         │                  │          │
-│         ├ 2 Terminal ──────┤          │
-│         │                  │          │
-└─────────┴──────────────────┴──────────┘
+┌ 1 Files ┬ 2 Editor ────────┬ 3 Claude ───┐
+│         │                  │             │
+│         │                  │ > _         │
+│         │                  │             │
+└─────────┴──────────────────┴─────────────┘
 ```
 
 ## Quick start
@@ -51,20 +51,18 @@ On Linux and macOS, `install.sh` installs kalipso-cli too, and the Kalipso windo
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/alexcolls/kalipso/main/install-cli.sh | sh
-export ANTHROPIC_API_KEY=...     # or OPENAI_API_KEY, XAI_API_KEY, OPENROUTER_API_KEY
 kalipso-cli path/to/project
 ```
 
-Run an installer again to update. Press **Ctrl+Q** to quit, **Alt+4** then Enter to start a chat.
+Run an installer again to update. Press **Ctrl+Q** to quit, **Alt+3** for Claude, and `!` in Claude to
+run a shell command. Without Claude Code, the Claude pane offers Anthropic's installer.
 
 ## Highlights
 
-- **Four-pane workspace** with tabs: files, terminal, editor and chat, driven by Alt keys and the mouse.
-- **Multi-chat AI agents** (Code, Test, Review, Commit, Design) with per-action approval of file writes and commands.
-- **Editor** with undo/redo, find, go to line, git change gutter, and fuzzy file and text search.
+- **Three panes** with tabs: files, editor and Claude, driven by Alt keys and the mouse.
+- **Claude Code on the right**, started as Opus 5.5 at xhigh effort, in tabs. `!` runs shell commands, and everything else is Claude Code's own.
+- **Editor** with undo/redo, find, go to line, git change gutter, and fuzzy file and text search. Files Claude changes reload by themselves.
 - **Language servers** for Rust, Python, TypeScript, Go and C/C++: diagnostics and go to definition, started only with your consent.
-- **Private by default:** keys come from environment variables only, are never written to disk, and are stripped from commands and language servers.
-- **Resumable chats** with automatic compaction of long conversations.
 
 ## Documentation
 
@@ -75,16 +73,15 @@ Browse it at **<https://alexcolls.github.io/kalipso/>**, or read the Markdown in
 | [Installation](docs/installation.md) | Installers, manual and source installs, uninstalling |
 | [Kalipso desktop](docs/desktop.md) | The desktop program, keys, themes, platform notes |
 | [Using kalipso-cli](docs/cli.md) | Panes, every key binding, editor, search, copying |
-| [AI providers and agents](docs/agents.md) | Keys, agents, long chats, safety model, saved chats |
 | [Language servers](docs/language-servers.md) | Supported servers, consent, features |
 | [Troubleshooting](docs/troubleshooting.md) | Alt keys on macOS, WezTerm and tmux; Windows issues |
 | [Development](docs/development.md) | Layout, tests, releases, previewing the docs |
 
 ## Security
 
-There is no sandbox. **Approval is the security boundary**: an approved command can do anything your
-user account can, and files or command output may contain prompt injection. Read commands before you
-allow them. Details in [AI providers and agents](docs/agents.md#safety-model).
+The Claude pane is Claude Code, with your own settings and permission mode. Its permissions are the
+security boundary: kalipso-cli adds no sandbox around it. Language servers run project code, so each
+one asks before it starts.
 
 ## Status
 
@@ -95,7 +92,7 @@ tested by hand either. See [Kalipso desktop](docs/desktop.md#whats-been-tried).
 
 ```sh
 cargo test          # offline unit and integration tests
-tests/e2e.sh        # drives the real binary in tmux against mock servers
+tests/e2e.sh        # drives the real binary in tmux, with a fake claude and language server
 ```
 
 CI also runs `cargo fmt --check`, `cargo clippy` and the installer tests. See

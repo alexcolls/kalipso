@@ -5,27 +5,26 @@ kalipso-cli path/to/project              # defaults to the current folder
 cargo run --release -- path/to/project   # or from source
 ```
 
-**Ctrl+Q** quits. With unsaved changes, a running agent or an open Claude Code, Codex or Antigravity
-tab it asks first: `y` quits, Esc stays.
+**Ctrl+Q** quits. With unsaved changes it asks first: `y` quits, Esc stays. Claude sessions stop with
+it; `claude --resume` brings one back.
 
-To chat with an agent, press Alt+4 and Enter, and pick one. Claude Code, Codex and Antigravity sign in
-with your own plan ([details](agents.md#claude-code-codex-and-antigravity)); kalipso-cli's own agents
-need a key from [AI providers](agents.md#providers), set before you start.
+The Claude pane runs [Claude Code](https://claude.com/claude-code). If it isn't installed, the pane
+shows Anthropic's installer and runs it when you type `y`. Claude Code then asks you to log in, with
+your Claude plan or an API key. Kalipso never sees those credentials.
 
 ## Layout
 
-Four panes: **1 Files**, **2 Terminal**, **3 Editor**, **4 Chat**. Each pane can hold several tabs.
+Three panes: **1 Files**, **2 Editor**, **3 Claude**. The editor and Claude can hold several tabs.
 A click also focuses a pane. The status line always lists the focused pane's keys.
 
 ## Global keys
 
-These work everywhere, including inside the terminal pane.
+These work everywhere, including inside the Claude pane.
 
 | Key | Action |
 |---|---|
-| Alt+←/→ | Files ↔ Editor/Terminal ↔ Chat |
-| Alt+↑/↓ | Editor ↕ Terminal |
-| Alt+1/2/3/4 | Focus Files / Terminal / Editor / Chat |
+| Alt+←/→ | Files ↔ Editor ↔ Claude |
+| Alt+1/2/3 | Focus Files / Editor / Claude |
 | Alt+Z | Zoom the focused pane to full screen and back |
 | Alt+T / Alt+W | New / close a tab in the focused pane |
 | Alt+PgUp / Alt+PgDn | Previous / next tab |
@@ -36,8 +35,7 @@ If these don't arrive, see [Troubleshooting](troubleshooting.md).
 ## Finding things
 
 **Ctrl+P** finds a file by fuzzy name and **Alt+F** searches the project's text, from anywhere except
-the terminal pane and Claude Code, Codex or Antigravity tabs, where those keys belong to the program.
-Search skips gitignored and private files.
+the Claude pane, where those keys belong to Claude Code. Search skips gitignored and private files.
 
 ## Files pane
 
@@ -76,34 +74,27 @@ Cmd+V on macOS) for text from other programs.
 The gutter marks lines that differ from git's HEAD: green added, yellow changed, red for deleted
 lines. Binary files, files over 64 MB and anything that isn't a regular file won't open.
 
-## Terminal pane
+Files that Claude changes reload by themselves within a second, unless you have unsaved changes in
+them: then the editor says so, and Ctrl+R reloads.
 
-Every other key goes to the shell. Alt+S enters scroll mode, where Esc or `q` leaves and the wheel
-scrolls.
+## Claude pane
 
-## Chat pane
+Each tab runs [Claude Code](https://claude.com/claude-code) in the project folder, as
+`claude --model claude-opus-5-5 --effort xhigh`. Everything is Claude Code's own: `!` runs a shell
+command, `/model` and `/effort` change the model and effort for that session, Shift+Tab cycles the
+permission mode, and Esc interrupts.
 
-Alt+T starts a chat, as does Enter when none is open. Pick Claude Code, Codex or Antigravity to run
-that vendor's CLI with your own plan, or one of kalipso-cli's agents, then a provider if you've set
-several keys. In an agent's chat, Enter sends, Ctrl+J adds a line, Esc stops the agent, PgUp/PgDn
-scroll.
-
-| Command | Effect |
-|---|---|
-| `/model` | Switch model within the provider |
-| `/compact` | Summarize the conversation now |
-| `/copy` | Copy the last reply |
-
-More in [AI providers and agents](agents.md).
+Every key goes to Claude except the global keys above and Alt+S, which enters scroll mode (Esc or `q`
+leaves). Ctrl+J or `\` then Enter adds a line; Shift+Enter can't reach Claude through kalipso-cli.
+Alt+T is Kalipso's new tab, so it doesn't toggle thinking.
 
 ## Copying
 
-Drag in the terminal or chat pane to copy what's on screen, or use `/copy` for the whole last reply.
+Drag in the Claude pane to copy what's on screen, or use Claude Code's `/copy` for the whole last reply.
 kalipso-cli captures the mouse, so hold Shift for your terminal's own selection, which runs across all
 panes.
 
 ## Not built yet
 
-Completion, hover and rename from language servers, editor splits, multi-cursor, custom agents, MCP,
-a settings UI, in-app API key entry, mouse forwarding to programs in the terminal pane, full Markdown
-rendering, and a Vim mode.
+Completion, hover and rename from language servers, editor splits, multi-cursor, a settings UI, mouse
+forwarding to the Claude pane, sending the editor's selection to Claude, and a Vim mode.
