@@ -14,7 +14,8 @@ your Claude plan or an API key. Kalipso never sees those credentials.
 
 ## Layout
 
-Three panes: **1 Files**, **2 Editor**, **3 Claude**. The editor and Claude can hold several tabs.
+Three panes: **1 Files**, **2 Editor**, **3 Claude**. Each has tabs: Files, Changes and History on
+the left, open files in the editor, and Claude sessions on the right.
 A click also focuses a pane. The status line always lists the focused pane's keys, and the git
 branch on the right. Colors come from your terminal's color scheme, so they follow Kalipso's themes.
 
@@ -52,6 +53,21 @@ the Claude pane, where those keys belong to Claude Code. Search skips gitignored
 | `R` | Refresh |
 
 In a git repository, `M` marks changed files, `A` new ones, and `•` folders with changes inside.
+
+The pane has three tabs: **Files**, **Changes** and **History**. Switch with Alt+PgUp / Alt+PgDn or
+a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
+
+- **Changes** lists every changed file with its `git status --short` letters.
+- **History** shows the commits on every branch, remote branch and tag, with git's branch graph.
+
+Diffs and commits open in one read-only editor tab, which each new one replaces.
+
+| Tab | Key | Action |
+|---|---|---|
+| Changes | Enter or click | Show the diff against HEAD, or open the file if it's new |
+| Changes | `o` | Open the file |
+| History | Enter or click | Show the commit and its diff |
+| History | `R` | Reload |
 
 ## Editor
 
