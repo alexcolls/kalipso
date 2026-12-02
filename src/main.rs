@@ -4,8 +4,8 @@ mod editor;
 mod files;
 mod git;
 mod lsp;
+mod search;
 mod term;
-mod tools;
 
 use std::io::{self, IsTerminal, stdout};
 use std::path::PathBuf;

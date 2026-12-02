@@ -17,7 +17,15 @@ use serde_json::{Value, json};
 
 use crate::app::Event;
 use crate::editor::{Doc, write_atomic};
-use crate::tools;
+
+/// Removed from language servers' environment: they run code from the project.
+const SECRET_VARS: [&str; 5] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "XAI_API_KEY",
+    "OPENROUTER_API_KEY",
+];
 
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const STDERR_TAIL_BYTES: usize = 2000;
@@ -304,7 +312,7 @@ struct Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        tools::kill_group(self.child.id()); // Servers start helpers, like cargo check.
+        kill_group(self.child.id()); // Servers start helpers, like cargo check.
         let _ = self.child.wait();
     }
 }
@@ -540,7 +548,7 @@ impl Servers {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        for var in tools::SECRET_VARS {
+        for var in SECRET_VARS {
             builder.env_remove(var);
         }
         let mut child = builder.spawn().map_err(|err| {
@@ -698,6 +706,14 @@ impl Servers {
     pub fn on_exit(&mut self, server: usize) -> bool {
         self.failed.insert(server);
         self.clients.remove(&server).is_some()
+    }
+}
+
+fn kill_group(pid: u32) {
+    // SAFETY: kill has no memory effects. The child leads its own group (process_group(0)),
+    // so the negative pid only reaches that command and anything it started.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
     }
 }
 

@@ -1,4 +1,4 @@
-//! Project-wide text search, and process helpers for language servers.
+//! Project-wide text search. Gitignored files and files that may hold secrets are skipped.
 
 use std::fs;
 use std::path::{Component, Path};
@@ -8,15 +8,6 @@ use ignore::gitignore::Gitignore;
 
 const SEARCH_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const SEARCH_MAX_LINE_CHARS: usize = 300;
-
-/// Removed from language servers' environment: they run code from the project.
-pub const SECRET_VARS: [&str; 5] = [
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "OPENAI_API_KEY",
-    "XAI_API_KEY",
-    "OPENROUTER_API_KEY",
-];
 
 fn is_secret_name(name: &str) -> bool {
     let lower = name.to_lowercase();
@@ -126,14 +117,6 @@ pub fn search_files(
         }
     }
     (hits, false)
-}
-
-pub fn kill_group(pid: u32) {
-    // SAFETY: kill has no memory effects. The child leads its own group (process_group(0)),
-    // so the negative pid only reaches that command and anything it started.
-    unsafe {
-        libc::kill(-(pid as i32), libc::SIGKILL);
-    }
 }
 
 #[cfg(test)]

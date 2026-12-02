@@ -19,8 +19,8 @@ use crate::editor::{self, Buffer, Editor, EditorCmd, SELECTION_BG, col_to_displa
 use crate::files::{self, FileTree, FilesCmd, safe_join};
 use crate::git;
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
+use crate::search;
 use crate::term::Terminals;
-use crate::tools;
 
 const MAX_SEARCH_HITS: usize = 1000;
 /// Seconds between checks of git's state.
@@ -48,7 +48,7 @@ pub enum Event {
     },
     SearchDone {
         query: String,
-        hits: Vec<tools::SearchHit>,
+        hits: Vec<search::SearchHit>,
         more: bool,
     },
 }
@@ -586,12 +586,12 @@ impl App {
         self.message = Some(format!("Searching for {query}..."));
         let (tx, root, query) = (self.tx.clone(), self.root.clone(), query.to_owned());
         thread::spawn(move || {
-            let (hits, more) = tools::search_files(&root, &root, &pattern, MAX_SEARCH_HITS);
+            let (hits, more) = search::search_files(&root, &root, &pattern, MAX_SEARCH_HITS);
             let _ = tx.send(Event::SearchDone { query, hits, more });
         });
     }
 
-    fn on_search_done(&mut self, query: String, hits: Vec<tools::SearchHit>, more: bool) {
+    fn on_search_done(&mut self, query: String, hits: Vec<search::SearchHit>, more: bool) {
         self.needs_draw = true;
         self.message = None;
         if hits.is_empty() {

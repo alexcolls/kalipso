@@ -4,7 +4,7 @@
 
 | Path | Contents |
 |---|---|
-| `src/` | kalipso-cli: `app` (UI and key handling), `editor`, `files`, `git`, `lsp`, `term` (the Claude pane: PTY and VT emulation), `tools` (project search), `main` |
+| `src/` | kalipso-cli: `app` (UI and key handling), `editor`, `files`, `git`, `lsp`, `term` (the Claude pane: PTY and VT emulation), `search` (project search), `main` |
 | `desktop/` | The Kalipso program: bundle script, WezTerm config (`kalipso.lua`), launcher |
 | `tests/` | End-to-end and installer tests, plus a mock language server |
 | `install.sh`, `install.ps1`, `install-cli.sh` | Installers |
