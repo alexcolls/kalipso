@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
 use std::thread;
 
@@ -12,24 +12,27 @@ use ratatui::buffer::Buffer as ScreenBuffer;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
-use crate::chat::{AGENTS, ChatCmd, ChatEvent, Chats, EditorContext, ModelsFor, Resumable};
-use crate::editor::{self, Buffer, Editor, EditorCmd, SELECTION_BG, col_to_display, render_line};
+use crate::editor::{
+    self, Buffer, Doc, Editor, EditorCmd, Proposal, SELECTED, col_to_display, render_line,
+};
 use crate::files::{self, FileTree, FilesCmd, safe_join};
 use crate::git;
-use crate::llm::{ModelInfo, Provider};
+use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
+use crate::search;
 use crate::term::Terminals;
-use crate::tools;
-use crate::vendors::{VENDORS, Vendor};
 
-/// The most selected text sent along with a chat message.
-const MAX_CONTEXT_BYTES: usize = 32 * 1024;
 const MAX_SEARCH_HITS: usize = 1000;
 /// Seconds between checks of git's state.
 const GIT_CHECK_EVERY: u32 = 2;
+/// The tabs of the Files pane, and the indexes of the git ones.
+const LEFT_TABS: [&str; 3] = ["Files", "Changes", "History"];
+const CHANGES: usize = 1;
+const HISTORY: usize = 2;
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -42,17 +45,10 @@ pub enum Event {
     PtyExit {
         id: u64,
     },
-    Chat {
-        chat: u64,
-        generation: u64,
-        event: ChatEvent,
-    },
-    Models {
-        provider: Provider,
-        purpose: ModelsFor,
-        result: Result<Vec<ModelInfo>, String>,
-    },
     Git(Option<git::Snapshot>),
+    /// The checked-out branch, for the status line.
+    Branch(Option<String>),
+    History(Option<Vec<git::LogLine>>),
     Lsp {
         server: usize,
         message: serde_json::Value,
@@ -63,26 +59,34 @@ pub enum Event {
     },
     SearchDone {
         query: String,
-        hits: Vec<tools::SearchHit>,
+        hits: Vec<search::SearchHit>,
         more: bool,
     },
+    /// A tool call from a Claude connected to the editor, for `App::on_ide` to answer.
+    Ide {
+        client: u64,
+        call: Value,
+        tool: String,
+        input: Value,
+    },
+    IdeGone(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Focus {
     Files,
-    Terminal,
     Editor,
-    Chat,
+    Claude,
 }
 
 impl Focus {
+    const ALL: [Focus; 3] = [Focus::Files, Focus::Editor, Focus::Claude];
+
     fn title(self) -> &'static str {
         match self {
             Focus::Files => " 1 Files ",
-            Focus::Terminal => " 2 Terminal ",
-            Focus::Editor => " 3 Editor ",
-            Focus::Chat => " 4 Chat ",
+            Focus::Editor => " 2 Editor ",
+            Focus::Claude => " 3 Claude ",
         }
     }
 }
@@ -95,15 +99,12 @@ pub enum Dir {
     Down,
 }
 
-/// Where a directional move lands. `middle` is the Editor or Terminal, whichever
-/// was focused last, so moving out of the middle column and back is reversible.
-pub fn neighbor(from: Focus, dir: Dir, middle: Focus) -> Focus {
+/// Where a directional move lands. The panes sit in one row.
+pub fn neighbor(from: Focus, dir: Dir) -> Focus {
     match (from, dir) {
-        (Focus::Files, Dir::Right) | (Focus::Chat, Dir::Left) => middle,
-        (Focus::Editor | Focus::Terminal, Dir::Left) => Focus::Files,
-        (Focus::Editor | Focus::Terminal, Dir::Right) => Focus::Chat,
-        (Focus::Editor, Dir::Down) => Focus::Terminal,
-        (Focus::Terminal, Dir::Up) => Focus::Editor,
+        (Focus::Files, Dir::Right) | (Focus::Claude, Dir::Left) => Focus::Editor,
+        (Focus::Editor, Dir::Left) => Focus::Files,
+        (Focus::Editor, Dir::Right) => Focus::Claude,
         (same, _) => same,
     }
 }
@@ -112,14 +113,13 @@ pub fn neighbor(from: Focus, dir: Dir, middle: Focus) -> Focus {
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Areas {
     pub files: Rect,
-    pub terminal: Rect,
     pub editor: Rect,
-    pub chat: Rect,
+    pub claude: Rect,
     pub status: Rect,
 }
 
 impl Areas {
-    pub fn compute(area: Rect, zoomed: Option<Focus>) -> Areas {
+    pub fn compute(area: Rect, zoomed: Option<Focus>, hide_files: bool) -> Areas {
         let [main, status] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
         let mut areas = Areas {
@@ -130,20 +130,16 @@ impl Areas {
             *areas.get_mut(pane) = main;
             return areas;
         }
-        let [files, middle, chat] = Layout::horizontal([
-            Constraint::Percentage(18),
+        let [files, editor, claude] = Layout::horizontal([
+            Constraint::Percentage(if hide_files { 0 } else { 18 }),
             Constraint::Min(0),
-            Constraint::Percentage(30),
+            Constraint::Percentage(40),
         ])
         .areas(main);
-        let [editor, terminal] =
-            Layout::vertical([Constraint::Percentage(65), Constraint::Percentage(35)])
-                .areas(middle);
         Areas {
             files,
-            terminal,
             editor,
-            chat,
+            claude,
             status,
         }
     }
@@ -151,24 +147,22 @@ impl Areas {
     pub fn get(&self, pane: Focus) -> Rect {
         match pane {
             Focus::Files => self.files,
-            Focus::Terminal => self.terminal,
             Focus::Editor => self.editor,
-            Focus::Chat => self.chat,
+            Focus::Claude => self.claude,
         }
     }
 
     fn get_mut(&mut self, pane: Focus) -> &mut Rect {
         match pane {
             Focus::Files => &mut self.files,
-            Focus::Terminal => &mut self.terminal,
             Focus::Editor => &mut self.editor,
-            Focus::Chat => &mut self.chat,
+            Focus::Claude => &mut self.claude,
         }
     }
 
     pub fn pane_at(&self, column: u16, row: u16) -> Option<Focus> {
         let pos = Position::new(column, row);
-        [Focus::Files, Focus::Terminal, Focus::Editor, Focus::Chat]
+        Focus::ALL
             .into_iter()
             .find(|&pane| self.get(pane).contains(pos))
     }
@@ -229,11 +223,6 @@ pub enum Then {
     Find,
     GoToLine,
     Quit,
-    CloseChat(u64),
-    ChatAgent(Vec<Resumable>),
-    ChatProvider(usize),
-    ChatModel(usize, Provider),
-    SwitchModel(u64),
     OpenFile,
     SearchProject,
     OpenMatch(String),
@@ -329,6 +318,52 @@ fn fuzzy_score(item: &str, query: &str) -> Option<i64> {
     Some(score * 16 - item.chars().count() as i64)
 }
 
+/// How Claude Code refers to a file, and to lines in it when some are selected.
+fn mention(path: &str, selection: Option<(editor::Pos, editor::Pos)>) -> String {
+    let Some((start, end)) = selection else {
+        return format!("@{path}");
+    };
+    // A selection ending at the start of a line doesn't take that line.
+    let last = if end.col == 0 { end.line - 1 } else { end.line };
+    if last == start.line {
+        format!("@{path}#L{}", start.line + 1)
+    } else {
+        format!("@{path}#L{}-{}", start.line + 1, last + 1)
+    }
+}
+
+/// The checked-out branch, or `None` when HEAD is detached or this isn't a repository.
+fn branch(root: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["symbolic-ref", "--short", "-q", "HEAD"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
+/// A tool result holding `value` as JSON text, as Claude expects.
+fn json_text(value: Value) -> Value {
+    ide::texts(&[&value.to_string()])
+}
+
+/// `path` as a file:// URI.
+fn uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
+                uri.push(byte as char)
+            }
+            _ => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
+}
+
 /// Indexes of the items matching `filter`, best first. Ties keep the original order.
 fn rank(items: &[String], filter: &str) -> Vec<usize> {
     let mut scored: Vec<(i64, usize)> = items
@@ -347,7 +382,7 @@ enum Retry {
     Problems,
 }
 
-/// A mouse selection over what's on screen in the terminal or chat pane.
+/// A mouse selection over what's on screen in the Claude pane.
 struct TextSelection {
     pane: Focus,
     start: (u16, u16),
@@ -379,7 +414,7 @@ fn read_selection(buffer: &mut ScreenBuffer, rect: Rect, a: (u16, u16), b: (u16,
         let mut skip = 0;
         for col in from..=to {
             let cell = &mut buffer[(col, row)];
-            cell.set_bg(SELECTION_BG);
+            cell.modifier.insert(SELECTED);
             if skip > 0 {
                 skip -= 1; // The second half of a wide character.
                 continue;
@@ -399,16 +434,19 @@ pub struct App {
     pub root: PathBuf,
     tx: SyncSender<Event>,
     pub focus: Focus,
-    /// Last focused of Editor/Terminal, see [`neighbor`].
-    pub middle: Focus,
     pub zoom: bool,
+    pub hide_files: bool,
     pub areas: Areas,
     pub needs_draw: bool,
     pub should_quit: bool,
     pub files: FileTree,
+    /// Which of [`LEFT_TABS`] the Files pane shows.
+    pub left: usize,
+    left_tabs: TabHits,
+    pub changes: files::List,
+    pub history: files::List,
     pub editor: Editor,
-    pub terminals: Terminals,
-    pub chats: Chats,
+    pub claude: Terminals,
     pub servers: Servers,
     pub modal: Option<Modal>,
     /// Shown in the status line until the next key press.
@@ -418,24 +456,37 @@ pub struct App {
     last_search: String,
     ticks: u32,
     git_running: bool,
+    /// Whether the last check found a repository, and its HEAD.
+    repo: bool,
+    head: Option<String>,
+    history_running: bool,
+    /// The HEAD when the history was last read, to notice commits.
+    history_head: Option<String>,
     pending_retry: Option<Retry>,
     /// Where the user was when they asked for a definition.
     definition_asked: Option<(usize, u64, editor::Pos)>,
+    ide: Option<Ide>,
+    branch: Option<String>,
+    /// What Claude was last told is selected.
+    told_selection: Option<(PathBuf, editor::Pos, editor::Pos)>,
 }
 
 impl App {
     pub fn new(root: PathBuf, tx: SyncSender<Event>) -> App {
         App {
             files: FileTree::new(root.clone()),
+            left: 0,
+            left_tabs: TabHits::default(),
+            changes: files::List::default(),
+            history: files::List::default(),
             editor: Editor::default(),
-            terminals: Terminals::new(root.clone(), tx.clone()),
-            chats: Chats::new(root.clone(), tx.clone()),
+            claude: Terminals::new(root.clone(), tx.clone()),
             servers: Servers::new(root.clone(), tx.clone()),
             root,
             tx,
             focus: Focus::Files,
-            middle: Focus::Editor,
             zoom: false,
+            hide_files: false,
             areas: Areas::default(),
             needs_draw: true,
             should_quit: false,
@@ -446,9 +497,250 @@ impl App {
             last_search: String::new(),
             ticks: 0,
             git_running: false,
+            repo: false,
+            head: None,
+            history_running: false,
+            history_head: None,
             pending_retry: None,
             definition_asked: None,
+            ide: None,
+            branch: None,
+            told_selection: None,
         }
+    }
+
+    /// Lets the Claude tabs see and change what's in the editor.
+    pub fn start_ide(&mut self) {
+        match Ide::start(&self.root, &ide::lock_dir(), self.tx.clone()) {
+            Ok(ide) => {
+                self.claude.env = ide.env();
+                self.ide = Some(ide);
+            }
+            // Claude still works, just without seeing the editor.
+            Err(err) => self.message = Some(format!("Claude can't connect to the editor: {err}")),
+        }
+    }
+
+    /// Answers a tool call from Claude.
+    fn on_ide(&mut self, client: u64, call: Value, tool: &str, input: Value) {
+        self.needs_draw = true;
+        let file = self.root.join(input["filePath"].as_str().unwrap_or(""));
+        let open = self
+            .editor
+            .docs
+            .iter()
+            .position(|doc| !doc.is_proposal() && doc.path.as_deref() == Some(&file));
+        let not_open =
+            json!({"success": false, "message": format!("Document not open: {}", file.display())});
+        let result = match tool {
+            "openFile" => match self.editor.open(&file) {
+                Ok(()) => ide::texts(&[&format!("Opened file: {}", file.display())]),
+                Err(err) => ide::texts(&[&format!("Can't open {}: {err}", file.display())]),
+            },
+            "openDiff" => return self.open_diff(client, call, &input),
+            "getCurrentSelection" | "getLatestSelection" => json_text(
+                self.selection()
+                    .map(|mut selection| {
+                        selection["success"] = true.into();
+                        selection
+                    })
+                    .unwrap_or(json!({"success": false, "message": "No active editor found"})),
+            ),
+            "getOpenEditors" => {
+                let tabs: Vec<Value> = (self.editor.docs.iter().enumerate())
+                    .filter(|(_, doc)| !doc.is_proposal())
+                    .filter_map(|(index, doc)| {
+                        Some(json!({
+                            "uri": uri(doc.path.as_ref()?),
+                            "isActive": index == self.editor.active,
+                            "label": doc.title(),
+                            "isDirty": doc.buf.is_dirty(),
+                        }))
+                    })
+                    .collect();
+                json_text(json!({ "tabs": tabs }))
+            }
+            "getWorkspaceFolders" => {
+                let name = self.root.file_name().unwrap_or_default().to_string_lossy();
+                let folder = json!({"name": name, "uri": uri(&self.root), "path": self.root});
+                json_text(json!({"success": true, "folders": [folder], "rootPath": self.root}))
+            }
+            "getDiagnostics" => {
+                let wanted = input["uri"].as_str();
+                let files: Vec<Value> = (self.editor.diagnostics.iter())
+                    .filter(|(path, _)| wanted.is_none_or(|wanted| wanted == uri(path)))
+                    .map(|(path, problems)| {
+                        let problems: Vec<Value> = problems
+                            .iter()
+                            .map(|problem| {
+                                let at = json!({"line": problem.line, "character": 0});
+                                let severity = ["Error", "Warning", "Information", "Hint"]
+                                    [(problem.severity.clamp(1, 4) - 1) as usize];
+                                json!({
+                                    "message": problem.message,
+                                    "severity": severity,
+                                    "range": {"start": at, "end": at},
+                                    "source": "kalipso",
+                                })
+                            })
+                            .collect();
+                        json!({"uri": uri(path), "diagnostics": problems})
+                    })
+                    .collect();
+                json_text(Value::Array(files))
+            }
+            "checkDocumentDirty" => json_text(match open {
+                Some(index) => json!({
+                    "success": true,
+                    "filePath": file,
+                    "isDirty": self.editor.docs[index].buf.is_dirty(),
+                    "isUntitled": false,
+                }),
+                None => not_open,
+            }),
+            "saveDocument" => json_text(match open {
+                Some(index) => {
+                    let active = std::mem::replace(&mut self.editor.active, index);
+                    // Not over changes made on disk since it was opened: those may be Claude's.
+                    let saved = matches!(self.editor.save(), EditorCmd::None);
+                    self.editor.active = active;
+                    let message = if saved {
+                        "Saved"
+                    } else {
+                        "Not saved: the file changed on disk, or can't be written"
+                    };
+                    json!({"success": saved, "filePath": file, "saved": saved, "message": message})
+                }
+                None => not_open,
+            }),
+            // Claude closes a proposal it got its answer for elsewhere, so the call needs no reply.
+            "close_tab" => {
+                let tab = input["tab_name"].as_str().unwrap_or("");
+                self.editor
+                    .take_proposals(|p| p.client == client && p.tab == tab);
+                ide::texts(&["TAB_CLOSED"])
+            }
+            "closeAllDiffTabs" => {
+                let closed = self.editor.take_proposals(|p| p.client == client).len();
+                ide::texts(&[&format!("CLOSED_{closed}_DIFF_TABS")])
+            }
+            _ => {
+                if let Some(ide) = &self.ide {
+                    ide.reply_error(client, call, -32601, &format!("Tool not found: {tool}"));
+                }
+                return;
+            }
+        };
+        if let Some(ide) = &self.ide {
+            ide.reply(client, call, result);
+        }
+    }
+
+    /// Shows a change Claude proposes. The call is answered when the user accepts or rejects it.
+    fn open_diff(&mut self, client: u64, call: Value, input: &Value) {
+        let text = |key: &str| input[key].as_str().unwrap_or("");
+        let tab = text("tab_name").to_owned();
+        let replaced = self
+            .editor
+            .take_proposals(|p| p.client == client && p.tab == tab);
+        self.answer(replaced, false);
+        let path = self.root.join(text("new_file_path"));
+        let current = fs::read_to_string(self.root.join(text("old_file_path"))).unwrap_or_default();
+        let proposal = Proposal { client, tab, call };
+        self.editor
+            .open_proposal(proposal, &path, &current, text("new_file_contents"));
+        self.message = Some(format!(
+            "Claude proposes a change to {}: Ctrl+S in the editor accepts it, Alt+W rejects it.",
+            self.display_path(&path)
+        ));
+    }
+
+    /// Closes the proposal in the editor's active tab, and tells Claude the answer.
+    fn resolve_proposal(&mut self, accepted: bool) {
+        let Some(open) = self.editor.docs.get(self.editor.active) else {
+            return;
+        };
+        let Some(Proposal { client, tab, .. }) = &open.proposal else {
+            return;
+        };
+        let (client, tab) = (*client, tab.clone());
+        let docs = self
+            .editor
+            .take_proposals(|p| p.client == client && p.tab == tab);
+        self.answer(docs, accepted);
+    }
+
+    /// Answers the openDiff calls of closed proposals. Claude writes an accepted file itself.
+    fn answer(&self, docs: Vec<Doc>, accepted: bool) {
+        let Some(ide) = &self.ide else {
+            return;
+        };
+        for doc in docs {
+            let contents = doc.contents();
+            let Some(proposal) = doc.proposal else {
+                continue;
+            };
+            let result = if accepted {
+                ide::texts(&["FILE_SAVED", &contents])
+            } else {
+                ide::texts(&["DIFF_REJECTED", &proposal.tab])
+            };
+            ide.reply(proposal.client, proposal.call, result);
+        }
+    }
+
+    /// The active file's selection, or its cursor, as Claude's IDE protocol describes them.
+    fn selection(&self) -> Option<Value> {
+        let doc = self.editor.docs.get(self.editor.active)?;
+        let path = doc.path.as_ref()?;
+        let cursor = doc.buf.cursor;
+        let (start, end) = doc.buf.selection().unwrap_or((cursor, cursor));
+        let at = |pos: editor::Pos| json!({"line": pos.line, "character": pos.col});
+        Some(json!({
+            "text": doc.buf.selected_text().unwrap_or_default(),
+            "filePath": path,
+            "fileUrl": uri(path),
+            "selection": {"start": at(start), "end": at(end), "isEmpty": start == end},
+        }))
+    }
+
+    /// Tells Claude when the cursor or selection moves.
+    fn tell_selection(&mut self) {
+        let Some(ide) = &self.ide else {
+            return;
+        };
+        let Some(doc) = self.editor.docs.get(self.editor.active) else {
+            return;
+        };
+        let Some(path) = doc.path.clone() else {
+            return;
+        };
+        let cursor = doc.buf.cursor;
+        let (start, end) = doc.buf.selection().unwrap_or((cursor, cursor));
+        let now = Some((path, start, end));
+        if now != self.told_selection
+            && let Some(params) = self.selection()
+        {
+            ide.notify("selection_changed", params);
+            self.told_selection = now;
+        }
+    }
+
+    /// Types an @-mention of the active file, with its selected lines, into Claude's prompt.
+    fn mention_in_claude(&mut self) {
+        let Some(doc) = self.editor.docs.get(self.editor.active) else {
+            return;
+        };
+        let Some(path) = &doc.path else {
+            self.message = Some("Save this file first, so Claude can read it.".to_owned());
+            return;
+        };
+        let mention = mention(&self.display_path(path), doc.buf.selection());
+        self.set_focus(Focus::Claude);
+        if self.claude.tabs.is_empty() {
+            self.new_tab();
+        }
+        self.claude.paste(&format!("{mention} "));
     }
 
     /// The running server for the active file. If there isn't one, this explains why or asks
@@ -520,14 +812,13 @@ impl App {
             .editor
             .docs
             .iter()
-            .filter(|doc| !doc.is_proposal())
             .filter_map(|doc| doc.path.clone())
             .collect::<Vec<_>>()
         {
             if let Some(index) = self.servers.index_for(&path)
                 && !self.servers.is_running(index)
                 && !self.servers.has_failed(index)
-                && self.chats.trusts_server(SERVERS[index].name)
+                && self.servers.trusts(SERVERS[index].name)
             {
                 self.start_server(index);
             }
@@ -589,19 +880,158 @@ impl App {
             self.editor.known_bases(),
         );
         thread::spawn(move || {
+            let _ = tx.send(Event::Branch(branch(&root)));
             let _ = tx.send(Event::Git(git::snapshot(&root, &known)));
         });
     }
 
     fn on_git(&mut self, snapshot: Option<git::Snapshot>) {
         self.git_running = false;
+        self.repo = snapshot.is_some();
         let Some(snapshot) = snapshot else {
             self.needs_draw |= self.files.set_changes(Default::default());
+            self.changes.set_rows(Vec::new());
             return;
         };
         self.needs_draw |= !snapshot.bases.is_empty();
         self.editor.apply_bases(&snapshot.head, &snapshot.bases);
         self.needs_draw |= self.files.set_changes(snapshot.changes);
+        let rows = change_rows(&self.root, &snapshot.status);
+        self.needs_draw |= self.left == CHANGES;
+        self.changes.set_rows(rows);
+        self.head = snapshot.head;
+        if self.left == HISTORY && self.history_head != self.head {
+            self.load_history();
+        }
+    }
+
+    /// Reads the commit history on a worker thread, one read at a time.
+    fn load_history(&mut self) {
+        if self.history_running {
+            return;
+        }
+        self.history_running = true;
+        self.history_head = self.head.clone();
+        let (tx, root) = (self.tx.clone(), self.root.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Event::History(git::log(&root)));
+        });
+    }
+
+    fn on_history(&mut self, log: Option<Vec<git::LogLine>>) {
+        self.history_running = false;
+        self.needs_draw = true;
+        self.history
+            .set_rows(log.as_deref().map_or_else(Vec::new, history_rows));
+    }
+
+    fn set_left(&mut self, tab: usize) {
+        self.left = tab;
+        if tab == HISTORY {
+            self.load_history();
+        }
+    }
+
+    // ponytail: git runs on the UI thread for these two. Move it to a worker like `start_search`
+    // if huge diffs or commits stall the screen.
+    /// Shows the selected change as a diff, or opens the file when there's no diff to show,
+    /// as for a new file.
+    fn open_change(&mut self, diff: bool) {
+        let Some(path) = self.changes.selected_key().map(|key| self.root.join(key)) else {
+            return;
+        };
+        match diff.then(|| git::diff(&self.root, &path)).flatten() {
+            Some(text) if !text.is_empty() => {
+                let name = path
+                    .file_name()
+                    .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                self.editor.open_view(format!("{name} diff"), &text);
+                self.set_focus(Focus::Editor);
+            }
+            _ => self.open_file(&path),
+        }
+    }
+
+    fn open_commit(&mut self) {
+        let Some(hash) = self.history.selected_key().map(str::to_owned) else {
+            return;
+        };
+        match git::show(&self.root, &hash) {
+            Some(text) => {
+                self.editor.open_view(hash, &text);
+                self.set_focus(Focus::Editor);
+            }
+            None => self.message = Some(format!("Can't show commit {hash}.")),
+        }
+    }
+
+    fn on_left_key(&mut self, key: KeyEvent) {
+        if self.left == 0 {
+            let cmd = self.files.on_key(key);
+            return self.run_files_cmd(cmd);
+        }
+        let list = if self.left == CHANGES {
+            &mut self.changes
+        } else {
+            &mut self.history
+        };
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            || list.on_key(key)
+        {
+            return;
+        }
+        match (self.left, key.code) {
+            (CHANGES, KeyCode::Enter) => self.open_change(true),
+            (CHANGES, KeyCode::Char('o')) => self.open_change(false),
+            (HISTORY, KeyCode::Enter) => self.open_commit(),
+            (HISTORY, KeyCode::Char('R')) => self.load_history(),
+            _ => {}
+        }
+    }
+
+    fn on_left_mouse(&mut self, mouse: MouseEvent) {
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some(tab) = self.left_tabs.at(mouse.column, mouse.row)
+        {
+            return self.set_left(tab);
+        }
+        match self.left {
+            CHANGES if self.changes.on_mouse(mouse) => self.open_change(true),
+            HISTORY if self.history.on_mouse(mouse) => self.open_commit(),
+            CHANGES | HISTORY => {}
+            _ => {
+                let cmd = self.files.on_mouse(mouse);
+                self.run_files_cmd(cmd);
+            }
+        }
+    }
+
+    fn draw_left(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        let (tabs, hits) = tab_line(&LEFT_TABS.map(str::to_owned), self.left, area);
+        self.left_tabs = hits;
+        let tab_row = Rect {
+            height: area.height.min(1),
+            ..area
+        };
+        frame.render_widget(Paragraph::new(tabs), tab_row);
+        let body = Rect {
+            y: area.y + 1,
+            height: area.height.saturating_sub(1),
+            ..area
+        };
+        let empty = match (self.repo, self.left) {
+            (false, _) => "Not a git repository.",
+            (true, CHANGES) => "No changes.",
+            (true, _) if self.history_running => "Reading history...",
+            (true, _) => "No commits yet.",
+        };
+        match self.left {
+            CHANGES => self.changes.draw(frame, body, focused, empty),
+            HISTORY => self.history.draw(frame, body, focused, empty),
+            _ => self.files.draw(frame, body, focused),
+        }
     }
 
     fn search_prompt(&mut self) {
@@ -622,12 +1052,12 @@ impl App {
         self.message = Some(format!("Searching for {query}..."));
         let (tx, root, query) = (self.tx.clone(), self.root.clone(), query.to_owned());
         thread::spawn(move || {
-            let (hits, more) = tools::search_files(&root, &root, &pattern, MAX_SEARCH_HITS);
+            let (hits, more) = search::search_files(&root, &root, &pattern, MAX_SEARCH_HITS);
             let _ = tx.send(Event::SearchDone { query, hits, more });
         });
     }
 
-    fn on_search_done(&mut self, query: String, hits: Vec<tools::SearchHit>, more: bool) {
+    fn on_search_done(&mut self, query: String, hits: Vec<search::SearchHit>, more: bool) {
         self.needs_draw = true;
         self.message = None;
         if hits.is_empty() {
@@ -658,6 +1088,7 @@ impl App {
     }
 
     pub fn handle(&mut self, event: Event) {
+        let input = matches!(event, Event::Input(_));
         match event {
             Event::Input(TermEvent::Key(key)) if key.kind != KeyEventKind::Release => {
                 self.on_key(key)
@@ -677,6 +1108,11 @@ impl App {
                 self.ticks = self.ticks.wrapping_add(1);
             }
             Event::Git(snapshot) => self.on_git(snapshot),
+            Event::Branch(branch) => {
+                self.needs_draw |= branch != self.branch;
+                self.branch = branch;
+            }
+            Event::History(log) => self.on_history(log),
             Event::Lsp { server, message } => self.on_lsp(server, message),
             Event::LspExit { server, reason } => {
                 if self.servers.on_exit(server) {
@@ -691,44 +1127,33 @@ impl App {
             }
             Event::SearchDone { query, hits, more } => self.on_search_done(query, hits, more),
             Event::PtyOutput { id, bytes } => {
-                if !self.chats.on_pty_output(id, &bytes) {
-                    self.terminals.on_output(id, &bytes);
-                }
+                self.claude.on_output(id, &bytes);
                 self.needs_draw = true;
             }
             Event::PtyExit { id } => {
-                self.chats.on_pty_exit(id);
-                self.terminals.on_exit(id);
+                self.claude.on_exit(id);
                 self.needs_draw = true;
             }
-            Event::Chat {
-                chat,
-                generation,
-                event,
-            } => {
-                if self.chats.on_event(chat, generation, event) {
-                    // Show what the agent just did without waiting for the next tick.
-                    self.files.refresh();
-                    self.editor.check_disk();
-                }
+            Event::Ide {
+                client,
+                call,
+                tool,
+                input,
+            } => self.on_ide(client, call, &tool, input),
+            Event::IdeGone(client) => {
+                self.editor.take_proposals(|p| p.client == client);
                 self.needs_draw = true;
             }
-            Event::Models {
-                provider,
-                purpose,
-                result,
-            } => self.on_models(provider, purpose, result),
         }
-        let chats = &self.chats;
-        self.editor
-            .retain_proposals(|chat, call| chats.approving_call(chat) == Some(call));
+        if input {
+            self.tell_selection();
+        }
     }
 
     fn set_focus(&mut self, pane: Focus) {
         self.focus = pane;
-        if matches!(pane, Focus::Editor | Focus::Terminal) {
-            self.middle = pane;
-        }
+        // Going to the files brings them back.
+        self.hide_files &= pane != Focus::Files;
     }
 
     fn on_key(&mut self, key: KeyEvent) {
@@ -739,195 +1164,14 @@ impl App {
             self.on_modal_key(key);
         } else if !self.on_global_key(key) {
             match self.focus {
-                Focus::Files => {
-                    let cmd = self.files.on_key(key);
-                    self.run_files_cmd(cmd);
-                }
+                Focus::Files => self.on_left_key(key),
                 Focus::Editor => {
-                    if !self.answer_proposal(key) {
-                        let cmd = self.editor.on_key(key, &self.clipboard);
-                        self.run_editor_cmd(cmd);
-                    }
+                    let cmd = self.editor.on_key(key, &self.clipboard);
+                    self.run_editor_cmd(cmd);
                 }
-                Focus::Terminal => self.terminals.on_key(key),
-                Focus::Chat => {
-                    let sending = key.code == KeyCode::Enter && key.modifiers.is_empty();
-                    let context = if sending { self.editor_context() } else { None };
-                    let cmd = self.chats.on_key(key, &self.clipboard, context);
-                    self.run_chat_cmd(cmd);
-                }
+                Focus::Claude => self.claude.on_key(key),
             }
         }
-    }
-
-    /// In a proposal tab, y, n and a answer the agent's question and Esc goes back to the chat.
-    fn answer_proposal(&mut self, key: KeyEvent) -> bool {
-        let Some(chat) = self.editor.active_proposal() else {
-            return false;
-        };
-        if key.code == KeyCode::Esc {
-            self.set_focus(Focus::Chat);
-            return true;
-        }
-        if !key.modifiers.difference(KeyModifiers::SHIFT).is_empty() {
-            return false;
-        }
-        let KeyCode::Char(c) = key.code else {
-            return false;
-        };
-        let answer = c.to_ascii_lowercase();
-        if !matches!(answer, 'y' | 'n' | 'a') {
-            return false;
-        }
-        self.chats.answer(chat, answer);
-        self.set_focus(Focus::Chat);
-        true
-    }
-
-    /// What's open in the editor, so "this file" means something to an agent. Selected text
-    /// from private files stays out: only the agent's read tool, which asks first, may send those.
-    fn editor_context(&self) -> Option<EditorContext> {
-        let doc = self.editor.docs.get(self.editor.active)?;
-        let line = doc.buf.cursor.line + 1;
-        let (name, private) = match &doc.path {
-            Some(path) => {
-                let shown = self.display_path(path);
-                let private = tools::resolve(&self.root, &shown)
-                    .map_or(true, |real| tools::is_sensitive(&self.root, &real));
-                (shown, private)
-            }
-            None => ("an untitled buffer".to_owned(), false),
-        };
-        let mut label = format!("with {name}:{line}");
-        let mut for_model = format!(
-            "[Editor state, for context only: {name} is open with the cursor on line {line}."
-        );
-        if doc.buf.is_dirty() {
-            for_model.push_str(" It has unsaved changes, so the file on disk differs.");
-        }
-        if let (Some((start, end)), Some(selected)) = (doc.buf.selection(), doc.buf.selected_text())
-        {
-            let count = end.line - start.line + 1;
-            if private {
-                label.push_str(", selection not sent because this file may be private");
-            } else {
-                let mut cut = selected.len().min(MAX_CONTEXT_BYTES);
-                while !selected.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                let clipped = if cut < selected.len() {
-                    "\n[The selection is cut off here.]"
-                } else {
-                    ""
-                };
-                label.push_str(&format!(", {count} selected lines"));
-                for_model.push_str(&format!(
-                    "\nSelected lines {}-{}:\n<selection>\n{}{clipped}\n</selection>",
-                    start.line + 1,
-                    end.line + 1,
-                    &selected[..cut]
-                ));
-            }
-        }
-        for_model.push(']');
-        Some(EditorContext { label, for_model })
-    }
-
-    fn run_chat_cmd(&mut self, cmd: ChatCmd) {
-        match cmd {
-            ChatCmd::None => {}
-            ChatCmd::NewChat => self.new_chat(),
-            ChatCmd::Copied(text) => self.copy(text),
-            ChatCmd::CopiedReply(text) => {
-                self.copy(text);
-                self.message = Some("Copied the last reply.".to_owned());
-            }
-            ChatCmd::Message(text) => self.message = Some(text),
-            ChatCmd::ViewProposal {
-                chat,
-                call,
-                path,
-                current,
-                proposed,
-            } => {
-                self.editor
-                    .open_proposal(chat, call, &path, &current, &proposed);
-                self.set_focus(Focus::Editor);
-            }
-            ChatCmd::PickModel(chat, provider) => {
-                self.message = Some(format!("Loading {} models...", provider.name()));
-                self.chats.load_models(provider, ModelsFor::Switch(chat));
-            }
-        }
-    }
-
-    fn new_chat(&mut self) {
-        let saved = self.chats.resumable();
-        let vendors = VENDORS.iter().map(Vendor::label);
-        let agents = AGENTS
-            .iter()
-            .map(|agent| format!("{}: {}", agent.name, agent.about));
-        let items = vendors
-            .chain(agents)
-            .chain(saved.iter().map(|chat| chat.label.clone()))
-            .collect();
-        self.modal = Some(Modal::pick(
-            "New chat: pick an agent",
-            items,
-            Then::ChatAgent(saved),
-        ));
-    }
-
-    fn on_models(
-        &mut self,
-        provider: Provider,
-        purpose: ModelsFor,
-        result: Result<Vec<ModelInfo>, String>,
-    ) {
-        self.needs_draw = true;
-        let models = match result {
-            Ok(models) => models,
-            Err(err) => {
-                // Only an optimisation: without this, requests use API defaults.
-                if purpose != ModelsFor::Features {
-                    self.message = Some(format!("Can't list {} models: {err}", provider.name()));
-                }
-                return;
-            }
-        };
-        self.chats.remember_models(models.clone());
-        if purpose == ModelsFor::Features {
-            return;
-        }
-        self.message = None;
-        if models.is_empty() {
-            self.message = Some(format!("{} offered no models.", provider.name()));
-            return;
-        }
-        let then = match purpose {
-            ModelsFor::NewChat(agent) => Then::ChatModel(agent, provider),
-            ModelsFor::Switch(chat) => Then::SwitchModel(chat),
-            ModelsFor::Features => return,
-        };
-        let items = models.into_iter().map(|model| model.id).collect();
-        self.modal = Some(Modal::pick(
-            format!("{} model", provider.name()),
-            items,
-            then,
-        ));
-    }
-
-    fn load_model_limits(&self, provider: Provider) {
-        // These two publish model limits. OpenAI's and Grok's lists don't.
-        if matches!(provider, Provider::Claude | Provider::OpenRouter) {
-            self.chats.load_models(provider, ModelsFor::Features);
-        }
-    }
-
-    fn create_chat(&mut self, agent: usize, provider: Provider, model: String) {
-        self.load_model_limits(provider);
-        self.chats.create(agent, provider, model);
-        self.set_focus(Focus::Chat);
     }
 
     fn find_file(&mut self) {
@@ -939,28 +1183,33 @@ impl App {
         }
     }
 
-    /// Keys handled before the focused pane sees them, including the terminal pane.
-    /// Whether a program in a terminal has focus: a shell, or a vendor's CLI in the chat pane.
-    fn program_focused(&self) -> bool {
-        self.focus == Focus::Terminal || (self.focus == Focus::Chat && self.chats.vendor_active())
-    }
-
+    /// Keys handled before the focused pane sees them, including the Claude pane.
     fn on_global_key(&mut self, key: KeyEvent) -> bool {
-        // Not where a program has focus, as Ctrl+P belongs to it.
+        // Not in the Claude pane, where Ctrl+P belongs to Claude Code.
         if key.modifiers == KeyModifiers::CONTROL
             && key.code == KeyCode::Char('p')
-            && !self.program_focused()
+            && self.focus != Focus::Claude
         {
             self.find_file();
             return true;
         }
+        // Not in the Claude pane either, where Ctrl+B runs a command in the background.
+        if key.modifiers == KeyModifiers::CONTROL
+            && key.code == KeyCode::Char('b')
+            && self.focus != Focus::Claude
+        {
+            self.hide_files = !self.hide_files;
+            if self.hide_files && self.focus == Focus::Files {
+                self.focus = Focus::Editor;
+            }
+            return true;
+        }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q') {
-            let worry = match (self.editor.has_unsaved(), self.chats.any_busy()) {
-                (true, true) => {
-                    Some("Unsaved changes will be lost and running agents stopped. Quit?")
-                }
+            // Kalipso can't tell whether Claude is mid-task, so an open session always asks.
+            let worry = match (self.editor.has_unsaved(), !self.claude.tabs.is_empty()) {
+                (true, true) => Some("Unsaved changes will be lost and Claude stopped. Quit?"),
                 (true, false) => Some("Unsaved changes will be lost. Quit?"),
-                (false, true) => Some("Running agents will be stopped. Quit?"),
+                (false, true) => Some("Claude will be stopped. Quit?"),
                 (false, false) => None,
             };
             match worry {
@@ -970,7 +1219,7 @@ impl App {
                         then: Then::Quit,
                     })
                 }
-                None => self.quit(),
+                None => self.should_quit = true,
             }
             return true;
         }
@@ -985,19 +1234,19 @@ impl App {
             _ => None,
         };
         if let Some(dir) = dir {
-            self.set_focus(neighbor(self.focus, dir, self.middle));
+            self.set_focus(neighbor(self.focus, dir));
             return true;
         }
         match key.code {
             KeyCode::Char('1') => self.set_focus(Focus::Files),
-            KeyCode::Char('2') => self.set_focus(Focus::Terminal),
-            KeyCode::Char('3') => self.set_focus(Focus::Editor),
-            KeyCode::Char('4') => self.set_focus(Focus::Chat),
+            KeyCode::Char('2') => self.set_focus(Focus::Editor),
+            KeyCode::Char('3') => self.set_focus(Focus::Claude),
             KeyCode::Char('z') => self.zoom = !self.zoom,
-            // Not where a program has focus, as Alt+F belongs to it.
-            KeyCode::Char('f') if !self.program_focused() => self.search_prompt(),
+            // Not in the Claude pane, where Alt+F moves a word forward.
+            KeyCode::Char('f') if self.focus != Focus::Claude => self.search_prompt(),
             KeyCode::Char('t') => self.new_tab(),
             KeyCode::Char('w') => self.close_tab(),
+            KeyCode::Char('k') if self.focus == Focus::Editor => self.mention_in_claude(),
             KeyCode::PageUp => self.cycle_tab(-1),
             KeyCode::PageDown => self.cycle_tab(1),
             _ => return false,
@@ -1005,26 +1254,23 @@ impl App {
         true
     }
 
-    fn quit(&mut self) {
-        self.chats.stop_all();
-        self.should_quit = true;
-    }
-
     fn new_tab(&mut self) {
         match self.focus {
             Focus::Editor => self.editor.new_untitled(),
-            Focus::Terminal => {
-                if let Err(err) = self.terminals.new_tab() {
-                    self.message = Some(format!("Can't start a shell: {err}"));
+            Focus::Claude => {
+                if let Err(err) = self.claude.new_tab() {
+                    self.message = Some(format!("Can't start Claude Code: {err}"));
                 }
             }
-            Focus::Chat => self.new_chat(),
             Focus::Files => {}
         }
     }
 
     fn close_tab(&mut self) {
         match self.focus {
+            Focus::Editor if self.editor.doc().is_some_and(|doc| doc.is_proposal()) => {
+                self.resolve_proposal(false)
+            }
             Focus::Editor => {
                 let index = self.editor.active;
                 if self.editor.doc().is_some_and(|doc| doc.buf.is_dirty()) {
@@ -1036,22 +1282,7 @@ impl App {
                     self.editor.close(index);
                 }
             }
-            Focus::Terminal => self.terminals.close_tab(),
-            Focus::Chat if self.chats.vendor_active() => self.chats.close_vendor(),
-            Focus::Chat => {
-                let Some(chat) = self.chats.active_chat() else {
-                    return;
-                };
-                let (id, busy) = (chat.id, chat.is_busy());
-                if busy {
-                    self.modal = Some(Modal::Confirm {
-                        title: "This agent is still working. Stop it and close?".into(),
-                        then: Then::CloseChat(id),
-                    });
-                } else {
-                    self.chats.close(id);
-                }
-            }
+            Focus::Claude => self.claude.close_tab(),
             Focus::Files => {}
         }
     }
@@ -1059,9 +1290,11 @@ impl App {
     fn cycle_tab(&mut self, delta: isize) {
         match self.focus {
             Focus::Editor => self.editor.cycle(delta),
-            Focus::Terminal => self.terminals.cycle(delta),
-            Focus::Chat => self.chats.cycle(delta),
-            Focus::Files => {}
+            Focus::Claude => self.claude.cycle(delta),
+            Focus::Files => {
+                let count = LEFT_TABS.len() as isize;
+                self.set_left((self.left as isize + delta).rem_euclid(count) as usize);
+            }
         }
     }
 
@@ -1124,6 +1357,7 @@ impl App {
     fn run_editor_cmd(&mut self, cmd: EditorCmd) {
         match cmd {
             EditorCmd::None => {}
+            EditorCmd::Accept => self.resolve_proposal(true),
             EditorCmd::Message(text) => self.message = Some(text),
             EditorCmd::Definition => self.go_to_definition(),
             EditorCmd::NextProblem => self.next_problem(),
@@ -1243,10 +1477,10 @@ impl App {
     fn try_finish(&mut self, then: Then, value: &str) -> Result<(), String> {
         let text = |err: std::io::Error| err.to_string();
         match then {
-            Then::Quit => self.quit(),
+            Then::Quit => self.should_quit = true,
             Then::StartServer(index) => {
-                self.chats
-                    .trust_server(SERVERS[index].name)
+                self.servers
+                    .trust(SERVERS[index].name)
                     .map_err(|err| format!("Couldn't save that choice: {err}"))?;
                 self.start_server(index);
                 match self.pending_retry.take() {
@@ -1286,75 +1520,6 @@ impl App {
                 self.run_editor_cmd(cmd);
             }
             Then::CloseDoc(index) => self.editor.close(index),
-            Then::CloseChat(id) => self.chats.close(id),
-            Then::ChatAgent(saved) => {
-                if let Some(chat) = saved.iter().find(|chat| chat.label == value) {
-                    let provider = self.chats.resume(&chat.path)?;
-                    self.load_model_limits(provider);
-                    self.set_focus(Focus::Chat);
-                    return Ok(());
-                }
-                if let Some(vendor) = VENDORS.iter().find(|vendor| vendor.label() == value) {
-                    self.chats
-                        .open_vendor(vendor)
-                        .map_err(|err| format!("Can't start {}: {err}", vendor.name))?;
-                    self.set_focus(Focus::Chat);
-                    return Ok(());
-                }
-                // With the colon, so "Codex: ..." isn't taken for the Code agent.
-                let agent = AGENTS
-                    .iter()
-                    .position(|agent| value.starts_with(&format!("{}: ", agent.name)))
-                    .ok_or("Unknown agent")?;
-                let ready: Vec<Provider> = Provider::ALL
-                    .into_iter()
-                    .filter(|p| p.api_key().is_some())
-                    .collect();
-                match ready.as_slice() {
-                    [] => {
-                        let vars: Vec<&str> = Provider::ALL.iter().map(|p| p.key_env()).collect();
-                        return Err(format!(
-                            "No API keys found. Set one of {} and restart.",
-                            vars.join(", ")
-                        ));
-                    }
-                    [only] => self.chat_provider_chosen(agent, *only),
-                    many => {
-                        let items = many.iter().map(|p| p.name().to_owned()).collect();
-                        self.modal = Some(Modal::pick(
-                            "Pick a provider",
-                            items,
-                            Then::ChatProvider(agent),
-                        ));
-                    }
-                }
-            }
-            Then::ChatProvider(agent) => {
-                let provider = Provider::ALL
-                    .into_iter()
-                    .find(|p| p.name() == value)
-                    .ok_or("Unknown provider")?;
-                self.chat_provider_chosen(agent, provider);
-            }
-            Then::ChatModel(agent, provider) => {
-                self.chats
-                    .save_model(provider, value)
-                    .map_err(|err| format!("Couldn't save the model choice: {err}"))?;
-                self.create_chat(agent, provider, value.to_owned());
-            }
-            Then::SwitchModel(id) => {
-                let chat = self
-                    .chats
-                    .tabs
-                    .iter_mut()
-                    .find(|chat| chat.id == id)
-                    .ok_or("That chat is closed")?;
-                chat.model = value.to_owned();
-                let provider = chat.provider;
-                self.chats
-                    .save_model(provider, value)
-                    .map_err(|err| format!("Couldn't save the model choice: {err}"))?;
-            }
             Then::GoToLine => {
                 let line = value
                     .trim()
@@ -1429,16 +1594,6 @@ impl App {
         Ok(())
     }
 
-    fn chat_provider_chosen(&mut self, agent: usize, provider: Provider) {
-        match self.chats.saved_model(provider) {
-            Some(model) => self.create_chat(agent, provider, model),
-            None => {
-                self.message = Some(format!("Loading {} models...", provider.name()));
-                self.chats.load_models(provider, ModelsFor::NewChat(agent));
-            }
-        }
-    }
-
     fn on_paste(&mut self, text: &str) {
         self.needs_draw = true;
         match &mut self.modal {
@@ -1456,8 +1611,7 @@ impl App {
             }
             Some(Modal::Confirm { .. }) => {}
             None if self.focus == Focus::Editor => self.editor.paste(text),
-            None if self.focus == Focus::Terminal => self.terminals.paste(text),
-            None if self.focus == Focus::Chat => self.chats.paste(text),
+            None if self.focus == Focus::Claude => self.claude.paste(text),
             None => {}
         }
     }
@@ -1480,23 +1634,19 @@ impl App {
             _ => Some(self.focus),
         };
         match target {
-            Some(Focus::Files) => {
-                let cmd = self.files.on_mouse(mouse);
-                self.run_files_cmd(cmd);
-            }
+            Some(Focus::Files) => self.on_left_mouse(mouse),
             Some(Focus::Editor) => self.editor.on_mouse(mouse),
-            Some(Focus::Terminal) => self.terminals.on_mouse(mouse),
-            Some(Focus::Chat) => self.chats.on_mouse(mouse),
+            Some(Focus::Claude) => self.claude.on_mouse(mouse),
             None => {}
         }
     }
 
-    /// Dragging in the terminal or chat pane selects text. The editor has its own selection.
+    /// Dragging in the Claude pane selects text. The editor has its own selection.
     fn track_selection(&mut self, mouse: MouseEvent, under: Option<Focus>) {
         let position = (mouse.column, mouse.row);
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                let pane = under.filter(|pane| matches!(pane, Focus::Terminal | Focus::Chat));
+                let pane = under.filter(|&pane| pane == Focus::Claude);
                 self.selection = pane.map(|pane| TextSelection {
                     pane,
                     start: position,
@@ -1534,8 +1684,12 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
-        self.areas = Areas::compute(frame.area(), self.zoom.then_some(self.focus));
-        for pane in [Focus::Files, Focus::Terminal, Focus::Editor, Focus::Chat] {
+        self.areas = Areas::compute(
+            frame.area(),
+            self.zoom.then_some(self.focus),
+            self.hide_files,
+        );
+        for pane in Focus::ALL {
             let area = self.areas.get(pane);
             if area.is_empty() {
                 continue;
@@ -1545,18 +1699,25 @@ impl App {
             let inner = block.inner(area);
             frame.render_widget(block, area);
             match pane {
-                Focus::Files => self.files.draw(frame, inner, focused),
+                Focus::Files => self.draw_left(frame, inner, focused),
                 Focus::Editor => self.editor.draw(frame, inner, focused),
-                Focus::Terminal => {
-                    if let Some(err) = self.terminals.draw(frame, inner, focused) {
+                Focus::Claude => {
+                    if let Some(err) = self.claude.draw(frame, inner, focused) {
                         self.message = Some(err);
                     }
                 }
-                Focus::Chat => self.chats.draw(frame, inner, focused),
             }
         }
         self.draw_selection(frame);
-        frame.render_widget(Paragraph::new(self.status_line()), self.areas.status);
+        let branch = (self.branch.as_ref()).map_or(String::new(), |branch| format!(" ⎇ {branch} "));
+        let [status, branch_area] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(branch.width() as u16),
+        ])
+        .areas(self.areas.status);
+        frame.render_widget(Paragraph::new(self.status_line()), status);
+        let branch = Span::styled(branch, Style::new().fg(Color::Magenta));
+        frame.render_widget(Paragraph::new(branch), branch_area);
         if let Some(modal) = &self.modal {
             draw_modal(frame, modal);
         }
@@ -1565,22 +1726,15 @@ impl App {
     fn status_line(&self) -> Line<'static> {
         let (text, style) = match &self.message {
             Some(message) => (message.clone(), Style::new().fg(Color::Yellow)),
-            // Not while reviewing a proposal, whose hints already say how to answer.
-            None if self.focus != Focus::Chat
-                && self.chats.any_approving()
-                && !(self.focus == Focus::Editor && self.editor.active_proposal().is_some()) =>
-            {
-                (
-                    "An agent is waiting for your approval. Alt+4 to answer.".to_owned(),
-                    Style::new().fg(Color::Black).bg(Color::Yellow),
-                )
-            }
             None => {
                 let hints = match self.focus {
-                    Focus::Files => files::HINTS,
+                    Focus::Files => match self.left {
+                        CHANGES => files::CHANGES_HINTS,
+                        HISTORY => files::HISTORY_HINTS,
+                        _ => files::HINTS,
+                    },
                     Focus::Editor => self.editor.hints(),
-                    Focus::Terminal => self.terminals.hints(),
-                    Focus::Chat => self.chats.hints(),
+                    Focus::Claude => self.claude.hints(),
                 };
                 (hints.to_owned(), Style::new().fg(Color::DarkGray))
             }
@@ -1593,6 +1747,59 @@ impl App {
             Span::styled(format!(" {text}"), style),
         ])
     }
+}
+
+/// The Changes tab: each changed file in the project with its two status letters, keyed by
+/// its path relative to `root`.
+fn change_rows(root: &Path, status: &[(String, PathBuf)]) -> Vec<(Line<'static>, String)> {
+    status
+        .iter()
+        .filter_map(|(code, path)| {
+            let relative = path.strip_prefix(root).ok()?.display().to_string();
+            let color = if code.contains('D') {
+                Color::Red
+            } else if code == "??" || code.contains('A') {
+                Color::Green
+            } else {
+                Color::Yellow
+            };
+            let line = Line::from(vec![
+                Span::styled(code.clone(), Style::new().fg(color)),
+                Span::raw(format!(" {relative}")),
+            ]);
+            Some((line, relative))
+        })
+        .collect()
+}
+
+/// The History tab: git's graph, then each commit's hash, refs, subject, author and age.
+fn history_rows(log: &[git::LogLine]) -> Vec<(Line<'static>, String)> {
+    log.iter()
+        .map(|row| {
+            let mut spans = vec![Span::styled(
+                row.graph.clone(),
+                Style::new().fg(Color::DarkGray),
+            )];
+            if !row.hash.is_empty() {
+                spans.push(Span::styled(
+                    format!("{} ", row.hash),
+                    Style::new().fg(Color::Yellow),
+                ));
+                if !row.refs.is_empty() {
+                    spans.push(Span::styled(
+                        format!("({}) ", row.refs),
+                        Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+                    ));
+                }
+                spans.push(Span::raw(row.subject.clone()));
+                spans.push(Span::styled(
+                    format!("  {}, {}", row.author, row.date),
+                    Style::new().fg(Color::DarkGray),
+                ));
+            }
+            (Line::from(spans), row.hash.clone())
+        })
+        .collect()
 }
 
 /// The bordered frame around a pane, highlighted when focused.
@@ -1609,6 +1816,7 @@ pub fn pane_block(pane: Focus, focused: bool) -> Block<'static> {
         )
     };
     Block::bordered()
+        .border_type(BorderType::Rounded)
         .border_style(border)
         .title(Span::styled(pane.title(), title))
 }
@@ -1641,6 +1849,7 @@ fn draw_modal(frame: &mut Frame, modal: &Modal) {
         height,
     };
     let block = Block::bordered()
+        .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(Color::Yellow))
         .title(Span::styled(
             format!(" {title} "),
@@ -1708,22 +1917,78 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
-    fn navigation_is_spatial_and_returns_to_last_middle_pane() {
+    fn mentions_name_the_selected_lines() {
+        let pos = |line, col| editor::Pos { line, col };
+        assert_eq!(mention("src/a.rs", None), "@src/a.rs");
+        assert_eq!(mention("a.rs", Some((pos(4, 2), pos(4, 7)))), "@a.rs#L5");
+        assert_eq!(mention("a.rs", Some((pos(4, 0), pos(9, 3)))), "@a.rs#L5-10");
+        assert_eq!(
+            mention("a.rs", Some((pos(4, 0), pos(6, 0)))),
+            "@a.rs#L5-6",
+            "whole lines selected with Shift+Down end at the start of the next"
+        );
+    }
+
+    #[test]
+    fn claude_proposes_a_change_and_the_user_accepts_or_rejects_it() {
+        use std::time::Duration;
+        let (mut app, dir) = app_in("proposal");
+        let file = dir.join("a.txt");
+        fs::write(&file, "old\n").unwrap();
+        let (tx, rx) = mpsc::sync_channel(64);
+        app.ide = Some(Ide::start(&dir, &dir.join("locks"), tx).unwrap());
+        let mut claude = ide::tests::client(&dir.join("locks"));
+        let propose = |app: &mut App, claude: &mut std::net::TcpStream, id: u64| {
+            let input = json!({
+                "old_file_path": file,
+                "new_file_path": file,
+                "new_file_contents": "new\n",
+                "tab_name": "edit a.txt",
+            });
+            let params = json!({"name": "openDiff", "arguments": input});
+            let call =
+                json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params});
+            ide::tests::send(claude, call);
+            app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+            assert_eq!(app.editor.doc().unwrap().title(), "a.txt (proposed)");
+        };
+        app.focus = Focus::Editor;
+
+        propose(&mut app, &mut claude, 1);
+        press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        let reply = ide::tests::receive(&mut claude);
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["result"]["content"][0]["text"], "FILE_SAVED");
+        assert_eq!(reply["result"]["content"][1]["text"], "new\n");
+        assert!(app.editor.docs.is_empty(), "the proposal's tab closes");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "old\n",
+            "Claude writes it"
+        );
+
+        propose(&mut app, &mut claude, 2);
+        app.handle(alt(KeyCode::Char('w')));
+        let reply = ide::tests::receive(&mut claude);
+        assert_eq!(reply["id"], 2);
+        assert_eq!(reply["result"]["content"][0]["text"], "DIFF_REJECTED");
+        assert!(app.editor.docs.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn navigation_is_spatial() {
         use Dir::*;
         use Focus::*;
-        assert_eq!(neighbor(Files, Right, Editor), Editor);
-        assert_eq!(neighbor(Files, Right, Terminal), Terminal);
-        assert_eq!(neighbor(Chat, Left, Terminal), Terminal);
-        assert_eq!(neighbor(Editor, Left, Editor), Files);
-        assert_eq!(neighbor(Terminal, Right, Terminal), Chat);
-        assert_eq!(neighbor(Editor, Down, Editor), Terminal);
-        assert_eq!(neighbor(Terminal, Up, Terminal), Editor);
+        assert_eq!(neighbor(Files, Right), Editor);
+        assert_eq!(neighbor(Editor, Right), Claude);
+        assert_eq!(neighbor(Claude, Left), Editor);
+        assert_eq!(neighbor(Editor, Left), Files);
         // Moves with nothing in that direction stay put.
-        assert_eq!(neighbor(Files, Left, Editor), Files);
-        assert_eq!(neighbor(Chat, Right, Editor), Chat);
-        assert_eq!(neighbor(Files, Up, Editor), Files);
-        assert_eq!(neighbor(Editor, Up, Editor), Editor);
-        assert_eq!(neighbor(Terminal, Down, Terminal), Terminal);
+        assert_eq!(neighbor(Files, Left), Files);
+        assert_eq!(neighbor(Claude, Right), Claude);
+        assert_eq!(neighbor(Editor, Up), Editor);
+        assert_eq!(neighbor(Claude, Down), Claude);
     }
 
     fn test_app() -> App {
@@ -1822,7 +2087,7 @@ mod tests {
     #[test]
     fn quit_and_close_ask_only_when_there_are_unsaved_changes() {
         let (mut app, dir) = app_in("quit");
-        press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
         press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
         press(&mut app, KeyCode::Char('w'), KeyModifiers::ALT);
         assert!(
@@ -1848,6 +2113,25 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_q_asks_while_claude_is_open_and_alt_w_closes_it() {
+        let mut app = test_app();
+        app.claude.new_tab().unwrap();
+        app.set_focus(Focus::Claude);
+        press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+        assert!(
+            !app.should_quit && app.modal.is_some(),
+            "Claude may be mid-task"
+        );
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.should_quit && app.modal.is_none());
+
+        app.handle(alt(KeyCode::Char('w')));
+        assert!(app.claude.tabs.is_empty());
+        press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+        assert!(app.should_quit, "nothing is left to stop");
+    }
+
+    #[test]
     fn tab_line_keeps_the_active_tab_visible_when_crowded() {
         let titles: Vec<String> = (0..10).map(|i| format!("tab-number-{i}")).collect();
         let area = Rect::new(5, 2, 40, 1);
@@ -1868,133 +2152,40 @@ mod tests {
     }
 
     #[test]
-    fn terminal_pane_regains_focus_after_visiting_chat() {
+    fn ctrl_b_hides_the_files_and_going_to_them_brings_them_back() {
         let mut app = test_app();
-        app.handle(alt(KeyCode::Char('2')));
-        app.handle(alt(KeyCode::Right));
-        assert_eq!(app.focus, Focus::Chat);
-        app.handle(alt(KeyCode::Left));
-        assert_eq!(app.focus, Focus::Terminal);
+        let ctrl_b = |app: &mut App| press(app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        ctrl_b(&mut app);
+        assert!(app.hide_files);
+        assert_eq!(app.focus, Focus::Editor, "focus leaves the hidden pane");
+        let areas = Areas::compute(Rect::new(0, 0, 100, 30), None, app.hide_files);
+        assert!(areas.files.is_empty());
+        app.handle(alt(KeyCode::Char('1')));
+        assert!(!app.hide_files);
+        app.focus = Focus::Claude;
+        ctrl_b(&mut app);
+        assert!(!app.hide_files, "Ctrl+B belongs to Claude in its pane");
+    }
+
+    #[test]
+    fn alt_numbers_focus_the_panes() {
+        let mut app = test_app();
+        for (key, pane) in [
+            ('3', Focus::Claude),
+            ('2', Focus::Editor),
+            ('1', Focus::Files),
+        ] {
+            app.handle(alt(KeyCode::Char(key)));
+            assert_eq!(app.focus, pane);
+        }
     }
 
     #[test]
     fn zoom_gives_focused_pane_everything_except_the_status_line() {
         let area = Rect::new(0, 0, 100, 40);
-        let areas = Areas::compute(area, Some(Focus::Chat));
-        assert_eq!(areas.chat, Rect::new(0, 0, 100, 39));
-        assert!(areas.files.is_empty() && areas.editor.is_empty() && areas.terminal.is_empty());
-    }
-
-    fn screen_text(app: &mut App) -> String {
-        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect()
-    }
-
-    #[test]
-    fn the_empty_chat_pane_offers_vendor_clis_before_api_key_agents() {
-        let mut app = test_app();
-        app.zoom = true;
-        app.set_focus(Focus::Chat);
-        let text = screen_text(&mut app);
-        let plan = text.find("With your own plan").expect("vendor section");
-        let key = text.find("With an API key").expect("agent section");
-        assert!(plan < key);
-        for vendor in &VENDORS {
-            assert!(text[plan..key].contains(vendor.name), "{}", vendor.name);
-        }
-    }
-
-    fn vendor_screen(app: &App) -> String {
-        app.chats
-            .vendors
-            .first()
-            .map_or_else(String::new, |tab| tab.term.contents())
-    }
-
-    #[test]
-    fn picking_a_vendor_runs_its_cli_in_a_chat_tab_that_gets_the_keys() {
-        let (_, dir) = app_in("vendor");
-        let (tx, rx) = mpsc::sync_channel(256);
-        let mut app = App::new(dir.clone(), tx);
-        // A fake codex where its installer puts it, and a PATH without the real one.
-        let home = dir.join("home");
-        let bin = home.join(".local/bin");
-        fs::create_dir_all(&bin).unwrap();
-        fs::write(
-            bin.join("codex"),
-            "#!/bin/sh\necho \"codex in $(pwd)\"\nread -r line\necho \"got $line\"\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
-        app.chats.vendor_env = vec![
-            ("HOME".to_owned(), home.display().to_string()),
-            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
-            ("SHELL".to_owned(), "/bin/sh".to_owned()),
-        ];
-
-        app.handle(alt(KeyCode::Char('4')));
-        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        type_text(&mut app, "Codex");
-        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.chats.vendor_active(), "{:?}", app.message);
-        assert!(app.chats.tabs.is_empty(), "Codex isn't the Code agent");
-        assert!(screen_text(&mut app).contains("Codex"));
-        let wanted = format!("codex in {}", dir.display());
-        pump(&mut app, &rx, |app| vendor_screen(app).contains(&wanted));
-
-        // A Kalipso chat goes before the vendor tab, and the vendor tab is one step on.
-        app.chats.create(0, Provider::Claude, "m".to_owned());
-        assert!(!app.chats.vendor_active());
-        app.handle(alt(KeyCode::PageDown));
-        assert!(app.chats.vendor_active());
-
-        press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
-        assert!(
-            app.modal.is_none(),
-            "Ctrl+P goes to the CLI, not the file finder"
-        );
-        type_text(&mut app, "hi");
-        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        pump(&mut app, &rx, |app| vendor_screen(app).contains("got hi"));
-
-        // The fake exits after one line, which closes its tab and leaves the chat active.
-        pump(&mut app, &rx, |app| app.chats.vendors.is_empty());
-        assert!(!app.chats.vendor_active());
-        assert!(app.chats.active_chat().is_some());
-    }
-
-    #[test]
-    fn ctrl_q_asks_while_a_vendor_tab_is_open_and_alt_w_closes_it() {
-        let (_, dir) = app_in("vendor-close");
-        let (tx, _rx) = mpsc::sync_channel(256);
-        let mut app = App::new(dir.clone(), tx);
-        app.chats.vendor_env = vec![
-            ("HOME".to_owned(), dir.display().to_string()),
-            ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
-            ("SHELL".to_owned(), "/bin/sh".to_owned()),
-        ];
-        app.chats.open_vendor(&VENDORS[0]).unwrap();
-        app.set_focus(Focus::Chat);
-        press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
-        assert!(
-            !app.should_quit && app.modal.is_some(),
-            "the CLI may be mid-task"
-        );
-        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert!(!app.should_quit && app.modal.is_none());
-
-        app.handle(alt(KeyCode::Char('w')));
-        assert!(app.chats.vendors.is_empty());
-        press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
-        assert!(app.should_quit, "nothing is left to stop");
+        let areas = Areas::compute(area, Some(Focus::Claude), false);
+        assert_eq!(areas.claude, Rect::new(0, 0, 100, 39));
+        assert!(areas.files.is_empty() && areas.editor.is_empty());
     }
 
     #[test]
@@ -2009,7 +2200,7 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect::<String>();
-        for title in ["1 Files", "2 Terminal", "3 Editor", "4 Chat"] {
+        for title in ["1 Files", "2 Editor", "3 Claude"] {
             assert!(text.contains(title), "missing {title}");
         }
     }
@@ -2026,9 +2217,9 @@ mod tests {
         fs::write(dir.join(".env"), "needle=secret").unwrap();
         app.files.refresh();
 
-        press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
         press(&mut app, KeyCode::Char('f'), KeyModifiers::ALT);
-        assert!(app.modal.is_none(), "the shell uses Alt+F");
+        assert!(app.modal.is_none(), "Claude Code uses Alt+F");
         press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
         press(&mut app, KeyCode::Char('f'), KeyModifiers::ALT);
         type_text(&mut app, "needle");
@@ -2084,6 +2275,7 @@ mod tests {
             head: Some("abc".to_owned()),
             changes,
             bases: vec![(dir.join("sub/a.txt"), Some("one\ntwo\nthree\n".to_owned()))],
+            status: Vec::new(),
         };
         app.handle(Event::Git(Some(snapshot)));
         assert!(!app.git_running);
@@ -2136,11 +2328,100 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn screen_text(app: &mut App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer.content().iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn changes_and_history_tabs_open_read_only_diffs() {
+        let (mut app, dir) = app_in("gittabs");
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        run(&["init", "-q"]);
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "first commit"]);
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+        fs::write(dir.join("new.txt"), "brand new\n").unwrap();
+        app.handle(Event::Git(git::snapshot(&dir, &[])));
+
+        press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
+        assert_eq!(app.left, CHANGES);
+        let screen = screen_text(&mut app);
+        assert!(screen.contains(" M a.txt"), "{screen}");
+        assert!(screen.contains("?? new.txt"), "{screen}");
+        assert!(
+            screen.contains("Enter diff"),
+            "the status line has this tab's keys"
+        );
+
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.focus, Focus::Editor);
+        let diff = |app: &App| app.editor.docs[app.editor.active].buf.text();
+        assert_eq!(app.editor.docs[app.editor.active].title(), "a.txt diff");
+        assert!(diff(&app).contains("-one\n+two"), "{}", diff(&app));
+        let before = diff(&app);
+        type_text(&mut app, "x");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert!(app.modal.is_none(), "a diff can't be saved");
+        assert_eq!(diff(&app), before, "or typed into");
+
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(
+            app.editor.docs[app.editor.active].buf.text(),
+            "brand new\n",
+            "a new file has no diff, so it opens"
+        );
+
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
+        assert_eq!(app.left, HISTORY);
+        assert!(app.history_running, "opening the tab reads the history");
+        app.handle(Event::History(git::log(&dir)));
+        press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
+        let screen = screen_text(&mut app);
+        press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
+        assert!(screen.contains("* "), "{screen}");
+        assert!(screen.contains("(HEAD -> "), "{screen}");
+        assert!(screen.contains("first commit  t, "), "{screen}");
+
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.focus, Focus::Editor);
+        assert!(diff(&app).contains("first commit") && diff(&app).contains("+one"));
+        let views = app
+            .editor
+            .docs
+            .iter()
+            .filter(|doc| doc.path.is_none())
+            .count();
+        assert_eq!(views, 1, "the commit replaced the diff in the same tab");
+
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
+        assert_eq!(app.left, 0, "tabs wrap around");
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn server_rig(name: &str) -> (App, PathBuf, std::sync::mpsc::Receiver<Event>, PathBuf) {
         let (mut app, dir) = app_in(name);
         let (tx, rx) = mpsc::sync_channel(256);
-        app.chats = Chats::with_config(dir.clone(), tx.clone(), dir.join("config.json"));
-        app.servers = Servers::new(dir.clone(), tx);
+        app.servers = Servers::with_config(dir.clone(), tx, dir.join("config.json"));
         let log = dir.join("server.log");
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock_lsp.py");
         let command = format!("MOCK_LSP_LOG='{}' exec python3 '{script}'", log.display());
@@ -2216,12 +2497,12 @@ mod tests {
         app.handle(Event::Tick);
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert!(!log.exists(), "n means no");
-        assert!(!app.chats.trusts_server("rust-analyzer"));
+        assert!(!app.servers.trusts("rust-analyzer"));
 
         press(&mut app, KeyCode::F(8), KeyModifiers::NONE);
         press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
         assert!(app.servers.is_running(0));
-        assert!(app.chats.trusts_server("rust-analyzer"));
+        assert!(app.servers.trusts("rust-analyzer"));
         assert!(
             fs::read_to_string(dir.join("config.json"))
                 .unwrap()
@@ -2231,14 +2512,14 @@ mod tests {
 
         // Another run in this project starts it without asking; another project still asks.
         let (tx, _rx2) = mpsc::sync_channel(8);
-        let again = Chats::with_config(dir.clone(), tx.clone(), dir.join("config.json"));
-        assert!(again.trusts_server("rust-analyzer"));
-        let elsewhere = Chats::with_config(
+        let again = Servers::with_config(dir.clone(), tx.clone(), dir.join("config.json"));
+        assert!(again.trusts("rust-analyzer"));
+        let elsewhere = Servers::with_config(
             PathBuf::from("/some/other/project"),
             tx,
             dir.join("config.json"),
         );
-        assert!(!elsewhere.trusts_server("rust-analyzer"));
+        assert!(!elsewhere.trusts("rust-analyzer"));
         drop(rx);
         drop(app);
         fs::remove_dir_all(&dir).unwrap();
@@ -2247,7 +2528,7 @@ mod tests {
     #[test]
     fn a_trusted_server_starts_by_itself_and_reports_problems_and_saves() {
         let (mut app, dir, rx, log) = server_rig("diagnostics");
-        app.chats.trust_server("rust-analyzer").unwrap();
+        app.servers.trust("rust-analyzer").unwrap();
         let path = open_code(&mut app, &dir);
         app.handle(Event::Tick);
         assert!(app.servers.is_running(0));
@@ -2384,7 +2665,7 @@ mod tests {
     #[test]
     fn no_definition_says_when_the_server_is_still_loading() {
         let (mut app, dir, rx, _log) = server_rig("loading");
-        app.chats.trust_server("rust-analyzer").unwrap();
+        app.servers.trust("rust-analyzer").unwrap();
         let path = dir.join("code.rs");
         fs::write(&path, "STILL_LOADING\nunknown_word\n").unwrap();
         app.open_file(&path);
@@ -2425,7 +2706,7 @@ mod tests {
     #[test]
     fn a_late_definition_answer_does_not_pull_the_user_away() {
         let (mut app, dir, rx, _log) = server_rig("late");
-        app.chats.trust_server("rust-analyzer").unwrap();
+        app.servers.trust("rust-analyzer").unwrap();
         open_code(&mut app, &dir);
         app.handle(Event::Tick);
         let asked = |app: &mut App| {
@@ -2436,11 +2717,11 @@ mod tests {
 
         // Moved to another pane: keystrokes must stay there.
         asked(&mut app);
-        press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
-        pump(&mut app, &rx, |app| app.message.is_none());
-        assert_eq!(app.focus, Focus::Terminal);
-        assert_eq!(app.editor.docs[0].buf.cursor.line, 1, "no jump");
         press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
+        pump(&mut app, &rx, |app| app.message.is_none());
+        assert_eq!(app.focus, Focus::Claude);
+        assert_eq!(app.editor.docs[0].buf.cursor.line, 1, "no jump");
+        press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
 
         // Moved the cursor.
         asked(&mut app);
@@ -2468,7 +2749,7 @@ mod tests {
     fn a_server_that_cannot_launch_reports_it_once() {
         let (mut app, dir, rx, _log) = server_rig("nolaunch");
         app.servers.command_override = Some(vec!["/nonexistent/server".to_owned()]);
-        app.chats.trust_server("rust-analyzer").unwrap();
+        app.servers.trust("rust-analyzer").unwrap();
         open_code(&mut app, &dir);
         app.handle(Event::Tick);
         assert!(
@@ -2494,7 +2775,7 @@ mod tests {
             "echo \"error: Unknown binary 'rust-analyzer' in official toolchain\" >&2; exit 1";
         app.servers.command_override =
             Some(vec!["sh".to_owned(), "-c".to_owned(), command.to_owned()]);
-        app.chats.trust_server("rust-analyzer").unwrap();
+        app.servers.trust("rust-analyzer").unwrap();
         open_code(&mut app, &dir);
         app.handle(Event::Tick);
         pump(&mut app, &rx, |app| !app.servers.is_running(0));
@@ -2520,7 +2801,7 @@ mod tests {
         let (mut app, dir, rx, log) = server_rig("secrets");
         // SAFETY: tests only read this variable in child processes.
         unsafe { std::env::set_var("OPENROUTER_API_KEY", "sk-should-not-leak") };
-        app.chats.trust_server("rust-analyzer").unwrap();
+        app.servers.trust("rust-analyzer").unwrap();
         open_code(&mut app, &dir);
         app.handle(Event::Tick);
         pump(&mut app, &rx, |_| {
@@ -2548,125 +2829,6 @@ mod tests {
             Some("No language server is known for this kind of file.")
         );
         assert!(app.modal.is_none());
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Reviewing in the editor uses the real agent loop against a local server.
-    #[test]
-    fn a_proposed_change_can_be_reviewed_and_answered_in_the_editor() {
-        use crate::llm::testing::{mock, sse};
-        use serde_json::json;
-        let turn = |events: Vec<serde_json::Value>| {
-            let mut all = vec![
-                json!({"type": "message_start", "message": {"usage": {"input_tokens": 1, "output_tokens": 1}}}),
-            ];
-            all.extend(events);
-            all.push(json!({"type": "message_stop"}));
-            sse(&all)
-        };
-        let tool = |id: &str, contents: &str| {
-            turn(vec![
-                json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": id, "name": "write_file", "input": {}}}),
-                json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json!({"path": "f.txt", "contents": contents}).to_string()}}),
-                json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}}),
-            ])
-        };
-        let done = turn(vec![
-            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
-        ]);
-        let server = mock(vec![
-            (200, tool("t1", "one\nCHANGED\n")),
-            (200, tool("t2", "second try\n")),
-            (200, done),
-        ]);
-
-        let (mut app, dir) = app_in("proposal");
-        let (tx, rx) = mpsc::sync_channel(64);
-        fs::write(dir.join("f.txt"), "one\ntwo\n").unwrap();
-        app.chats = Chats::with_config(dir.clone(), tx, dir.join("config.json"));
-        app.chats.endpoint_override = Some((server.url.clone(), "k".to_owned()));
-        app.chats.create(0, Provider::Claude, "m".to_owned());
-        let settle = |app: &mut App| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while std::time::Instant::now() < deadline {
-                if !app.chats.tabs[0].is_busy() || app.chats.tabs[0].is_approving() {
-                    return;
-                }
-                if let Ok(event) = rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                    app.handle(event);
-                }
-            }
-            panic!("never settled");
-        };
-
-        press(&mut app, KeyCode::Char('4'), KeyModifiers::ALT);
-        type_text(&mut app, "change it");
-        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        settle(&mut app);
-        press(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
-        assert_eq!(app.focus, Focus::Editor);
-        assert_eq!(app.editor.docs[0].title(), "f.txt (proposed)");
-
-        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect();
-        assert!(text.contains("2▎CHANGED"), "the proposed line is marked");
-        assert!(
-            text.contains("Proposed by an agent"),
-            "the status line explains"
-        );
-
-        // Read-only, and the tab can't touch the real file.
-        type_text(&mut app, "x");
-        app.handle(Event::Input(TermEvent::Paste("pasted".to_owned())));
-        press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
-        assert_eq!(app.editor.docs[0].buf.text(), "one\nCHANGED\n");
-        assert_eq!(
-            fs::read_to_string(dir.join("f.txt")).unwrap(),
-            "one\ntwo\n",
-            "nothing written yet"
-        );
-        app.handle(Event::Tick);
-        assert_eq!(
-            app.editor.docs[0].buf.text(),
-            "one\nCHANGED\n",
-            "not reloaded from disk"
-        );
-
-        // Esc looks away without answering, and v comes back to the same tab.
-        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-        assert_eq!(app.focus, Focus::Chat);
-        assert!(app.chats.tabs[0].is_approving());
-        press(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
-        assert_eq!(app.editor.docs.len(), 1);
-
-        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
-        assert_eq!(app.focus, Focus::Chat, "answering returns to the chat");
-        settle(&mut app);
-        assert_eq!(
-            fs::read_to_string(dir.join("f.txt")).unwrap(),
-            "one\nCHANGED\n"
-        );
-
-        // The next question is a new one, so the old proposal is gone.
-        assert!(app.chats.tabs[0].is_approving());
-        assert!(app.editor.docs.is_empty(), "the answered proposal closed");
-        press(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
-        assert_eq!(app.editor.docs[0].buf.text(), "second try\n");
-        press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
-        settle(&mut app);
-        assert_eq!(
-            fs::read_to_string(dir.join("f.txt")).unwrap(),
-            "one\nCHANGED\n",
-            "declined in the editor"
-        );
-        assert!(app.editor.docs.is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2704,7 +2866,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_p_finds_a_file_and_stays_out_of_the_terminals_way() {
+    fn ctrl_p_finds_a_file_and_stays_out_of_claudes_way() {
         let (mut app, dir) = app_in("ctrlp");
         fs::create_dir_all(dir.join("src/deep")).unwrap();
         fs::write(dir.join("src/deep/needle.rs"), "found it").unwrap();
@@ -2712,9 +2874,9 @@ mod tests {
         fs::write(dir.join("skipped.txt"), "").unwrap();
         app.files.refresh();
 
-        press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
         press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
-        assert!(app.modal.is_none(), "the shell uses Ctrl+P");
+        assert!(app.modal.is_none(), "Claude Code uses Ctrl+P");
 
         press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
         press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
@@ -2730,88 +2892,6 @@ mod tests {
             app.files.rows[app.files.selected].name, "needle.rs",
             "the tree reveals it"
         );
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn editor_context_describes_what_is_open_and_withholds_private_selections() {
-        let (mut app, dir) = app_in("context");
-        assert!(
-            app.editor_context().is_none(),
-            "nothing open, nothing to say"
-        );
-
-        fs::write(dir.join("code.rs"), "one\ntwo\nthree\n").unwrap();
-        app.open_file(&dir.join("code.rs"));
-        let doc = app.editor.doc().unwrap();
-        doc.buf
-            .set_cursor(crate::editor::Pos { line: 1, col: 0 }, false);
-        let context = app.editor_context().unwrap();
-        assert_eq!(context.label, "with code.rs:2");
-        assert_eq!(
-            context.for_model,
-            "[Editor state, for context only: code.rs is open with the cursor on line 2.]"
-        );
-
-        let doc = app.editor.doc().unwrap();
-        doc.buf
-            .set_cursor(crate::editor::Pos { line: 2, col: 5 }, true);
-        let context = app.editor_context().unwrap();
-        assert_eq!(context.label, "with code.rs:3, 2 selected lines");
-        assert!(
-            context
-                .for_model
-                .contains("Selected lines 2-3:\n<selection>\ntwo\nthree\n</selection>"),
-            "{}",
-            context.for_model
-        );
-
-        app.editor.doc().unwrap().buf.insert("x");
-        assert!(
-            app.editor_context()
-                .unwrap()
-                .for_model
-                .contains("unsaved changes")
-        );
-
-        // A selection in a private file must not reach a provider without the read approval.
-        for private in [".env", "secret.pem", "ignored.txt"] {
-            fs::write(dir.join(".gitignore"), "ignored.txt\n").unwrap();
-            fs::write(dir.join(private), "API_KEY=hunter2\nmore").unwrap();
-            app.open_file(&dir.join(private));
-            let doc = app.editor.doc().unwrap();
-            doc.buf.edit_key(
-                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
-                1,
-                "",
-            );
-            let context = app.editor_context().unwrap();
-            assert!(
-                !context.for_model.contains("hunter2"),
-                "{private}: {}",
-                context.for_model
-            );
-            assert!(
-                context.label.contains("selection not sent"),
-                "{private}: {}",
-                context.label
-            );
-        }
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_huge_selection_is_cut_on_a_character_boundary() {
-        let (mut app, dir) = app_in("hugeselect");
-        fs::write(dir.join("big.txt"), "日本語".repeat(MAX_CONTEXT_BYTES)).unwrap();
-        app.open_file(&dir.join("big.txt"));
-        app.editor.doc().unwrap().buf.edit_key(
-            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
-            1,
-            "",
-        );
-        let text = app.editor_context().unwrap().for_model;
-        assert!(text.contains("cut off") && text.len() < MAX_CONTEXT_BYTES + 300);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2838,11 +2918,11 @@ mod tests {
             "first line\n日本語 wide\nthird",
             "clamped to the pane"
         );
-        assert_eq!(buffer[(6, 0)].style().bg, Some(SELECTION_BG));
+        assert!(buffer[(6, 0)].modifier.contains(SELECTED));
     }
 
     #[test]
-    fn dragging_in_the_chat_or_terminal_copies_but_a_plain_click_does_not() {
+    fn dragging_in_the_claude_pane_copies_but_a_plain_click_does_not() {
         let mouse = |kind, column, row| {
             Event::Input(TermEvent::Mouse(MouseEvent {
                 kind,
@@ -2858,8 +2938,10 @@ mod tests {
         let mut app = test_app();
         let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        let chat = app.areas.chat;
-        let (x, y) = (chat.x + 1, chat.y + 1); // "Press Enter or Alt+T to start a chat."
+        app.claude.close_tab();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let claude = app.areas.claude;
+        let (x, y) = (claude.x + 1, claude.y + 1); // "No Claude session open."
 
         app.handle(mouse(down, x, y));
         app.handle(mouse(up, x, y));
@@ -2871,7 +2953,7 @@ mod tests {
         app.handle(mouse(up, x + 4, y));
         assert_eq!(app.clipboard, "", "copied on the next draw");
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        assert_eq!(app.clipboard, "Press");
+        assert_eq!(app.clipboard, "No Cl");
         assert_eq!(app.message.as_deref(), Some("Copied 5 characters."));
         terminal.draw(|frame| app.draw(frame)).unwrap();
         assert_eq!(
@@ -2894,8 +2976,6 @@ mod tests {
         fs::write(dir.join("a.txt"), "日本語\n\tindented\n".repeat(50)).unwrap();
         app.files.refresh();
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        app.chats.create(0, Provider::Claude, "m".to_owned());
-        app.chats.tabs[0].input = Buffer::from_text(&"long input line\n".repeat(20));
 
         let draw_all = |app: &mut App| {
             for width in 1..50 {
@@ -2906,7 +2986,29 @@ mod tests {
             }
         };
         draw_all(&mut app);
-        for pane in ['1', '2', '3', '4'] {
+        let status = vec![(" M".to_owned(), dir.join("a.txt"))];
+        app.handle(Event::Git(Some(git::Snapshot {
+            head: None,
+            changes: Default::default(),
+            bases: Vec::new(),
+            status,
+        })));
+        let commit = git::LogLine {
+            graph: "* ".to_owned(),
+            hash: "abc1234".to_owned(),
+            refs: "HEAD -> main".to_owned(),
+            subject: "日本語 subject".to_owned(),
+            author: "a".to_owned(),
+            date: "now".to_owned(),
+        };
+        app.handle(Event::History(Some(
+            std::iter::repeat_with(|| commit.clone()).take(30).collect(),
+        )));
+        for tab in [CHANGES, HISTORY, 0] {
+            app.left = tab;
+            draw_all(&mut app);
+        }
+        for pane in ['1', '2', '3'] {
             press(&mut app, KeyCode::Char(pane), KeyModifiers::ALT);
             press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
             let mut terminal = Terminal::new(TestBackend::new(3, 3)).unwrap();
@@ -2919,7 +3021,7 @@ mod tests {
         app.modal = Some(Modal::pick(
             "Pick",
             vec!["a very long item ".repeat(20); 40],
-            Then::ChatAgent(Vec::new()),
+            Then::OpenFile,
         ));
         draw_all(&mut app);
         app.modal = Some(Modal::Confirm {
@@ -2934,14 +3036,14 @@ mod tests {
     #[test]
     fn click_focuses_the_pane_under_the_mouse() {
         let mut app = test_app();
-        app.areas = Areas::compute(Rect::new(0, 0, 100, 30), None);
-        let chat = app.areas.chat;
+        app.areas = Areas::compute(Rect::new(0, 0, 100, 30), None, false);
+        let claude = app.areas.claude;
         app.handle(Event::Input(TermEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
-            column: chat.x + 1,
-            row: chat.y + 1,
+            column: claude.x + 1,
+            row: claude.y + 1,
             modifiers: KeyModifiers::NONE,
         })));
-        assert_eq!(app.focus, Focus::Chat);
+        assert_eq!(app.focus, Focus::Claude);
     }
 }

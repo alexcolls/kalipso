@@ -61,4 +61,4 @@ Requires Rust 1.89 or newer.
 | Kalipso, Windows | `%LOCALAPPDATA%\Programs\Kalipso`, its Start menu entry and its `PATH` entry |
 | kalipso-cli | `~/.local/bin/kalipso-cli` and the `PATH` line the installer added to your shell config |
 
-kalipso-cli settings and saved chats live in `~/.config/kalipso` and `~/.local/share/kalipso`.
+kalipso-cli settings live in `~/.config/kalipso`. Claude Code keeps its own in `~/.claude`.

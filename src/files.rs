@@ -13,7 +13,9 @@ use ratatui::widgets::Paragraph;
 
 use crate::git::Change;
 
-pub const HINTS: &str = "Enter open  Ctrl+P find  Alt+F search  ←→ fold  n file  N folder  r rename  d delete  . hidden  R refresh";
+pub const HINTS: &str = "Enter open  Ctrl+P find  Alt+F search  ←→ fold  n file  N folder  r rename  d delete  . hidden  R refresh  Alt+PgUp/PgDn tabs";
+pub const CHANGES_HINTS: &str = "Enter diff  o open file  Alt+Z zoom  Alt+PgUp/PgDn tabs";
+pub const HISTORY_HINTS: &str = "Enter show commit  R reload  Alt+Z zoom  Alt+PgUp/PgDn tabs";
 
 const MAX_LISTED_FILES: usize = 100_000;
 
@@ -325,11 +327,7 @@ impl FileTree {
         } else if height > 0 && self.selected >= self.top + height {
             self.top = self.selected + 1 - height;
         }
-        let selected_style = if focused {
-            Style::new().bg(Color::Cyan).fg(Color::Black)
-        } else {
-            Style::new().add_modifier(Modifier::REVERSED)
-        };
+        let selected_style = selected_style(focused);
         let rows: Vec<Line> = self
             .rows
             .iter()
@@ -365,6 +363,110 @@ impl FileTree {
             })
             .collect();
         frame.render_widget(Paragraph::new(rows), area);
+    }
+}
+
+fn selected_style(focused: bool) -> Style {
+    if focused {
+        Style::new().bg(Color::Cyan).fg(Color::Black)
+    } else {
+        Style::new().add_modifier(Modifier::REVERSED)
+    }
+}
+
+/// A scrolling list for the Changes and History tabs. Each row has a key: a path, a commit,
+/// or nothing for rows that can't be opened.
+#[derive(Default)]
+pub struct List {
+    pub rows: Vec<(Line<'static>, String)>,
+    pub selected: usize,
+    top: usize,
+    area: Rect,
+}
+
+impl List {
+    /// Replaces the rows, keeping the selection on the same key if it is still there.
+    pub fn set_rows(&mut self, rows: Vec<(Line<'static>, String)>) {
+        let keep = self.selected_key().map(str::to_owned);
+        self.rows = rows;
+        self.selected = keep
+            .and_then(|key| self.rows.iter().position(|(_, row)| *row == key))
+            .unwrap_or(self.selected)
+            .min(self.rows.len().saturating_sub(1));
+    }
+
+    pub fn selected_key(&self) -> Option<&str> {
+        let (_, key) = self.rows.get(self.selected)?;
+        (!key.is_empty()).then_some(key.as_str())
+    }
+
+    /// Moves the selection. Returns whether the key was a move.
+    pub fn on_key(&mut self, key: KeyEvent) -> bool {
+        let last = self.rows.len().saturating_sub(1);
+        let page = (self.area.height as usize).max(1);
+        self.selected = match key.code {
+            KeyCode::Up => self.selected.saturating_sub(1),
+            KeyCode::Down => (self.selected + 1).min(last),
+            KeyCode::PageUp => self.selected.saturating_sub(page),
+            KeyCode::PageDown => (self.selected + page).min(last),
+            KeyCode::Home => 0,
+            KeyCode::End => last,
+            _ => return false,
+        };
+        true
+    }
+
+    /// The wheel moves the selection. Returns whether a row was clicked.
+    pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
+        let last = self.rows.len().saturating_sub(1);
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.selected = self.selected.saturating_sub(3),
+            MouseEventKind::ScrollDown => self.selected = (self.selected + 3).min(last),
+            MouseEventKind::Down(MouseButton::Left) if mouse.row >= self.area.y => {
+                let index = self.top + (mouse.row - self.area.y) as usize;
+                if index < self.rows.len() {
+                    self.selected = index;
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Draws the rows, or `empty` in grey if there are none.
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool, empty: &str) {
+        self.area = area;
+        if self.rows.is_empty() {
+            let text = Paragraph::new(empty).style(Style::new().fg(Color::DarkGray));
+            frame.render_widget(text, area);
+            return;
+        }
+        let height = area.height as usize;
+        self.top = self
+            .top
+            .min(self.selected)
+            .max((self.selected + 1).saturating_sub(height));
+        let lines: Vec<Line> = self
+            .rows
+            .iter()
+            .enumerate()
+            .skip(self.top)
+            .take(height)
+            .map(|(index, (line, _))| {
+                if index == self.selected {
+                    let text: String = line
+                        .spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect();
+                    Line::styled(text, selected_style(focused))
+                } else {
+                    line.clone()
+                }
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), area);
     }
 }
 

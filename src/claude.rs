@@ -1,63 +1,36 @@
-//! Other vendors' coding agents, run unmodified in a chat tab. People sign in through the vendor's
-//! own login, with their subscription or a key. Kalipso never sees or stores those credentials:
-//! the tab is a terminal running the vendor's program, as if it had been typed in a shell.
+//! Claude Code, run unmodified in the Claude pane. People sign in through its own login, with their
+//! plan or a key. Kalipso never sees or stores those credentials: each tab is a terminal running
+//! `claude`, as if it had been typed in a shell.
 
 use std::path::Path;
 
 use portable_pty::CommandBuilder;
 
-use crate::term::Term;
+/// How each tab starts it. `/model` and `/effort` change these within a session.
+const ARGS: [&str; 4] = ["--model", "claude-opus-5-5", "--effort", "xhigh"];
+const INSTALL: &str = "curl -fsSL https://claude.ai/install.sh | bash";
 
-pub struct Vendor {
-    pub name: &'static str,
-    pub about: &'static str,
-    /// The program the vendor's installer puts on PATH.
-    program: &'static str,
-    /// The vendor's own installer, as its docs give it.
-    install: &'static str,
-}
-
-pub const VENDORS: [Vendor; 3] = [
-    Vendor {
-        name: "Claude Code",
-        about: "Anthropic's agent CLI, sign in with your Claude plan or an API key",
-        program: "claude",
-        install: "curl -fsSL https://claude.ai/install.sh | bash",
-    },
-    Vendor {
-        name: "Codex",
-        about: "OpenAI's agent CLI, sign in with ChatGPT or an API key",
-        program: "codex",
-        install: "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-    },
-    Vendor {
-        name: "Antigravity",
-        about: "Google's agent CLI, sign in with your Google account",
-        program: "agy",
-        install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-    },
-];
-
-/// Runs the vendor's program, or offers its installer first. $1 is the program, $2 its name and
-/// $3 the install command.
+/// Runs a program, or offers its installer first. $1 is the program, $2 its name, $3 the install
+/// command, and the rest are the program's arguments.
 const LAUNCH: &str = r#"program=$1 name=$2 install=$3
+shift 3
 shell=${SHELL:-/bin/sh}
-# Where the vendors' installers put their programs, even before the shell config says so. Last,
+# Where installers put programs, even before the shell config says so. Last,
 # so a copy the user put earlier on PATH still wins.
 PATH=$PATH:$HOME/.local/bin
 export PATH
 
 start() {
     if command -v "$program" >/dev/null 2>&1; then
-        exec "$program"
+        exec "$program" "$@"
     fi
     # Installed through nvm, pnpm and the like, it may only be on the interactive shell's PATH.
     if "$shell" -i -c "command -v $program" </dev/null >/dev/null 2>&1; then
-        exec "$shell" -i -c "exec $program"
+        exec "$shell" -i -c 'exec "$0" "$@"' "$program" "$@"
     fi
 }
 
-start
+start "$@"
 printf "%s isn't installed. Its official installer is:\n\n    %s\n\nType y and press Enter to run it here. Anything else closes this tab.\n" "$name" "$install"
 # Only an explicit yes runs it: an Enter typed ahead, while picking the tab, must not.
 read -r answer || exit 1
@@ -65,45 +38,38 @@ case $answer in
 y | Y | yes | Yes) ;;
 *) exit 1 ;;
 esac
-sh -c "$install" && start
+sh -c "$install" && start "$@"
 printf "\n%s didn't install. Press Enter to close this tab.\n" "$name"
 read -r _"#;
 
-impl Vendor {
-    /// The command for a tab in `root`. `env` is added to what the tab inherits.
-    pub fn launch(&self, root: &Path, env: &[(String, String)]) -> CommandBuilder {
-        let mut command = CommandBuilder::new("/bin/sh");
-        command.args([
-            "-c",
-            LAUNCH,
-            "kalipso",
-            self.program,
-            self.name,
-            self.install,
-        ]);
-        command.cwd(root);
-        for (key, value) in env {
-            command.env(key, value);
-        }
-        command
-    }
-
-    pub fn label(&self) -> String {
-        format!("{}: {}", self.name, self.about)
-    }
+/// The command for a Claude tab in `root`, with `env` added to what it inherits.
+pub fn launch(root: &Path, env: &[(String, String)]) -> CommandBuilder {
+    command("claude", "Claude Code", INSTALL, root, env)
 }
 
-/// A chat tab running a vendor's program.
-pub struct VendorTab {
-    pub vendor: &'static Vendor,
-    pub term: Term,
+/// `program` with `ARGS` in `root`, or its installer. `env` is added to what the tab inherits.
+fn command(
+    program: &str,
+    name: &str,
+    install: &str,
+    root: &Path,
+    env: &[(String, String)],
+) -> CommandBuilder {
+    let mut command = CommandBuilder::new("/bin/sh");
+    command.args(["-c", LAUNCH, "kalipso", program, name, install]);
+    command.args(ARGS);
+    command.cwd(root);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    command
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::Event;
-    use crate::term::spawn;
+    use crate::term::{Term, spawn};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -113,7 +79,7 @@ mod tests {
 
     fn dir(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("kalipso-vendor-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("kalipso-claude-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.canonicalize().unwrap()
@@ -125,13 +91,10 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// A tab with a fixed PATH and HOME, so the real CLIs on this machine never start.
-    fn run(vendor: &Vendor, home: &Path, shell: &str) -> (Term, mpsc::Receiver<Event>) {
-        run_with_path(vendor, home, shell, "/usr/bin:/bin")
-    }
-
-    fn run_with_path(
-        vendor: &Vendor,
+    /// A tab with a fixed PATH and HOME, so the real claude on this machine never starts.
+    fn run(
+        program: &str,
+        install: &str,
         home: &Path,
         shell: &str,
         path: &str,
@@ -142,8 +105,12 @@ mod tests {
             ("SHELL".to_owned(), shell.to_owned()),
         ];
         let (tx, rx) = mpsc::sync_channel(256);
-        let term = spawn(vendor.launch(home, &env), 1, (24, 100), tx).unwrap();
-        (term, rx)
+        let command = command(program, "Fake", install, home, &env);
+        (spawn(command, 1, (24, 100), tx).unwrap(), rx)
+    }
+
+    fn run_claude(home: &Path, shell: &str, path: &str) -> (Term, mpsc::Receiver<Event>) {
+        run("claude", INSTALL, home, shell, path)
     }
 
     /// Types `text` and presses Enter.
@@ -174,7 +141,7 @@ mod tests {
     }
 
     /// An installer that leaves a working `fakecli` in ~/.local/bin.
-    const FAKE_INSTALL: &str = "mkdir -p \"$HOME/.local/bin\" && printf '#!/bin/sh\\necho now running; sleep 5\\n' >\"$HOME/.local/bin/fakecli\" && chmod +x \"$HOME/.local/bin/fakecli\"";
+    const FAKE_INSTALL: &str = "mkdir -p \"$HOME/.local/bin\" && printf '#!/bin/sh\\necho now running $*; sleep 5\\n' >\"$HOME/.local/bin/fakecli\" && chmod +x \"$HOME/.local/bin/fakecli\"";
 
     fn wait_for(term: &mut Term, rx: &mpsc::Receiver<Event>, wanted: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -191,30 +158,36 @@ mod tests {
     }
 
     #[test]
-    fn runs_the_installed_program_in_the_project() {
+    fn runs_claude_in_the_project_with_opus_at_xhigh_effort() {
         let home = dir("installed");
         script(
             &home.join(".local/bin/claude"),
-            "echo \"fake claude in $(pwd)\"; sleep 5",
+            "echo \"fake claude in $(pwd) with $*\"; sleep 5",
         );
-        let (mut term, rx) = run(&VENDORS[0], &home, "/bin/sh");
-        let wanted = format!("fake claude in {}", home.display());
+        let (mut term, rx) = run_claude(&home, "/bin/sh", "/usr/bin:/bin");
+        let wanted = format!(
+            "fake claude in {} with --model claude-opus-5-5 --effort xhigh",
+            home.display()
+        );
         assert!(wait_for(&mut term, &rx, &wanted), "{}", term.contents());
     }
 
     #[test]
-    fn finds_programs_only_the_interactive_shell_knows() {
+    fn finds_claude_where_only_the_interactive_shell_knows() {
         let home = dir("shell-path");
-        script(&home.join("nvm/codex"), "echo fake codex; sleep 5");
+        script(
+            &home.join("nvm/claude"),
+            "echo \"nvm claude with $*\"; sleep 5",
+        );
         // Stands in for a shell whose config adds nvm's folder to PATH.
         let shell = home.join("shell");
         script(
             &shell,
             &format!("PATH={}/nvm:$PATH exec /bin/sh \"$@\"", home.display()),
         );
-        let (mut term, rx) = run(&VENDORS[1], &home, &shell.display().to_string());
+        let (mut term, rx) = run_claude(&home, &shell.display().to_string(), "/usr/bin:/bin");
         assert!(
-            wait_for(&mut term, &rx, "fake codex"),
+            wait_for(&mut term, &rx, "nvm claude with --model claude-opus-5-5"),
             "{}",
             term.contents()
         );
@@ -226,7 +199,7 @@ mod tests {
         script(&home.join(".local/bin/claude"), "echo local copy; sleep 5");
         script(&home.join("bin/claude"), "echo chosen copy; sleep 5");
         let path = format!("{}/bin:/usr/bin:/bin", home.display());
-        let (mut term, rx) = run_with_path(&VENDORS[0], &home, "/bin/sh", &path);
+        let (mut term, rx) = run_claude(&home, "/bin/sh", &path);
         assert!(
             wait_for(&mut term, &rx, "chosen copy"),
             "{}",
@@ -237,13 +210,7 @@ mod tests {
     #[test]
     fn offers_the_official_installer_and_runs_it_on_yes() {
         let home = dir("install");
-        let vendor = Vendor {
-            name: "Fake",
-            about: "",
-            program: "fakecli",
-            install: FAKE_INSTALL,
-        };
-        let (mut term, rx) = run(&vendor, &home, "/bin/sh");
+        let (mut term, rx) = run("fakecli", FAKE_INSTALL, &home, "/bin/sh", "/usr/bin:/bin");
         assert!(
             wait_for(&mut term, &rx, "Fake isn't installed"),
             "{}",
@@ -255,7 +222,7 @@ mod tests {
         );
         answer(&mut term, "y");
         assert!(
-            wait_for(&mut term, &rx, "now running"),
+            wait_for(&mut term, &rx, "now running --model"),
             "{}",
             term.contents()
         );
@@ -264,13 +231,7 @@ mod tests {
     #[test]
     fn enter_alone_closes_the_tab_without_installing() {
         let home = dir("install-declined");
-        let vendor = Vendor {
-            name: "Fake",
-            about: "",
-            program: "fakecli",
-            install: FAKE_INSTALL,
-        };
-        let (mut term, rx) = run(&vendor, &home, "/bin/sh");
+        let (mut term, rx) = run("fakecli", FAKE_INSTALL, &home, "/bin/sh", "/usr/bin:/bin");
         assert!(
             wait_for(&mut term, &rx, "Fake isn't installed"),
             "{}",
@@ -284,13 +245,7 @@ mod tests {
     #[test]
     fn says_when_the_installer_fails() {
         let home = dir("install-fails");
-        let vendor = Vendor {
-            name: "Fake",
-            about: "",
-            program: "fakecli",
-            install: "false",
-        };
-        let (mut term, rx) = run(&vendor, &home, "/bin/sh");
+        let (mut term, rx) = run("fakecli", "false", &home, "/bin/sh", "/usr/bin:/bin");
         assert!(
             wait_for(&mut term, &rx, "isn't installed"),
             "{}",
@@ -302,23 +257,5 @@ mod tests {
             "{}",
             term.contents()
         );
-    }
-
-    #[test]
-    fn installers_are_the_vendors_own() {
-        for vendor in &VENDORS {
-            assert!(
-                vendor.install.starts_with("curl -fsSL https://")
-                    && [
-                        "https://claude.ai/",
-                        "https://chatgpt.com/",
-                        "https://antigravity.google/"
-                    ]
-                    .iter()
-                    .any(|host| vendor.install.contains(host)),
-                "{}",
-                vendor.install
-            );
-        }
     }
 }
