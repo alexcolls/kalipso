@@ -33,7 +33,7 @@ pub const SELECTION_BG: Color = Color::Rgb(60, 70, 95);
 
 const PROPOSAL_HINTS: &str =
     "Proposed by Claude, editable.  Ctrl+S accept  Alt+W reject  Ctrl+Z/Y undo  Ctrl+F find";
-const HINTS: &str = "Ctrl+S save  Ctrl+P open  Alt+F search  F12 definition  Shift+F12 back  F8 problems  Ctrl+Z/Y undo  Ctrl+F find  Ctrl+G line";
+const HINTS: &str = "Ctrl+S save  Alt+K mention in Claude  Ctrl+P open  Alt+F search  F12 definition  Shift+F12 back  F8 problems  Ctrl+Z/Y undo  Ctrl+F find  Ctrl+G line";
 
 /// A position in a buffer. `col` is a byte offset, always on a char boundary.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]

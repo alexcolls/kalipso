@@ -61,7 +61,7 @@ run a shell command. Without Claude Code, the Claude pane offers Anthropic's ins
 
 - **Three panes** with tabs: files, editor and Claude, driven by Alt keys and the mouse.
 - **Claude Code on the right**, started as Opus 5.5 at xhigh effort, in tabs. `!` runs shell commands, and everything else is Claude Code's own.
-- **Claude sees the editor**: the open file and selection, and its edits shown as diffs you accept with Ctrl+S.
+- **Claude sees the editor**: the open file and selection, Alt+K to mention them, and its edits shown as diffs you accept with Ctrl+S.
 - **Editor** with undo/redo, find, go to line, git change gutter, and fuzzy file and text search. Files Claude changes reload by themselves.
 - **Language servers** for Rust, Python, TypeScript, Go and C/C++: diagnostics and go to definition, started only with your consent.
 

@@ -67,6 +67,7 @@ VS Code-style.
 | Shift+motion | Select |
 | F12 / Shift+F12 | Go to definition / back ([language servers](language-servers.md)) |
 | F8 | Next problem |
+| Alt+K | Mention the file in Claude's prompt, as `@path`, with `#L5-10` for the selected lines |
 
 Ctrl+V pastes what you copied in kalipso-cli; use your terminal's paste (usually Ctrl+Shift+V, or
 Cmd+V on macOS) for text from other programs.
@@ -104,4 +105,4 @@ panes.
 ## Not built yet
 
 Completion, hover and rename from language servers, editor splits, multi-cursor, a settings UI, mouse
-forwarding to the Claude pane, sending the editor's selection to Claude, and a Vim mode.
+forwarding to the Claude pane, and a Vim mode.

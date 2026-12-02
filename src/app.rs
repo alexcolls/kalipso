@@ -311,6 +311,20 @@ fn fuzzy_score(item: &str, query: &str) -> Option<i64> {
     Some(score * 16 - item.chars().count() as i64)
 }
 
+/// How Claude Code refers to a file, and to lines in it when some are selected.
+fn mention(path: &str, selection: Option<(editor::Pos, editor::Pos)>) -> String {
+    let Some((start, end)) = selection else {
+        return format!("@{path}");
+    };
+    // A selection ending at the start of a line doesn't take that line.
+    let last = if end.col == 0 { end.line - 1 } else { end.line };
+    if last == start.line {
+        format!("@{path}#L{}", start.line + 1)
+    } else {
+        format!("@{path}#L{}-{}", start.line + 1, last + 1)
+    }
+}
+
 /// A tool result holding `value` as JSON text, as Claude expects.
 fn json_text(value: Value) -> Value {
     ide::texts(&[&value.to_string()])
@@ -669,6 +683,23 @@ impl App {
         }
     }
 
+    /// Types an @-mention of the active file, with its selected lines, into Claude's prompt.
+    fn mention_in_claude(&mut self) {
+        let Some(doc) = self.editor.docs.get(self.editor.active) else {
+            return;
+        };
+        let Some(path) = &doc.path else {
+            self.message = Some("Save this file first, so Claude can read it.".to_owned());
+            return;
+        };
+        let mention = mention(&self.display_path(path), doc.buf.selection());
+        self.set_focus(Focus::Claude);
+        if self.claude.tabs.is_empty() {
+            self.new_tab();
+        }
+        self.claude.paste(&format!("{mention} "));
+    }
+
     /// The running server for the active file. If there isn't one, this explains why or asks
     /// to start one, since language servers run code from the project they open.
     fn server_for_active_doc(&mut self, retry: Retry) -> Option<usize> {
@@ -1018,6 +1049,7 @@ impl App {
             KeyCode::Char('f') if self.focus != Focus::Claude => self.search_prompt(),
             KeyCode::Char('t') => self.new_tab(),
             KeyCode::Char('w') => self.close_tab(),
+            KeyCode::Char('k') if self.focus == Focus::Editor => self.mention_in_claude(),
             KeyCode::PageUp => self.cycle_tab(-1),
             KeyCode::PageDown => self.cycle_tab(1),
             _ => return false,
@@ -1615,6 +1647,19 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use std::sync::mpsc;
+
+    #[test]
+    fn mentions_name_the_selected_lines() {
+        let pos = |line, col| editor::Pos { line, col };
+        assert_eq!(mention("src/a.rs", None), "@src/a.rs");
+        assert_eq!(mention("a.rs", Some((pos(4, 2), pos(4, 7)))), "@a.rs#L5");
+        assert_eq!(mention("a.rs", Some((pos(4, 0), pos(9, 3)))), "@a.rs#L5-10");
+        assert_eq!(
+            mention("a.rs", Some((pos(4, 0), pos(6, 0)))),
+            "@a.rs#L5-6",
+            "whole lines selected with Shift+Down end at the start of the next"
+        );
+    }
 
     #[test]
     fn claude_proposes_a_change_and_the_user_accepts_or_rejects_it() {
