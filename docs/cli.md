@@ -15,7 +15,8 @@ your Claude plan or an API key. Kalipso never sees those credentials.
 ## Layout
 
 Three panes: **1 Files**, **2 Editor**, **3 Claude**. The editor and Claude can hold several tabs.
-A click also focuses a pane. The status line always lists the focused pane's keys.
+A click also focuses a pane. The status line always lists the focused pane's keys, and the git
+branch on the right. Colors come from your terminal's color scheme, so they follow Kalipso's themes.
 
 ## Global keys
 

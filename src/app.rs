@@ -42,6 +42,8 @@ pub enum Event {
         id: u64,
     },
     Git(Option<git::Snapshot>),
+    /// The checked-out branch, for the status line.
+    Branch(Option<String>),
     Lsp {
         server: usize,
         message: serde_json::Value,
@@ -325,6 +327,19 @@ fn mention(path: &str, selection: Option<(editor::Pos, editor::Pos)>) -> String 
     }
 }
 
+/// The checked-out branch, or `None` when HEAD is detached or this isn't a repository.
+fn branch(root: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["symbolic-ref", "--short", "-q", "HEAD"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
 /// A tool result holding `value` as JSON text, as Claude expects.
 fn json_text(value: Value) -> Value {
     ide::texts(&[&value.to_string()])
@@ -434,6 +449,7 @@ pub struct App {
     /// Where the user was when they asked for a definition.
     definition_asked: Option<(usize, u64, editor::Pos)>,
     ide: Option<Ide>,
+    branch: Option<String>,
     /// What Claude was last told is selected.
     told_selection: Option<(PathBuf, editor::Pos, editor::Pos)>,
 }
@@ -462,6 +478,7 @@ impl App {
             pending_retry: None,
             definition_asked: None,
             ide: None,
+            branch: None,
             told_selection: None,
         }
     }
@@ -837,6 +854,7 @@ impl App {
             self.editor.known_bases(),
         );
         thread::spawn(move || {
+            let _ = tx.send(Event::Branch(branch(&root)));
             let _ = tx.send(Event::Git(git::snapshot(&root, &known)));
         });
     }
@@ -926,6 +944,10 @@ impl App {
                 self.ticks = self.ticks.wrapping_add(1);
             }
             Event::Git(snapshot) => self.on_git(snapshot),
+            Event::Branch(branch) => {
+                self.needs_draw |= branch != self.branch;
+                self.branch = branch;
+            }
             Event::Lsp { server, message } => self.on_lsp(server, message),
             Event::LspExit { server, reason } => {
                 if self.servers.on_exit(server) {
@@ -1508,7 +1530,15 @@ impl App {
             }
         }
         self.draw_selection(frame);
-        frame.render_widget(Paragraph::new(self.status_line()), self.areas.status);
+        let branch = (self.branch.as_ref()).map_or(String::new(), |branch| format!(" ⎇ {branch} "));
+        let [status, branch_area] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(branch.width() as u16),
+        ])
+        .areas(self.areas.status);
+        frame.render_widget(Paragraph::new(self.status_line()), status);
+        let branch = Span::styled(branch, Style::new().fg(Color::Magenta));
+        frame.render_widget(Paragraph::new(branch), branch_area);
         if let Some(modal) = &self.modal {
             draw_modal(frame, modal);
         }
