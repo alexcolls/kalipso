@@ -29,6 +29,10 @@ use crate::term::Terminals;
 const MAX_SEARCH_HITS: usize = 1000;
 /// Seconds between checks of git's state.
 const GIT_CHECK_EVERY: u32 = 2;
+/// The tabs of the Files pane, and the indexes of the git ones.
+const LEFT_TABS: [&str; 3] = ["Files", "Changes", "History"];
+const CHANGES: usize = 1;
+const HISTORY: usize = 2;
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -44,6 +48,7 @@ pub enum Event {
     Git(Option<git::Snapshot>),
     /// The checked-out branch, for the status line.
     Branch(Option<String>),
+    History(Option<Vec<git::LogLine>>),
     Lsp {
         server: usize,
         message: serde_json::Value,
@@ -435,6 +440,11 @@ pub struct App {
     pub needs_draw: bool,
     pub should_quit: bool,
     pub files: FileTree,
+    /// Which of [`LEFT_TABS`] the Files pane shows.
+    pub left: usize,
+    left_tabs: TabHits,
+    pub changes: files::List,
+    pub history: files::List,
     pub editor: Editor,
     pub claude: Terminals,
     pub servers: Servers,
@@ -446,6 +456,12 @@ pub struct App {
     last_search: String,
     ticks: u32,
     git_running: bool,
+    /// Whether the last check found a repository, and its HEAD.
+    repo: bool,
+    head: Option<String>,
+    history_running: bool,
+    /// The HEAD when the history was last read, to notice commits.
+    history_head: Option<String>,
     pending_retry: Option<Retry>,
     /// Where the user was when they asked for a definition.
     definition_asked: Option<(usize, u64, editor::Pos)>,
@@ -459,6 +475,10 @@ impl App {
     pub fn new(root: PathBuf, tx: SyncSender<Event>) -> App {
         App {
             files: FileTree::new(root.clone()),
+            left: 0,
+            left_tabs: TabHits::default(),
+            changes: files::List::default(),
+            history: files::List::default(),
             editor: Editor::default(),
             claude: Terminals::new(root.clone(), tx.clone()),
             servers: Servers::new(root.clone(), tx.clone()),
@@ -477,6 +497,10 @@ impl App {
             last_search: String::new(),
             ticks: 0,
             git_running: false,
+            repo: false,
+            head: None,
+            history_running: false,
+            history_head: None,
             pending_retry: None,
             definition_asked: None,
             ide: None,
@@ -863,13 +887,151 @@ impl App {
 
     fn on_git(&mut self, snapshot: Option<git::Snapshot>) {
         self.git_running = false;
+        self.repo = snapshot.is_some();
         let Some(snapshot) = snapshot else {
             self.needs_draw |= self.files.set_changes(Default::default());
+            self.changes.set_rows(Vec::new());
             return;
         };
         self.needs_draw |= !snapshot.bases.is_empty();
         self.editor.apply_bases(&snapshot.head, &snapshot.bases);
         self.needs_draw |= self.files.set_changes(snapshot.changes);
+        let rows = change_rows(&self.root, &snapshot.status);
+        self.needs_draw |= self.left == CHANGES;
+        self.changes.set_rows(rows);
+        self.head = snapshot.head;
+        if self.left == HISTORY && self.history_head != self.head {
+            self.load_history();
+        }
+    }
+
+    /// Reads the commit history on a worker thread, one read at a time.
+    fn load_history(&mut self) {
+        if self.history_running {
+            return;
+        }
+        self.history_running = true;
+        self.history_head = self.head.clone();
+        let (tx, root) = (self.tx.clone(), self.root.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Event::History(git::log(&root)));
+        });
+    }
+
+    fn on_history(&mut self, log: Option<Vec<git::LogLine>>) {
+        self.history_running = false;
+        self.needs_draw = true;
+        self.history
+            .set_rows(log.as_deref().map_or_else(Vec::new, history_rows));
+    }
+
+    fn set_left(&mut self, tab: usize) {
+        self.left = tab;
+        if tab == HISTORY {
+            self.load_history();
+        }
+    }
+
+    // ponytail: git runs on the UI thread for these two. Move it to a worker like `start_search`
+    // if huge diffs or commits stall the screen.
+    /// Shows the selected change as a diff, or opens the file when there's no diff to show,
+    /// as for a new file.
+    fn open_change(&mut self, diff: bool) {
+        let Some(path) = self.changes.selected_key().map(|key| self.root.join(key)) else {
+            return;
+        };
+        match diff.then(|| git::diff(&self.root, &path)).flatten() {
+            Some(text) if !text.is_empty() => {
+                let name = path
+                    .file_name()
+                    .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                self.editor.open_view(format!("{name} diff"), &text);
+                self.set_focus(Focus::Editor);
+            }
+            _ => self.open_file(&path),
+        }
+    }
+
+    fn open_commit(&mut self) {
+        let Some(hash) = self.history.selected_key().map(str::to_owned) else {
+            return;
+        };
+        match git::show(&self.root, &hash) {
+            Some(text) => {
+                self.editor.open_view(hash, &text);
+                self.set_focus(Focus::Editor);
+            }
+            None => self.message = Some(format!("Can't show commit {hash}.")),
+        }
+    }
+
+    fn on_left_key(&mut self, key: KeyEvent) {
+        if self.left == 0 {
+            let cmd = self.files.on_key(key);
+            return self.run_files_cmd(cmd);
+        }
+        let list = if self.left == CHANGES {
+            &mut self.changes
+        } else {
+            &mut self.history
+        };
+        if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            || list.on_key(key)
+        {
+            return;
+        }
+        match (self.left, key.code) {
+            (CHANGES, KeyCode::Enter) => self.open_change(true),
+            (CHANGES, KeyCode::Char('o')) => self.open_change(false),
+            (HISTORY, KeyCode::Enter) => self.open_commit(),
+            (HISTORY, KeyCode::Char('R')) => self.load_history(),
+            _ => {}
+        }
+    }
+
+    fn on_left_mouse(&mut self, mouse: MouseEvent) {
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some(tab) = self.left_tabs.at(mouse.column, mouse.row)
+        {
+            return self.set_left(tab);
+        }
+        match self.left {
+            CHANGES if self.changes.on_mouse(mouse) => self.open_change(true),
+            HISTORY if self.history.on_mouse(mouse) => self.open_commit(),
+            CHANGES | HISTORY => {}
+            _ => {
+                let cmd = self.files.on_mouse(mouse);
+                self.run_files_cmd(cmd);
+            }
+        }
+    }
+
+    fn draw_left(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        let (tabs, hits) = tab_line(&LEFT_TABS.map(str::to_owned), self.left, area);
+        self.left_tabs = hits;
+        let tab_row = Rect {
+            height: area.height.min(1),
+            ..area
+        };
+        frame.render_widget(Paragraph::new(tabs), tab_row);
+        let body = Rect {
+            y: area.y + 1,
+            height: area.height.saturating_sub(1),
+            ..area
+        };
+        let empty = match (self.repo, self.left) {
+            (false, _) => "Not a git repository.",
+            (true, CHANGES) => "No changes.",
+            (true, _) if self.history_running => "Reading history...",
+            (true, _) => "No commits yet.",
+        };
+        match self.left {
+            CHANGES => self.changes.draw(frame, body, focused, empty),
+            HISTORY => self.history.draw(frame, body, focused, empty),
+            _ => self.files.draw(frame, body, focused),
+        }
     }
 
     fn search_prompt(&mut self) {
@@ -950,6 +1112,7 @@ impl App {
                 self.needs_draw |= branch != self.branch;
                 self.branch = branch;
             }
+            Event::History(log) => self.on_history(log),
             Event::Lsp { server, message } => self.on_lsp(server, message),
             Event::LspExit { server, reason } => {
                 if self.servers.on_exit(server) {
@@ -1001,10 +1164,7 @@ impl App {
             self.on_modal_key(key);
         } else if !self.on_global_key(key) {
             match self.focus {
-                Focus::Files => {
-                    let cmd = self.files.on_key(key);
-                    self.run_files_cmd(cmd);
-                }
+                Focus::Files => self.on_left_key(key),
                 Focus::Editor => {
                     let cmd = self.editor.on_key(key, &self.clipboard);
                     self.run_editor_cmd(cmd);
@@ -1131,7 +1291,10 @@ impl App {
         match self.focus {
             Focus::Editor => self.editor.cycle(delta),
             Focus::Claude => self.claude.cycle(delta),
-            Focus::Files => {}
+            Focus::Files => {
+                let count = LEFT_TABS.len() as isize;
+                self.set_left((self.left as isize + delta).rem_euclid(count) as usize);
+            }
         }
     }
 
@@ -1471,10 +1634,7 @@ impl App {
             _ => Some(self.focus),
         };
         match target {
-            Some(Focus::Files) => {
-                let cmd = self.files.on_mouse(mouse);
-                self.run_files_cmd(cmd);
-            }
+            Some(Focus::Files) => self.on_left_mouse(mouse),
             Some(Focus::Editor) => self.editor.on_mouse(mouse),
             Some(Focus::Claude) => self.claude.on_mouse(mouse),
             None => {}
@@ -1539,7 +1699,7 @@ impl App {
             let inner = block.inner(area);
             frame.render_widget(block, area);
             match pane {
-                Focus::Files => self.files.draw(frame, inner, focused),
+                Focus::Files => self.draw_left(frame, inner, focused),
                 Focus::Editor => self.editor.draw(frame, inner, focused),
                 Focus::Claude => {
                     if let Some(err) = self.claude.draw(frame, inner, focused) {
@@ -1568,7 +1728,11 @@ impl App {
             Some(message) => (message.clone(), Style::new().fg(Color::Yellow)),
             None => {
                 let hints = match self.focus {
-                    Focus::Files => files::HINTS,
+                    Focus::Files => match self.left {
+                        CHANGES => files::CHANGES_HINTS,
+                        HISTORY => files::HISTORY_HINTS,
+                        _ => files::HINTS,
+                    },
                     Focus::Editor => self.editor.hints(),
                     Focus::Claude => self.claude.hints(),
                 };
@@ -1583,6 +1747,59 @@ impl App {
             Span::styled(format!(" {text}"), style),
         ])
     }
+}
+
+/// The Changes tab: each changed file in the project with its two status letters, keyed by
+/// its path relative to `root`.
+fn change_rows(root: &Path, status: &[(String, PathBuf)]) -> Vec<(Line<'static>, String)> {
+    status
+        .iter()
+        .filter_map(|(code, path)| {
+            let relative = path.strip_prefix(root).ok()?.display().to_string();
+            let color = if code.contains('D') {
+                Color::Red
+            } else if code == "??" || code.contains('A') {
+                Color::Green
+            } else {
+                Color::Yellow
+            };
+            let line = Line::from(vec![
+                Span::styled(code.clone(), Style::new().fg(color)),
+                Span::raw(format!(" {relative}")),
+            ]);
+            Some((line, relative))
+        })
+        .collect()
+}
+
+/// The History tab: git's graph, then each commit's hash, refs, subject, author and age.
+fn history_rows(log: &[git::LogLine]) -> Vec<(Line<'static>, String)> {
+    log.iter()
+        .map(|row| {
+            let mut spans = vec![Span::styled(
+                row.graph.clone(),
+                Style::new().fg(Color::DarkGray),
+            )];
+            if !row.hash.is_empty() {
+                spans.push(Span::styled(
+                    format!("{} ", row.hash),
+                    Style::new().fg(Color::Yellow),
+                ));
+                if !row.refs.is_empty() {
+                    spans.push(Span::styled(
+                        format!("({}) ", row.refs),
+                        Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+                    ));
+                }
+                spans.push(Span::raw(row.subject.clone()));
+                spans.push(Span::styled(
+                    format!("  {}, {}", row.author, row.date),
+                    Style::new().fg(Color::DarkGray),
+                ));
+            }
+            (Line::from(spans), row.hash.clone())
+        })
+        .collect()
 }
 
 /// The bordered frame around a pane, highlighted when focused.
@@ -2107,6 +2324,96 @@ mod tests {
             !text.contains("a.txt M"),
             "marks clear if the repository goes away"
         );
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn screen_text(app: &mut App) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer.content().iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn changes_and_history_tabs_open_read_only_diffs() {
+        let (mut app, dir) = app_in("gittabs");
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        run(&["init", "-q"]);
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-qm", "first commit"]);
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+        fs::write(dir.join("new.txt"), "brand new\n").unwrap();
+        app.handle(Event::Git(git::snapshot(&dir, &[])));
+
+        press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
+        assert_eq!(app.left, CHANGES);
+        let screen = screen_text(&mut app);
+        assert!(screen.contains(" M a.txt"), "{screen}");
+        assert!(screen.contains("?? new.txt"), "{screen}");
+        assert!(
+            screen.contains("Enter diff"),
+            "the status line has this tab's keys"
+        );
+
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.focus, Focus::Editor);
+        let diff = |app: &App| app.editor.docs[app.editor.active].buf.text();
+        assert_eq!(app.editor.docs[app.editor.active].title(), "a.txt diff");
+        assert!(diff(&app).contains("-one\n+two"), "{}", diff(&app));
+        let before = diff(&app);
+        type_text(&mut app, "x");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert!(app.modal.is_none(), "a diff can't be saved");
+        assert_eq!(diff(&app), before, "or typed into");
+
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(
+            app.editor.docs[app.editor.active].buf.text(),
+            "brand new\n",
+            "a new file has no diff, so it opens"
+        );
+
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
+        assert_eq!(app.left, HISTORY);
+        assert!(app.history_running, "opening the tab reads the history");
+        app.handle(Event::History(git::log(&dir)));
+        press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
+        let screen = screen_text(&mut app);
+        press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
+        assert!(screen.contains("* "), "{screen}");
+        assert!(screen.contains("(HEAD -> "), "{screen}");
+        assert!(screen.contains("first commit  t, "), "{screen}");
+
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.focus, Focus::Editor);
+        assert!(diff(&app).contains("first commit") && diff(&app).contains("+one"));
+        let views = app
+            .editor
+            .docs
+            .iter()
+            .filter(|doc| doc.path.is_none())
+            .count();
+        assert_eq!(views, 1, "the commit replaced the diff in the same tab");
+
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
+        assert_eq!(app.left, 0, "tabs wrap around");
         drop(app);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -2679,6 +2986,28 @@ mod tests {
             }
         };
         draw_all(&mut app);
+        let status = vec![(" M".to_owned(), dir.join("a.txt"))];
+        app.handle(Event::Git(Some(git::Snapshot {
+            head: None,
+            changes: Default::default(),
+            bases: Vec::new(),
+            status,
+        })));
+        let commit = git::LogLine {
+            graph: "* ".to_owned(),
+            hash: "abc1234".to_owned(),
+            refs: "HEAD -> main".to_owned(),
+            subject: "日本語 subject".to_owned(),
+            author: "a".to_owned(),
+            date: "now".to_owned(),
+        };
+        app.handle(Event::History(Some(
+            std::iter::repeat_with(|| commit.clone()).take(30).collect(),
+        )));
+        for tab in [CHANGES, HISTORY, 0] {
+            app.left = tab;
+            draw_all(&mut app);
+        }
         for pane in ['1', '2', '3'] {
             press(&mut app, KeyCode::Char(pane), KeyModifiers::ALT);
             press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
