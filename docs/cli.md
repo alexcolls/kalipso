@@ -53,6 +53,21 @@ the Claude pane, where those keys belong to Claude Code. Search skips gitignored
 
 In a git repository, `M` marks changed files, `A` new ones, and `•` folders with changes inside.
 
+The pane has three tabs: **Files**, **Changes** and **History**. Switch with Alt+PgUp / Alt+PgDn or
+a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
+
+- **Changes** lists every changed file with its `git status --short` letters.
+- **History** shows the commits on every branch, remote branch and tag, with git's branch graph.
+
+Diffs and commits open in one read-only editor tab, which each new one replaces.
+
+| Tab | Key | Action |
+|---|---|---|
+| Changes | Enter or click | Show the diff against HEAD, or open the file if it's new |
+| Changes | `o` | Open the file |
+| History | Enter or click | Show the commit and its diff |
+| History | `R` | Reload |
+
 ## Editor
 
 VS Code-style.
