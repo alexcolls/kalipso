@@ -14,7 +14,7 @@ use tui_term::widget::{Cursor, PseudoTerminal};
 
 use crate::app::{Event, TabHits, tab_line};
 
-pub const HINTS: &str = "Ctrl+J newline  Alt+T new  Alt+W close  Alt+PgUp/PgDn tabs  Alt+S scroll mode  wheel scrolls  drag copies";
+pub const HINTS: &str = "Shift+Enter newline  Alt+T new  Alt+W close  Alt+PgUp/PgDn tabs  Alt+S scroll mode  wheel scrolls  drag copies";
 pub const SCROLL_HINTS: &str = "SCROLL MODE  ↑↓ PgUp/PgDn Home/End move  Esc leaves";
 
 const SCROLLBACK: usize = 10_000;
@@ -485,6 +485,8 @@ pub fn key_to_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
             with_alt(vec![control])
         }
         KeyCode::Char(c) => with_alt(c.to_string().into_bytes()),
+        // Meta+Enter, which Claude Code takes as a new line, as it does Option+Enter on macOS.
+        KeyCode::Enter if shift => vec![0x1b, b'\r'],
         KeyCode::Enter => with_alt(vec![b'\r']),
         KeyCode::Tab => with_alt(vec![b'\t']),
         KeyCode::BackTab => b"\x1b[Z".to_vec(),
@@ -537,6 +539,11 @@ mod tests {
         assert_eq!(key(KeyCode::Char(' '), CTRL), [0]);
         assert_eq!(key(KeyCode::Char('b'), ALT), b"\x1bb");
         assert_eq!(key(KeyCode::Enter, NONE), b"\r");
+        assert_eq!(
+            key(KeyCode::Enter, SHIFT),
+            b"\x1b\r",
+            "a new line in Claude Code"
+        );
         assert_eq!(key(KeyCode::Backspace, NONE), [0x7f]);
         assert_eq!(key(KeyCode::Backspace, ALT), b"\x1b\x7f");
         assert_eq!(key(KeyCode::Esc, NONE), [0x1b]);

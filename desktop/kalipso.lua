@@ -6,6 +6,8 @@ local config = dofile(wezterm.config_dir .. '/base.lua')
 config.font_dirs = { 'fonts' } -- Relative to this file.
 config.check_for_updates = false -- It would point at WezTerm's releases, not Kalipso's.
 config.default_prog = nil -- The login shell. /bin/bash isn't everywhere.
+-- Lets kalipso-cli tell Shift+Enter from Enter, for new lines in Claude. Only programs that ask get it.
+config.enable_kitty_keyboard = true
 
 if wezterm.target_triple:find 'windows' then
   config.default_prog = { 'powershell.exe', '-NoLogo' }

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::style::Print;
@@ -63,6 +64,15 @@ fn main() -> ExitCode {
             EnableBracketedPaste,
             Print(USER_VAR_SET)
         )?;
+        // Where the terminal offers it (WezTerm with enable_kitty_keyboard, kitty, foot, Ghostty),
+        // this tells Shift+Enter from Enter, so Shift+Enter can start a new line in Claude.
+        // Asked before the input thread starts, which would otherwise take the answer.
+        if crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false) {
+            execute!(
+                stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )?;
+        }
         let result = run(terminal, root);
         release_terminal()?;
         result
@@ -77,8 +87,10 @@ fn main() -> ExitCode {
 }
 
 fn release_terminal() -> io::Result<()> {
+    // Popping with nothing pushed is ignored, so this is safe either way.
     execute!(
         stdout(),
+        PopKeyboardEnhancementFlags,
         DisableBracketedPaste,
         DisableMouseCapture,
         Print(USER_VAR_CLEAR)

@@ -85,7 +85,9 @@ command, `/model` and `/effort` change the model and effort for that session, Sh
 permission mode, and Esc interrupts.
 
 Every key goes to Claude except the global keys above and Alt+S, which enters scroll mode (Esc or `q`
-leaves). Ctrl+J or `\` then Enter adds a line; Shift+Enter can't reach Claude through kalipso-cli.
+leaves). Shift+Enter adds a line in the Kalipso window and in terminals with the kitty keyboard
+protocol (kitty, foot, Ghostty, WezTerm with `enable_kitty_keyboard`). Elsewhere use Ctrl+J, or `\`
+then Enter.
 Alt+T is Kalipso's new tab, so it doesn't toggle thinking.
 
 ## Copying
