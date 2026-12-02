@@ -644,7 +644,7 @@ impl Servers {
         for (index, client) in &mut self.clients {
             let spec = &SERVERS[*index];
             let mut wanted = HashSet::new();
-            for doc in docs {
+            for doc in docs.iter().filter(|doc| !doc.is_proposal()) {
                 let Some(path) = doc.path.as_deref() else {
                     continue;
                 };

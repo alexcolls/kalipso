@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
 use std::thread;
 
@@ -13,11 +13,15 @@ use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
+use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
-use crate::editor::{self, Buffer, Editor, EditorCmd, SELECTION_BG, col_to_display, render_line};
+use crate::editor::{
+    self, Buffer, Doc, Editor, EditorCmd, Proposal, SELECTION_BG, col_to_display, render_line,
+};
 use crate::files::{self, FileTree, FilesCmd, safe_join};
 use crate::git;
+use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
 use crate::search;
 use crate::term::Terminals;
@@ -51,6 +55,14 @@ pub enum Event {
         hits: Vec<search::SearchHit>,
         more: bool,
     },
+    /// A tool call from a Claude connected to the editor, for `App::on_ide` to answer.
+    Ide {
+        client: u64,
+        call: Value,
+        tool: String,
+        input: Value,
+    },
+    IdeGone(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -299,6 +311,25 @@ fn fuzzy_score(item: &str, query: &str) -> Option<i64> {
     Some(score * 16 - item.chars().count() as i64)
 }
 
+/// A tool result holding `value` as JSON text, as Claude expects.
+fn json_text(value: Value) -> Value {
+    ide::texts(&[&value.to_string()])
+}
+
+/// `path` as a file:// URI.
+fn uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
+                uri.push(byte as char)
+            }
+            _ => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
+}
+
 /// Indexes of the items matching `filter`, best first. Ties keep the original order.
 fn rank(items: &[String], filter: &str) -> Vec<usize> {
     let mut scored: Vec<(i64, usize)> = items
@@ -388,6 +419,9 @@ pub struct App {
     pending_retry: Option<Retry>,
     /// Where the user was when they asked for a definition.
     definition_asked: Option<(usize, u64, editor::Pos)>,
+    ide: Option<Ide>,
+    /// What Claude was last told is selected.
+    told_selection: Option<(PathBuf, editor::Pos, editor::Pos)>,
 }
 
 impl App {
@@ -413,6 +447,225 @@ impl App {
             git_running: false,
             pending_retry: None,
             definition_asked: None,
+            ide: None,
+            told_selection: None,
+        }
+    }
+
+    /// Lets the Claude tabs see and change what's in the editor.
+    pub fn start_ide(&mut self) {
+        match Ide::start(&self.root, &ide::lock_dir(), self.tx.clone()) {
+            Ok(ide) => {
+                self.claude.env = ide.env();
+                self.ide = Some(ide);
+            }
+            // Claude still works, just without seeing the editor.
+            Err(err) => self.message = Some(format!("Claude can't connect to the editor: {err}")),
+        }
+    }
+
+    /// Answers a tool call from Claude.
+    fn on_ide(&mut self, client: u64, call: Value, tool: &str, input: Value) {
+        self.needs_draw = true;
+        let file = self.root.join(input["filePath"].as_str().unwrap_or(""));
+        let open = self
+            .editor
+            .docs
+            .iter()
+            .position(|doc| !doc.is_proposal() && doc.path.as_deref() == Some(&file));
+        let not_open =
+            json!({"success": false, "message": format!("Document not open: {}", file.display())});
+        let result = match tool {
+            "openFile" => match self.editor.open(&file) {
+                Ok(()) => ide::texts(&[&format!("Opened file: {}", file.display())]),
+                Err(err) => ide::texts(&[&format!("Can't open {}: {err}", file.display())]),
+            },
+            "openDiff" => return self.open_diff(client, call, &input),
+            "getCurrentSelection" | "getLatestSelection" => json_text(
+                self.selection()
+                    .map(|mut selection| {
+                        selection["success"] = true.into();
+                        selection
+                    })
+                    .unwrap_or(json!({"success": false, "message": "No active editor found"})),
+            ),
+            "getOpenEditors" => {
+                let tabs: Vec<Value> = (self.editor.docs.iter().enumerate())
+                    .filter(|(_, doc)| !doc.is_proposal())
+                    .filter_map(|(index, doc)| {
+                        Some(json!({
+                            "uri": uri(doc.path.as_ref()?),
+                            "isActive": index == self.editor.active,
+                            "label": doc.title(),
+                            "isDirty": doc.buf.is_dirty(),
+                        }))
+                    })
+                    .collect();
+                json_text(json!({ "tabs": tabs }))
+            }
+            "getWorkspaceFolders" => {
+                let name = self.root.file_name().unwrap_or_default().to_string_lossy();
+                let folder = json!({"name": name, "uri": uri(&self.root), "path": self.root});
+                json_text(json!({"success": true, "folders": [folder], "rootPath": self.root}))
+            }
+            "getDiagnostics" => {
+                let wanted = input["uri"].as_str();
+                let files: Vec<Value> = (self.editor.diagnostics.iter())
+                    .filter(|(path, _)| wanted.is_none_or(|wanted| wanted == uri(path)))
+                    .map(|(path, problems)| {
+                        let problems: Vec<Value> = problems
+                            .iter()
+                            .map(|problem| {
+                                let at = json!({"line": problem.line, "character": 0});
+                                let severity = ["Error", "Warning", "Information", "Hint"]
+                                    [(problem.severity.clamp(1, 4) - 1) as usize];
+                                json!({
+                                    "message": problem.message,
+                                    "severity": severity,
+                                    "range": {"start": at, "end": at},
+                                    "source": "kalipso",
+                                })
+                            })
+                            .collect();
+                        json!({"uri": uri(path), "diagnostics": problems})
+                    })
+                    .collect();
+                json_text(Value::Array(files))
+            }
+            "checkDocumentDirty" => json_text(match open {
+                Some(index) => json!({
+                    "success": true,
+                    "filePath": file,
+                    "isDirty": self.editor.docs[index].buf.is_dirty(),
+                    "isUntitled": false,
+                }),
+                None => not_open,
+            }),
+            "saveDocument" => json_text(match open {
+                Some(index) => {
+                    let active = std::mem::replace(&mut self.editor.active, index);
+                    // Not over changes made on disk since it was opened: those may be Claude's.
+                    let saved = matches!(self.editor.save(), EditorCmd::None);
+                    self.editor.active = active;
+                    let message = if saved {
+                        "Saved"
+                    } else {
+                        "Not saved: the file changed on disk, or can't be written"
+                    };
+                    json!({"success": saved, "filePath": file, "saved": saved, "message": message})
+                }
+                None => not_open,
+            }),
+            // Claude closes a proposal it got its answer for elsewhere, so the call needs no reply.
+            "close_tab" => {
+                let tab = input["tab_name"].as_str().unwrap_or("");
+                self.editor
+                    .take_proposals(|p| p.client == client && p.tab == tab);
+                ide::texts(&["TAB_CLOSED"])
+            }
+            "closeAllDiffTabs" => {
+                let closed = self.editor.take_proposals(|p| p.client == client).len();
+                ide::texts(&[&format!("CLOSED_{closed}_DIFF_TABS")])
+            }
+            _ => {
+                if let Some(ide) = &self.ide {
+                    ide.reply_error(client, call, -32601, &format!("Tool not found: {tool}"));
+                }
+                return;
+            }
+        };
+        if let Some(ide) = &self.ide {
+            ide.reply(client, call, result);
+        }
+    }
+
+    /// Shows a change Claude proposes. The call is answered when the user accepts or rejects it.
+    fn open_diff(&mut self, client: u64, call: Value, input: &Value) {
+        let text = |key: &str| input[key].as_str().unwrap_or("");
+        let tab = text("tab_name").to_owned();
+        let replaced = self
+            .editor
+            .take_proposals(|p| p.client == client && p.tab == tab);
+        self.answer(replaced, false);
+        let path = self.root.join(text("new_file_path"));
+        let current = fs::read_to_string(self.root.join(text("old_file_path"))).unwrap_or_default();
+        let proposal = Proposal { client, tab, call };
+        self.editor
+            .open_proposal(proposal, &path, &current, text("new_file_contents"));
+        self.message = Some(format!(
+            "Claude proposes a change to {}: Ctrl+S in the editor accepts it, Alt+W rejects it.",
+            self.display_path(&path)
+        ));
+    }
+
+    /// Closes the proposal in the editor's active tab, and tells Claude the answer.
+    fn resolve_proposal(&mut self, accepted: bool) {
+        let Some(open) = self.editor.docs.get(self.editor.active) else {
+            return;
+        };
+        let Some(Proposal { client, tab, .. }) = &open.proposal else {
+            return;
+        };
+        let (client, tab) = (*client, tab.clone());
+        let docs = self
+            .editor
+            .take_proposals(|p| p.client == client && p.tab == tab);
+        self.answer(docs, accepted);
+    }
+
+    /// Answers the openDiff calls of closed proposals. Claude writes an accepted file itself.
+    fn answer(&self, docs: Vec<Doc>, accepted: bool) {
+        let Some(ide) = &self.ide else {
+            return;
+        };
+        for doc in docs {
+            let contents = doc.contents();
+            let Some(proposal) = doc.proposal else {
+                continue;
+            };
+            let result = if accepted {
+                ide::texts(&["FILE_SAVED", &contents])
+            } else {
+                ide::texts(&["DIFF_REJECTED", &proposal.tab])
+            };
+            ide.reply(proposal.client, proposal.call, result);
+        }
+    }
+
+    /// The active file's selection, or its cursor, as Claude's IDE protocol describes them.
+    fn selection(&self) -> Option<Value> {
+        let doc = self.editor.docs.get(self.editor.active)?;
+        let path = doc.path.as_ref()?;
+        let cursor = doc.buf.cursor;
+        let (start, end) = doc.buf.selection().unwrap_or((cursor, cursor));
+        let at = |pos: editor::Pos| json!({"line": pos.line, "character": pos.col});
+        Some(json!({
+            "text": doc.buf.selected_text().unwrap_or_default(),
+            "filePath": path,
+            "fileUrl": uri(path),
+            "selection": {"start": at(start), "end": at(end), "isEmpty": start == end},
+        }))
+    }
+
+    /// Tells Claude when the cursor or selection moves.
+    fn tell_selection(&mut self) {
+        let Some(ide) = &self.ide else {
+            return;
+        };
+        let Some(doc) = self.editor.docs.get(self.editor.active) else {
+            return;
+        };
+        let Some(path) = doc.path.clone() else {
+            return;
+        };
+        let cursor = doc.buf.cursor;
+        let (start, end) = doc.buf.selection().unwrap_or((cursor, cursor));
+        let now = Some((path, start, end));
+        if now != self.told_selection
+            && let Some(params) = self.selection()
+        {
+            ide.notify("selection_changed", params);
+            self.told_selection = now;
         }
     }
 
@@ -622,6 +875,7 @@ impl App {
     }
 
     pub fn handle(&mut self, event: Event) {
+        let input = matches!(event, Event::Input(_));
         match event {
             Event::Input(TermEvent::Key(key)) if key.kind != KeyEventKind::Release => {
                 self.on_key(key)
@@ -662,6 +916,19 @@ impl App {
                 self.claude.on_exit(id);
                 self.needs_draw = true;
             }
+            Event::Ide {
+                client,
+                call,
+                tool,
+                input,
+            } => self.on_ide(client, call, &tool, input),
+            Event::IdeGone(client) => {
+                self.editor.take_proposals(|p| p.client == client);
+                self.needs_draw = true;
+            }
+        }
+        if input {
+            self.tell_selection();
         }
     }
 
@@ -772,6 +1039,9 @@ impl App {
 
     fn close_tab(&mut self) {
         match self.focus {
+            Focus::Editor if self.editor.doc().is_some_and(|doc| doc.is_proposal()) => {
+                self.resolve_proposal(false)
+            }
             Focus::Editor => {
                 let index = self.editor.active;
                 if self.editor.doc().is_some_and(|doc| doc.buf.is_dirty()) {
@@ -855,6 +1125,7 @@ impl App {
     fn run_editor_cmd(&mut self, cmd: EditorCmd) {
         match cmd {
             EditorCmd::None => {}
+            EditorCmd::Accept => self.resolve_proposal(true),
             EditorCmd::Message(text) => self.message = Some(text),
             EditorCmd::Definition => self.go_to_definition(),
             EditorCmd::NextProblem => self.next_problem(),
@@ -1344,6 +1615,53 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use std::sync::mpsc;
+
+    #[test]
+    fn claude_proposes_a_change_and_the_user_accepts_or_rejects_it() {
+        use std::time::Duration;
+        let (mut app, dir) = app_in("proposal");
+        let file = dir.join("a.txt");
+        fs::write(&file, "old\n").unwrap();
+        let (tx, rx) = mpsc::sync_channel(64);
+        app.ide = Some(Ide::start(&dir, &dir.join("locks"), tx).unwrap());
+        let mut claude = ide::tests::client(&dir.join("locks"));
+        let propose = |app: &mut App, claude: &mut std::net::TcpStream, id: u64| {
+            let input = json!({
+                "old_file_path": file,
+                "new_file_path": file,
+                "new_file_contents": "new\n",
+                "tab_name": "edit a.txt",
+            });
+            let params = json!({"name": "openDiff", "arguments": input});
+            let call =
+                json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params});
+            ide::tests::send(claude, call);
+            app.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+            assert_eq!(app.editor.doc().unwrap().title(), "a.txt (proposed)");
+        };
+        app.focus = Focus::Editor;
+
+        propose(&mut app, &mut claude, 1);
+        press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        let reply = ide::tests::receive(&mut claude);
+        assert_eq!(reply["id"], 1);
+        assert_eq!(reply["result"]["content"][0]["text"], "FILE_SAVED");
+        assert_eq!(reply["result"]["content"][1]["text"], "new\n");
+        assert!(app.editor.docs.is_empty(), "the proposal's tab closes");
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "old\n",
+            "Claude writes it"
+        );
+
+        propose(&mut app, &mut claude, 2);
+        app.handle(alt(KeyCode::Char('w')));
+        let reply = ide::tests::receive(&mut claude);
+        assert_eq!(reply["id"], 2);
+        assert_eq!(reply["result"]["content"][0]["text"], "DIFF_REJECTED");
+        assert!(app.editor.docs.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn navigation_is_spatial() {

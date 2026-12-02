@@ -61,6 +61,7 @@ run a shell command. Without Claude Code, the Claude pane offers Anthropic's ins
 
 - **Three panes** with tabs: files, editor and Claude, driven by Alt keys and the mouse.
 - **Claude Code on the right**, started as Opus 5.5 at xhigh effort, in tabs. `!` runs shell commands, and everything else is Claude Code's own.
+- **Claude sees the editor**: the open file and selection, and its edits shown as diffs you accept with Ctrl+S.
 - **Editor** with undo/redo, find, go to line, git change gutter, and fuzzy file and text search. Files Claude changes reload by themselves.
 - **Language servers** for Rust, Python, TypeScript, Go and C/C++: diagnostics and go to definition, started only with your consent.
 
@@ -80,7 +81,8 @@ Browse it at **<https://alexcolls.github.io/kalipso/>**, or read the Markdown in
 ## Security
 
 The Claude pane is Claude Code, with your own settings and permission mode. Its permissions are the
-security boundary: kalipso-cli adds no sandbox around it. Language servers run project code, so each
+security boundary: kalipso-cli adds no sandbox around it. Claude reaches the editor on a local port,
+with a token in `~/.claude/ide` that only your user can read. Language servers run project code, so each
 one asks before it starts.
 
 ## Status

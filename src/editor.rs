@@ -31,6 +31,8 @@ const CHECKPOINT_EVERY: usize = 256;
 const MAX_HIGHLIGHT_LINE: usize = 4096;
 pub const SELECTION_BG: Color = Color::Rgb(60, 70, 95);
 
+const PROPOSAL_HINTS: &str =
+    "Proposed by Claude, editable.  Ctrl+S accept  Alt+W reject  Ctrl+Z/Y undo  Ctrl+F find";
 const HINTS: &str = "Ctrl+S save  Ctrl+P open  Alt+F search  F12 definition  Shift+F12 back  F8 problems  Ctrl+Z/Y undo  Ctrl+F find  Ctrl+G line";
 
 /// A position in a buffer. `col` is a byte offset, always on a char boundary.
@@ -1072,6 +1074,15 @@ pub struct Doc {
     marks_stale: bool,
     /// How many times this has been saved, so language servers can be told.
     pub saves: u32,
+    /// Set when this tab shows a change Claude proposes, for Ctrl+S to accept.
+    pub proposal: Option<Proposal>,
+}
+
+/// A change Claude asked to show with openDiff, and the call waiting for the answer.
+pub struct Proposal {
+    pub client: u64,
+    pub tab: String,
+    pub call: serde_json::Value,
 }
 
 impl Doc {
@@ -1093,6 +1104,21 @@ impl Doc {
             marks: Vec::new(),
             marks_stale: false,
             saves: 0,
+            proposal: None,
+        }
+    }
+
+    pub fn is_proposal(&self) -> bool {
+        self.proposal.is_some()
+    }
+
+    /// What saving writes: the text with this file's line endings.
+    pub fn contents(&self) -> String {
+        let text = self.buf.text();
+        if self.crlf {
+            text.replace('\n', "\r\n")
+        } else {
+            text
         }
     }
 
@@ -1116,7 +1142,9 @@ impl Doc {
             .as_deref()
             .and_then(Path::file_name)
             .map_or("untitled".into(), |n| n.to_string_lossy());
-        if self.buf.is_dirty() {
+        if self.proposal.is_some() {
+            format!("{name} (proposed)")
+        } else if self.buf.is_dirty() {
             format!("{name} ●")
         } else {
             name.into_owned()
@@ -1124,13 +1152,7 @@ impl Doc {
     }
 
     pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
-        let text = self.buf.text();
-        let bytes = if self.crlf {
-            text.replace('\n', "\r\n")
-        } else {
-            text
-        };
-        write_atomic(path, bytes.as_bytes())?;
+        write_atomic(path, self.contents().as_bytes())?;
         if self.path.as_deref() != Some(path) {
             self.highlight = Highlight::new(syntax_for(
                 Some(path),
@@ -1163,7 +1185,8 @@ impl Doc {
 
     /// Reacts to changes made outside this buffer. Returns whether anything changed.
     fn check_disk(&mut self) -> bool {
-        let Some(path) = self.path.clone() else {
+        // A proposal differs from the file on purpose.
+        let Some(path) = self.path.clone().filter(|_| self.proposal.is_none()) else {
             return false;
         };
         let now = stamp_of(&path);
@@ -1192,6 +1215,8 @@ impl Doc {
 
 pub enum EditorCmd {
     None,
+    /// Ctrl+S in a proposal's tab.
+    Accept,
     SaveAs,
     ConfirmOverwrite,
     Find,
@@ -1230,7 +1255,7 @@ impl Editor {
         if let Some(i) = self
             .docs
             .iter()
-            .position(|doc| doc.path.as_deref() == Some(path))
+            .position(|doc| doc.proposal.is_none() && doc.path.as_deref() == Some(path))
         {
             self.active = i;
             return Ok(());
@@ -1242,8 +1267,42 @@ impl Editor {
         Ok(())
     }
 
+    /// Shows the change Claude proposes for `path` in a new tab, marked against what it holds now.
+    pub fn open_proposal(
+        &mut self,
+        proposal: Proposal,
+        path: &Path,
+        current: &str,
+        proposed: &str,
+    ) {
+        let crlf = proposed.contains("\r\n");
+        let mut doc = Doc::new(
+            Some(path.to_path_buf()),
+            &proposed.replace("\r\n", "\n"),
+            crlf,
+        );
+        doc.set_base(Some(current), None);
+        doc.proposal = Some(proposal);
+        self.docs.push(doc);
+        self.active = self.docs.len() - 1;
+    }
+
+    /// Closes the tabs of the proposals `which` picks, and returns them.
+    pub fn take_proposals(&mut self, which: impl Fn(&Proposal) -> bool) -> Vec<Doc> {
+        let (taken, kept) = std::mem::take(&mut self.docs)
+            .into_iter()
+            .partition(|doc| doc.proposal.as_ref().is_some_and(&which));
+        self.docs = kept;
+        self.active = self.active.min(self.docs.len().saturating_sub(1));
+        taken
+    }
+
     pub fn hints(&self) -> &'static str {
-        HINTS
+        if self.docs.get(self.active).is_some_and(Doc::is_proposal) {
+            PROPOSAL_HINTS
+        } else {
+            HINTS
+        }
     }
 
     pub fn new_untitled(&mut self) {
@@ -1277,6 +1336,7 @@ impl Editor {
     pub fn known_bases(&self) -> Vec<(PathBuf, Option<String>)> {
         self.docs
             .iter()
+            .filter(|doc| doc.proposal.is_none())
             .filter_map(|doc| Some((doc.path.clone()?, doc.base_head.clone())))
             .collect()
     }
@@ -1286,7 +1346,7 @@ impl Editor {
             for doc in self
                 .docs
                 .iter_mut()
-                .filter(|doc| doc.path.as_ref() == Some(path))
+                .filter(|doc| doc.proposal.is_none() && doc.path.as_ref() == Some(path))
             {
                 doc.set_base(text.as_deref(), head.clone());
             }
@@ -1308,6 +1368,9 @@ impl Editor {
         let Some(doc) = self.doc() else {
             return EditorCmd::None;
         };
+        if doc.proposal.is_some() {
+            return EditorCmd::Accept;
+        }
         let Some(path) = doc.path.clone() else {
             return EditorCmd::SaveAs;
         };

@@ -42,9 +42,9 @@ sh -c "$install" && start "$@"
 printf "\n%s didn't install. Press Enter to close this tab.\n" "$name"
 read -r _"#;
 
-/// The command for a Claude tab in `root`.
-pub fn launch(root: &Path) -> CommandBuilder {
-    command("claude", "Claude Code", INSTALL, root, &[])
+/// The command for a Claude tab in `root`, with `env` added to what it inherits.
+pub fn launch(root: &Path, env: &[(String, String)]) -> CommandBuilder {
+    command("claude", "Claude Code", INSTALL, root, env)
 }
 
 /// `program` with `ARGS` in `root`, or its installer. `env` is added to what the tab inherits.

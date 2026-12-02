@@ -3,6 +3,7 @@ mod claude;
 mod editor;
 mod files;
 mod git;
+mod ide;
 mod lsp;
 mod search;
 mod term;
@@ -118,6 +119,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, root: PathBuf) -> io::Result<()>
     thread::spawn(editor::syntax); // Slow to load, so have it ready before the first file opens.
 
     let mut app = App::new(root, tx);
+    app.start_ide();
     let mut next_frame = Instant::now();
     loop {
         let first = if app.needs_draw {

@@ -90,6 +90,11 @@ protocol (kitty, foot, Ghostty, WezTerm with `enable_kitty_keyboard`). Elsewhere
 then Enter.
 Alt+T is Kalipso's new tab, so it doesn't toggle thinking.
 
+Claude Code connects to the editor as its IDE (`/ide` shows Kalipso). It sees the open file and the
+selection, and when it edits a file it can show the change in an editor tab marked `(proposed)`,
+against the file as it is: Ctrl+S accepts it, and Claude writes the file; Alt+W rejects it. You can
+edit the proposal before accepting it, or answer in the Claude pane instead.
+
 ## Copying
 
 Drag in the Claude pane to copy what's on screen, or use Claude Code's `/copy` for the whole last reply.
