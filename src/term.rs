@@ -14,8 +14,7 @@ use tui_term::widget::{Cursor, PseudoTerminal};
 
 use crate::app::{Event, TabHits, tab_line};
 
-pub const HINTS: &str =
-    "Alt+T new  Alt+W close  Alt+PgUp/PgDn tabs  Alt+S scroll mode  wheel scrolls  drag copies";
+pub const HINTS: &str = "Ctrl+J newline  Alt+T new  Alt+W close  Alt+PgUp/PgDn tabs  Alt+S scroll mode  wheel scrolls  drag copies";
 pub const SCROLL_HINTS: &str = "SCROLL MODE  ↑↓ PgUp/PgDn Home/End move  Esc leaves";
 
 const SCROLLBACK: usize = 10_000;
@@ -78,6 +77,7 @@ impl Drop for Term {
 }
 
 impl Term {
+    #[cfg(test)]
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -87,10 +87,11 @@ impl Term {
         self.parser.screen().contents()
     }
 
+    /// The tab's number, so tabs that share a title can be told apart, and the program's title.
     fn title(&self) -> String {
         match &self.parser.callbacks().title {
-            Some(title) if !title.is_empty() => title.clone(),
-            _ => format!("term {}", self.number),
+            Some(title) if !title.is_empty() => format!("{} {title}", self.number),
+            _ => format!("{} claude", self.number),
         }
     }
 
@@ -211,12 +212,15 @@ impl Term {
     }
 }
 
-/// The user's shell, in `root`.
-fn shell(root: &Path) -> CommandBuilder {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
-    let mut command = CommandBuilder::new(shell);
-    command.cwd(root);
-    command
+/// What a new tab runs in `root`: Claude Code. Tests run a shell, so they never start a real one.
+fn program(root: &Path) -> CommandBuilder {
+    if cfg!(test) {
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.cwd(root);
+        command
+    } else {
+        crate::claude::launch(root)
+    }
 }
 
 /// Starts `command` in a new terminal. `number` names the tab until the program sets a title.
@@ -242,6 +246,9 @@ pub fn spawn(
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "kalipso");
+    // This pane is the program's terminal, even when Kalipso itself runs inside tmux.
+    command.env_remove("TMUX");
+    command.env_remove("TMUX_PANE");
     let child = pair.slave.spawn_command(command).map_err(text)?;
     drop(pair.slave);
 
@@ -318,7 +325,7 @@ impl Terminals {
 
     pub fn new_tab(&mut self) -> Result<(), String> {
         let term = spawn(
-            shell(&self.root),
+            program(&self.root),
             self.next_number,
             self.last_size,
             self.tx.clone(),
@@ -398,7 +405,7 @@ impl Terminals {
         }
     }
 
-    /// Returns an error to show if the first shell could not start.
+    /// Returns an error to show if the first tab could not start.
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) -> Option<String> {
         if area.height < 2 || area.width == 0 {
             return None;
@@ -415,10 +422,10 @@ impl Terminals {
             error = self
                 .new_tab()
                 .err()
-                .map(|err| format!("Can't start a shell: {err}"));
+                .map(|err| format!("Can't start Claude Code: {err}"));
         }
         if self.tabs.is_empty() {
-            let hint = Paragraph::new("No terminal open. Press Alt+T for a new one.")
+            let hint = Paragraph::new("No Claude session open. Press Alt+T for a new one.")
                 .style(Style::new().fg(Color::DarkGray));
             frame.render_widget(hint, area);
             return error;
@@ -598,9 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn real_shell_runs_commands_and_exiting_closes_the_tab() {
-        // SAFETY: this is the only test that reads SHELL, and it sets it before spawning.
-        unsafe { std::env::set_var("SHELL", "/bin/sh") };
+    fn a_real_program_runs_commands_and_exiting_closes_the_tab() {
         let (tx, rx) = mpsc::sync_channel(64);
         let mut terms = Terminals::new(std::env::temp_dir(), tx);
         terms.new_tab().unwrap();

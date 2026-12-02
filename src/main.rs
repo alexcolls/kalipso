@@ -1,13 +1,11 @@
 mod app;
-mod chat;
+mod claude;
 mod editor;
 mod files;
 mod git;
-mod llm;
 mod lsp;
 mod term;
 mod tools;
-mod vendors;
 
 use std::io::{self, IsTerminal, stdout};
 use std::path::PathBuf;
