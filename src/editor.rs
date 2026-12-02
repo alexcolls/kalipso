@@ -35,6 +35,7 @@ pub const SELECTED: Modifier = Modifier::REVERSED;
 const PROPOSAL_HINTS: &str =
     "Proposed by Claude, editable.  Ctrl+S accept  Alt+W reject  Ctrl+Z/Y undo  Ctrl+F find";
 const HINTS: &str = "Ctrl+S save  Alt+K mention in Claude  Ctrl+P open  Alt+F search  F12 definition  Shift+F12 back  F8 problems  Ctrl+Z/Y undo  Ctrl+F find  Ctrl+G line";
+const VIEW_HINTS: &str = "Read-only.  ↑↓ PgUp/PgDn scroll  Ctrl+F find  Ctrl+C copy  Alt+W close";
 
 /// A position in a buffer. `col` is a byte offset, always on a char boundary.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -1089,6 +1090,8 @@ pub struct Doc {
     base_head: Option<String>,
     marks: Vec<Mark>,
     marks_stale: bool,
+    /// Set when this read-only tab shows text such as a diff: its title.
+    view: Option<String>,
     /// How many times this has been saved, so language servers can be told.
     pub saves: u32,
     /// Set when this tab shows a change Claude proposes, for Ctrl+S to accept.
@@ -1120,6 +1123,7 @@ impl Doc {
             base_head: None,
             marks: Vec::new(),
             marks_stale: false,
+            view: None,
             saves: 0,
             proposal: None,
         }
@@ -1154,6 +1158,9 @@ impl Doc {
     }
 
     pub fn title(&self) -> String {
+        if let Some(title) = &self.view {
+            return title.clone();
+        }
         let name = self
             .path
             .as_deref()
@@ -1317,8 +1324,34 @@ impl Editor {
     pub fn hints(&self) -> &'static str {
         if self.docs.get(self.active).is_some_and(Doc::is_proposal) {
             PROPOSAL_HINTS
+        } else if self.read_only() {
+            VIEW_HINTS
         } else {
             HINTS
+        }
+    }
+
+    /// Whether the active tab is a view, which can be read but not changed.
+    fn read_only(&self) -> bool {
+        self.docs
+            .get(self.active)
+            .is_some_and(|doc| doc.view.is_some())
+    }
+
+    /// Shows text such as a diff in a read-only tab. There is one: it replaces what it showed.
+    pub fn open_view(&mut self, title: String, text: &str) {
+        let mut doc = Doc::new(None, text, false);
+        doc.highlight = Highlight::new(syntax_for_token("diff"));
+        doc.view = Some(title);
+        match self.docs.iter().position(|doc| doc.view.is_some()) {
+            Some(index) => {
+                self.docs[index] = doc;
+                self.active = index;
+            }
+            None => {
+                self.docs.push(doc);
+                self.active = self.docs.len() - 1;
+            }
         }
     }
 
@@ -1509,6 +1542,9 @@ impl Editor {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if self.read_only() {
+            return;
+        }
         if let Some(doc) = self.doc() {
             doc.buf
                 .insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
@@ -1519,6 +1555,24 @@ impl Editor {
     pub fn on_key(&mut self, key: KeyEvent, clipboard: &str) -> EditorCmd {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let page = self.view.height as usize;
+        if self.read_only() {
+            let moves = matches!(
+                key.code,
+                KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown
+                    | KeyCode::Home
+                    | KeyCode::End
+            );
+            let copies = ctrl && matches!(key.code, KeyCode::Char('c' | 'a'));
+            let finds = (ctrl && key.code == KeyCode::Char('f')) || key.code == KeyCode::F(3);
+            if !moves && !copies && !finds {
+                return EditorCmd::None;
+            }
+        }
         match key.code {
             KeyCode::Char('s') if ctrl => return self.save(),
             KeyCode::Char('f') if ctrl => return EditorCmd::Find,

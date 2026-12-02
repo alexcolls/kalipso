@@ -19,7 +19,7 @@ Kalipso is two separate programs that work well together:
 | | **Kalipso** | **kalipso-cli** |
 |---|---|---|
 | **What** | Desktop terminal: [WezTerm](https://wezterm.org) with [a curated config](https://github.com/alexcolls/wezterm-config), ten live-switchable themes and FiraCode Nerd Font | VS Code/Cursor-style IDE that runs entirely in a terminal |
-| **Includes** | Nothing else to install | Project files, an editor, git gutter, language servers, and Claude Code |
+| **Includes** | Nothing else to install | Project files, git changes and history, an editor, language servers, and Claude Code |
 | **AI** | n/a | [Claude Code](https://claude.com/claude-code), Opus 5.5 at xhigh effort |
 | **Platforms** | Linux x86_64, Apple silicon macOS, Windows x86_64 | Linux x86_64, Apple silicon macOS, Windows via WSL |
 
@@ -62,6 +62,7 @@ run a shell command. Without Claude Code, the Claude pane offers Anthropic's ins
 - **Three panes** with tabs: files, editor and Claude, driven by Alt keys and the mouse.
 - **Claude Code on the right**, started as Opus 5.5 at xhigh effort, in tabs. `!` runs shell commands, and everything else is Claude Code's own.
 - **Claude sees the editor**: the open file and selection, Alt+K to mention them, and its edits shown as diffs you accept with Ctrl+S.
+- **Git next to your files**, like VS Code's Source Control: a Changes tab with every changed file and its diff, and a History tab with the branch graph and every commit.
 - **Editor** with undo/redo, find, go to line, git change gutter, and fuzzy file and text search. Files Claude changes reload by themselves.
 - **Language servers** for Rust, Python, TypeScript, Go and C/C++: diagnostics and go to definition, started only with your consent.
 
@@ -83,7 +84,8 @@ Browse it at **<https://alexcolls.github.io/kalipso/>**, or read the Markdown in
 The Claude pane is Claude Code, with your own settings and permission mode. Its permissions are the
 security boundary: kalipso-cli adds no sandbox around it. Claude reaches the editor on a local port,
 with a token in `~/.claude/ide` that only your user can read. Language servers run project code, so each
-one asks before it starts.
+one asks before it starts. Git never runs programs a repository's own config names, such as filters,
+diff drivers or signature checks, so opening a folder you don't trust runs none of its code.
 
 ## Status
 

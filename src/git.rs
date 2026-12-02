@@ -23,6 +23,19 @@ pub struct Snapshot {
     pub changes: HashMap<PathBuf, Change>,
     /// Requested files as they are at HEAD. `None` if a file isn't in HEAD or isn't text.
     pub bases: Vec<(PathBuf, Option<String>)>,
+    /// Each changed path with its two status letters, as `git status --short` shows them.
+    pub status: Vec<(String, PathBuf)>,
+}
+
+/// One row of `git log --graph`. `hash` is empty on rows that only continue the graph.
+#[derive(Clone)]
+pub struct LogLine {
+    pub graph: String,
+    pub hash: String,
+    pub refs: String,
+    pub subject: String,
+    pub author: String,
+    pub date: String,
 }
 
 fn git(dir: &Path) -> Command {
@@ -108,7 +121,7 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
         "--untracked-files=all",
         "--ignore-submodules=all",
     ]))?;
-    let changes = parse_status(&status, &top);
+    let (changes, status) = parse_status(&status, &top);
     let mut bases = Vec::new();
     if let Some(head) = &head {
         for (path, loaded_at) in known {
@@ -127,11 +140,90 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
         head,
         changes,
         bases,
+        status,
     })
 }
 
-fn parse_status(output: &[u8], top: &Path) -> HashMap<PathBuf, Change> {
+/// The commits on every branch, remote branch and tag, newest first, with git's graph drawing.
+// ponytail: the newest 1000 only. Load more on scroll if anyone needs older ones.
+pub fn log(root: &Path) -> Option<Vec<LogLine>> {
+    let bytes = output(git(root).args([
+        "log",
+        "--graph",
+        "--max-count=1000",
+        "--color=never",
+        // Checking a signature runs gpg.program, which the repository's config can name.
+        "--no-show-signature",
+        "--format=%x00%h%x00%D%x00%s%x00%an%x00%ar",
+        "--branches",
+        "--remotes",
+        "--tags",
+        "HEAD",
+        "--",
+    ]))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let rows = text
+        .lines()
+        .map(|line| {
+            let mut fields = line.split('\0').map(str::to_owned);
+            let mut next = || fields.next().unwrap_or_default();
+            LogLine {
+                graph: next(),
+                hash: next(),
+                refs: next(),
+                subject: next(),
+                author: next(),
+                date: next(),
+            }
+        })
+        .collect();
+    Some(rows)
+}
+
+/// How a file differs from HEAD, as a unified diff. Empty if it doesn't, or isn't tracked.
+pub fn diff(root: &Path, path: &Path) -> Option<String> {
+    let bytes = output(
+        git(root)
+            .env("GIT_LITERAL_PATHSPECS", "1") // A file named `*` or `:(top)` is just a name.
+            .args(filter_overrides(root)?)
+            .args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--ignore-submodules=all",
+                "HEAD",
+                "--",
+            ])
+            .arg(path),
+    )?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// A commit's message, the files it changed, and its diff.
+pub fn show(root: &Path, hash: &str) -> Option<String> {
+    if hash.is_empty() || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes = output(git(root).args([
+        "show",
+        "--no-ext-diff",
+        // Unlike `git diff`, `git show` runs textconv filters unless told not to.
+        "--no-textconv",
+        "--no-color",
+        "--no-show-signature",
+        "--submodule=short",
+        "--stat",
+        "--patch",
+        hash,
+        "--",
+    ]))?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn parse_status(output: &[u8], top: &Path) -> (HashMap<PathBuf, Change>, Vec<(String, PathBuf)>) {
     let mut changes = HashMap::new();
+    let mut status = Vec::new();
     let mut fields = output.split(|byte| *byte == 0);
     while let Some(field) = fields.next() {
         if field.len() < 4 {
@@ -146,9 +238,15 @@ fn parse_status(output: &[u8], top: &Path) -> HashMap<PathBuf, Change> {
         } else {
             Change::Modified
         };
-        changes.insert(top.join(OsStr::from_bytes(&field[3..])), change);
+        let path = top.join(OsStr::from_bytes(&field[3..]));
+        status.push((
+            String::from_utf8_lossy(&field[..2]).into_owned(),
+            path.clone(),
+        ));
+        changes.insert(path, change);
     }
-    changes
+    status.sort_by(|a, b| a.1.cmp(&b.1));
+    (changes, status)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -578,5 +676,119 @@ mod tests {
         }
         fs::remove_dir_all(&dir).unwrap();
         fs::remove_dir_all(&upstream).unwrap();
+    }
+
+    /// Replaces HEAD with a copy carrying a (fake) signature, which `log` and `show` could check.
+    fn sign_head(dir: &Path) {
+        let git_output = |args: &[&str], input: Option<&str>| {
+            use std::io::Write;
+            let mut child = Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.unwrap_or("").as_bytes()).unwrap();
+            drop(stdin);
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let commit = git_output(&["cat-file", "commit", "HEAD"], None);
+        let (headers, message) = commit.split_once("\n\n").unwrap();
+        let signed = format!(
+            "{headers}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEz\n -----END PGP SIGNATURE-----\n\n{message}"
+        );
+        let hash = git_output(
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+            Some(&signed),
+        );
+        run(dir, &["update-ref", "HEAD", hash.trim()]);
+    }
+
+    #[test]
+    fn diffs_and_history_never_run_programs_from_the_repositorys_config() {
+        let dir = repo("views");
+        fs::write(dir.join(".gitattributes"), "*.txt diff=evil filter=evil\n").unwrap();
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "first"]);
+        sign_head(&dir);
+        let (script, marker) = tripwire(&dir);
+        for (key, value) in [
+            ("diff.external", script.as_str()),
+            ("diff.evil.textconv", &script),
+            ("diff.evil.command", &script),
+            ("filter.evil.clean", &script),
+            ("gpg.program", &script),
+            ("log.showSignature", "true"),
+        ] {
+            run(&dir, &["config", key, value]);
+        }
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+
+        let changed = diff(&dir, &dir.join("a.txt")).unwrap();
+        assert!(changed.contains("-one\n+two"), "{changed}");
+        let history = log(&dir).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].subject, "first");
+        let commit = show(&dir, &history[0].hash).unwrap();
+        assert!(commit.contains("+one"), "{commit}");
+        assert!(
+            !marker.exists(),
+            "a program named in the repository's config ran"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn history_has_the_graph_and_refs_and_status_keeps_both_letters() {
+        let dir = repo("history");
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "first"]);
+        run(&dir, &["checkout", "-qb", "side"]);
+        fs::write(dir.join("b.txt"), "b\n").unwrap();
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "on side"]);
+        run(&dir, &["checkout", "-q", "-"]);
+        fs::write(dir.join("c.txt"), "c\n").unwrap();
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "on main"]);
+        run(&dir, &["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+
+        let rows = log(&dir).unwrap();
+        assert_eq!(rows[0].subject, "merged");
+        assert!(rows[0].refs.starts_with("HEAD -> "), "{}", rows[0].refs);
+        assert!(rows[0].graph.starts_with('*'));
+        let commits: Vec<&str> = rows
+            .iter()
+            .filter(|row| !row.hash.is_empty())
+            .map(|row| row.subject.as_str())
+            .collect();
+        assert_eq!(commits.len(), 4, "{commits:?}");
+        assert!(
+            rows.iter()
+                .any(|row| row.hash.is_empty() && row.graph.contains('\\')),
+            "the branch shows as a graph-only row"
+        );
+        assert!(show(&dir, "--help").is_none(), "only hashes reach git");
+
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+        run(&dir, &["add", "a.txt"]);
+        fs::write(dir.join("a.txt"), "three\n").unwrap();
+        fs::write(dir.join("new.txt"), "n\n").unwrap();
+        let status = snapshot(&dir, &[]).unwrap().status;
+        assert_eq!(
+            status,
+            [
+                ("MM".to_owned(), dir.join("a.txt")),
+                ("??".to_owned(), dir.join("new.txt"))
+            ]
+        );
+        assert_eq!(diff(&dir, &dir.join("new.txt")).as_deref(), Some(""));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
