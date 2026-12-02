@@ -58,6 +58,7 @@ impl Ide {
             .recursive(true)
             .mode(0o700)
             .create(lock_dir)?;
+        remove_stale(lock_dir);
         let lock = lock_dir.join(format!("{port}.lock"));
         // Left by an editor that died. The port is this one's now.
         let _ = fs::remove_file(&lock);
@@ -135,6 +136,31 @@ pub fn texts(texts: &[&str]) -> Value {
         .map(|text| json!({"type": "text", "text": text}))
         .collect();
     json!({ "content": content })
+}
+
+/// Removes the lock files of Kalipsos that didn't get to, like one whose window was closed.
+fn remove_stale(lock_dir: &Path) {
+    let Ok(entries) = fs::read_dir(lock_dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let Ok(info) = fs::read(&path).map(|bytes| serde_json::from_slice::<Value>(&bytes)) else {
+            continue;
+        };
+        let Some(pid) = info
+            .ok()
+            .filter(|info| info["ideName"] == "Kalipso")
+            .and_then(|info| info["pid"].as_i64())
+        else {
+            continue;
+        };
+        // Signal 0 only asks whether the process is there.
+        let gone = unsafe { libc::kill(pid as libc::pid_t, 0) } != 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if gone {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 fn token() -> io::Result<String> {
@@ -507,8 +533,17 @@ pub(crate) mod tests {
     fn claude_connects_with_the_token_and_tool_calls_reach_the_app() {
         let dir = std::env::temp_dir().join(format!("kalipso-ide-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut exited = std::process::Command::new("true").spawn().unwrap();
+        exited.wait().unwrap();
+        let dead = |name| json!({"pid": exited.id(), "ideName": name}).to_string();
+        fs::write(dir.join("1.lock"), dead("Kalipso")).unwrap();
+        fs::write(dir.join("2.lock"), dead("VS Code")).unwrap();
         let (tx, rx) = mpsc::sync_channel(8);
         let ide = Ide::start(Path::new("/project"), &dir, tx).unwrap();
+        assert!(!dir.join("1.lock").exists(), "a dead Kalipso's lock goes");
+        assert!(dir.join("2.lock").exists(), "other editors' locks stay");
+        fs::remove_file(dir.join("2.lock")).unwrap();
         let lock = dir.join(format!("{}.lock", ide.port));
         let info: Value = serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
         assert_eq!(info["workspaceFolders"], json!(["/project"]));
