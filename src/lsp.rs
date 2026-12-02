@@ -4,6 +4,7 @@
 //! plugins), so nothing here starts one on its own. `App` asks first, once per project.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -15,8 +16,16 @@ use std::thread;
 use serde_json::{Value, json};
 
 use crate::app::Event;
-use crate::editor::Doc;
-use crate::tools;
+use crate::editor::{Doc, write_atomic};
+
+/// Removed from language servers' environment: they run code from the project.
+const SECRET_VARS: [&str; 5] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "XAI_API_KEY",
+    "OPENROUTER_API_KEY",
+];
 
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const STDERR_TAIL_BYTES: usize = 2000;
@@ -303,7 +312,7 @@ struct Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        tools::kill_group(self.child.id()); // Servers start helpers, like cargo check.
+        kill_group(self.child.id()); // Servers start helpers, like cargo check.
         let _ = self.child.wait();
     }
 }
@@ -444,17 +453,66 @@ pub struct Servers {
     failed: HashSet<usize>,
     /// Replaces every server's command. Tests point this at a fake server.
     pub command_override: Option<Vec<String>>,
+    /// Kalipso's settings file, which remembers the servers each project okayed.
+    config_path: PathBuf,
+    config: Value,
+}
+
+fn default_config_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("kalipso/config.json")
 }
 
 impl Servers {
     pub fn new(root: PathBuf, tx: SyncSender<Event>) -> Servers {
+        Servers::with_config(root, tx, default_config_path())
+    }
+
+    pub fn with_config(root: PathBuf, tx: SyncSender<Event>, config_path: PathBuf) -> Servers {
+        let config = fs::read_to_string(&config_path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_else(|| json!({}));
         Servers {
             root,
             tx,
             clients: HashMap::new(),
             failed: HashSet::new(),
             command_override: None,
+            config_path,
+            config,
         }
+    }
+
+    /// Whether the user has okayed this language server for this project.
+    pub fn trusts(&self, name: &str) -> bool {
+        let project = self.root.to_string_lossy();
+        self.config["trusted_servers"][project.as_ref()]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|known| known == name))
+    }
+
+    pub fn trust(&mut self, name: &str) -> Result<(), String> {
+        let project = self.root.to_string_lossy().into_owned();
+        if !self.config["trusted_servers"].is_object() {
+            self.config["trusted_servers"] = json!({});
+        }
+        let names = &mut self.config["trusted_servers"][&project];
+        if !names.is_array() {
+            *names = json!([]);
+        }
+        if let Some(list) = names.as_array_mut() {
+            list.push(json!(name));
+        }
+        let text = serde_json::to_string_pretty(&self.config).map_err(|err| err.to_string())?;
+        if let Some(parent) = self.config_path.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        write_atomic(&self.config_path, text.as_bytes()).map_err(|err| err.to_string())
     }
 
     /// The server to use for a file, if one is installed.
@@ -490,7 +548,7 @@ impl Servers {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
-        for var in tools::SECRET_VARS {
+        for var in SECRET_VARS {
             builder.env_remove(var);
         }
         let mut child = builder.spawn().map_err(|err| {
@@ -648,6 +706,14 @@ impl Servers {
     pub fn on_exit(&mut self, server: usize) -> bool {
         self.failed.insert(server);
         self.clients.remove(&server).is_some()
+    }
+}
+
+fn kill_group(pid: u32) {
+    // SAFETY: kill has no memory effects. The child leads its own group (process_group(0)),
+    // so the negative pid only reaches that command and anything it started.
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
     }
 }
 

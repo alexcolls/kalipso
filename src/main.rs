@@ -1,13 +1,12 @@
 mod app;
-mod chat;
+mod claude;
 mod editor;
 mod files;
 mod git;
-mod llm;
+mod ide;
 mod lsp;
+mod search;
 mod term;
-mod tools;
-mod vendors;
 
 use std::io::{self, IsTerminal, stdout};
 use std::path::PathBuf;
@@ -18,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::style::Print;
@@ -65,6 +65,15 @@ fn main() -> ExitCode {
             EnableBracketedPaste,
             Print(USER_VAR_SET)
         )?;
+        // Where the terminal offers it (WezTerm with enable_kitty_keyboard, kitty, foot, Ghostty),
+        // this tells Shift+Enter from Enter, so Shift+Enter can start a new line in Claude.
+        // Asked before the input thread starts, which would otherwise take the answer.
+        if crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false) {
+            execute!(
+                stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )?;
+        }
         let result = run(terminal, root);
         release_terminal()?;
         result
@@ -79,8 +88,10 @@ fn main() -> ExitCode {
 }
 
 fn release_terminal() -> io::Result<()> {
+    // Popping with nothing pushed is ignored, so this is safe either way.
     execute!(
         stdout(),
+        PopKeyboardEnhancementFlags,
         DisableBracketedPaste,
         DisableMouseCapture,
         Print(USER_VAR_CLEAR)
@@ -108,6 +119,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, root: PathBuf) -> io::Result<()>
     thread::spawn(editor::syntax); // Slow to load, so have it ready before the first file opens.
 
     let mut app = App::new(root, tx);
+    app.start_ide();
     let mut next_frame = Instant::now();
     loop {
         let first = if app.needs_draw {

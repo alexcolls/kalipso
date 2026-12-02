@@ -29,11 +29,12 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const CHECKPOINT_EVERY: usize = 256;
 /// Longer lines (minified bundles) render plain: syntect gets very slow on them.
 const MAX_HIGHLIGHT_LINE: usize = 4096;
-pub const SELECTION_BG: Color = Color::Rgb(60, 70, 95);
+/// Selected text swaps its colors, which reads well in any color scheme.
+pub const SELECTED: Modifier = Modifier::REVERSED;
 
-const HINTS: &str = "Ctrl+S save  Ctrl+P open  Alt+F search  F12 definition  Shift+F12 back  F8 problems  Ctrl+Z/Y undo  Ctrl+F find  Ctrl+G line";
 const PROPOSAL_HINTS: &str =
-    "Proposed by an agent, read-only.  y allow  n decline  a always  Esc back to chat";
+    "Proposed by Claude, editable.  Ctrl+S accept  Alt+W reject  Ctrl+Z/Y undo  Ctrl+F find";
+const HINTS: &str = "Ctrl+S save  Alt+K mention in Claude  Ctrl+P open  Alt+F search  F12 definition  Shift+F12 back  F8 problems  Ctrl+Z/Y undo  Ctrl+F find  Ctrl+G line";
 
 /// A position in a buffer. `col` is a byte offset, always on a char boundary.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -900,6 +901,23 @@ pub fn syntax() -> &'static Syntax {
     })
 }
 
+/// The theme's base16 colors as the terminal's own, so code follows its color scheme.
+fn ansi(color: syntect::highlighting::Color) -> Color {
+    match (color.r, color.g, color.b) {
+        (0xc0, 0xc5, 0xce) => Color::Reset,
+        (0x65, 0x73, 0x7e) | (0x4f, 0x5b, 0x66) => Color::DarkGray,
+        (0xbf, 0x61, 0x6a) => Color::Red,
+        (0xd0, 0x87, 0x70) | (0xab, 0x79, 0x67) => Color::LightRed,
+        (0xeb, 0xcb, 0x8b) => Color::Yellow,
+        (0xa3, 0xbe, 0x8c) => Color::Green,
+        (0x96, 0xb5, 0xb4) => Color::Cyan,
+        (0x8f, 0xa1, 0xb3) => Color::Blue,
+        (0xb4, 0x8e, 0xad) => Color::Magenta,
+        (0xef, 0xf1, 0xf5) => Color::White,
+        (r, g, b) => Color::Rgb(r, g, b),
+    }
+}
+
 /// The syntax for a language name or file extension, or plain text.
 pub fn syntax_for_token(token: &str) -> &'static SyntaxReference {
     let set = &syntax().set;
@@ -927,8 +945,7 @@ fn syntax_for(path: Option<&Path>, first_line: &str) -> &'static SyntaxReference
 }
 
 pub fn to_style(style: syntect::highlighting::Style) -> Style {
-    let fg = style.foreground;
-    let mut out = Style::new().fg(Color::Rgb(fg.r, fg.g, fg.b));
+    let mut out = Style::new().fg(ansi(style.foreground));
     if style.font_style.contains(FontStyle::BOLD) {
         out = out.add_modifier(Modifier::BOLD);
     }
@@ -1030,7 +1047,7 @@ pub fn render_line(
         }
         let mut style = runs.get(run).map_or(Style::new(), |r| r.1);
         if selected.is_some_and(|(start, end)| i >= start && i < end) {
-            style = style.bg(SELECTION_BG);
+            style = style.add_modifier(SELECTED);
         }
         let visible_from = display.max(x);
         let visible_to = (display + w).min(x + width);
@@ -1052,7 +1069,7 @@ pub fn render_line(
         && display >= x
         && display < x + width
     {
-        push(" ", Style::new().bg(SELECTION_BG));
+        push(" ", Style::new().add_modifier(SELECTED));
     }
     Line::from(spans)
 }
@@ -1072,10 +1089,17 @@ pub struct Doc {
     base_head: Option<String>,
     marks: Vec<Mark>,
     marks_stale: bool,
-    /// Set when this read-only tab shows an agent's proposed change: which chat and tool call.
-    proposal: Option<(u64, String)>,
     /// How many times this has been saved, so language servers can be told.
     pub saves: u32,
+    /// Set when this tab shows a change Claude proposes, for Ctrl+S to accept.
+    pub proposal: Option<Proposal>,
+}
+
+/// A change Claude asked to show with openDiff, and the call waiting for the answer.
+pub struct Proposal {
+    pub client: u64,
+    pub tab: String,
+    pub call: serde_json::Value,
 }
 
 impl Doc {
@@ -1096,13 +1120,23 @@ impl Doc {
             base_head: None,
             marks: Vec::new(),
             marks_stale: false,
-            proposal: None,
             saves: 0,
+            proposal: None,
         }
     }
 
     pub fn is_proposal(&self) -> bool {
         self.proposal.is_some()
+    }
+
+    /// What saving writes: the text with this file's line endings.
+    pub fn contents(&self) -> String {
+        let text = self.buf.text();
+        if self.crlf {
+            text.replace('\n', "\r\n")
+        } else {
+            text
+        }
     }
 
     /// Sets the text the gutter compares against.
@@ -1135,13 +1169,7 @@ impl Doc {
     }
 
     pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
-        let text = self.buf.text();
-        let bytes = if self.crlf {
-            text.replace('\n', "\r\n")
-        } else {
-            text
-        };
-        write_atomic(path, bytes.as_bytes())?;
+        write_atomic(path, self.contents().as_bytes())?;
         if self.path.as_deref() != Some(path) {
             self.highlight = Highlight::new(syntax_for(
                 Some(path),
@@ -1175,10 +1203,7 @@ impl Doc {
     /// Reacts to changes made outside this buffer. Returns whether anything changed.
     fn check_disk(&mut self) -> bool {
         // A proposal differs from the file on purpose.
-        if self.proposal.is_some() {
-            return false;
-        }
-        let Some(path) = self.path.clone() else {
+        let Some(path) = self.path.clone().filter(|_| self.proposal.is_none()) else {
             return false;
         };
         let now = stamp_of(&path);
@@ -1207,6 +1232,8 @@ impl Doc {
 
 pub enum EditorCmd {
     None,
+    /// Ctrl+S in a proposal's tab.
+    Accept,
     SaveAs,
     ConfirmOverwrite,
     Find,
@@ -1226,8 +1253,6 @@ pub struct Editor {
     gutter: u16,
     tabs: TabHits,
     selecting: bool,
-    /// The tab to return to when a proposal closes.
-    before_proposal: Option<usize>,
     pub diagnostics: HashMap<PathBuf, Vec<Diagnostic>>,
     /// Where go-to-definition came from, for going back.
     jumps: Vec<(PathBuf, Pos)>,
@@ -1259,63 +1284,38 @@ impl Editor {
         Ok(())
     }
 
-    /// Shows an agent's proposed change in a read-only tab, marked against the current file.
+    /// Shows the change Claude proposes for `path` in a new tab, marked against what it holds now.
     pub fn open_proposal(
         &mut self,
-        chat: u64,
-        call: String,
+        proposal: Proposal,
         path: &Path,
         current: &str,
         proposed: &str,
     ) {
-        let id = (chat, call);
-        if let Some(index) = self
-            .docs
-            .iter()
-            .position(|doc| doc.proposal.as_ref() == Some(&id))
-        {
-            self.active = index;
-            return;
-        }
-        let mut doc = Doc::new(Some(path.to_path_buf()), proposed, false);
+        let crlf = proposed.contains("\r\n");
+        let mut doc = Doc::new(
+            Some(path.to_path_buf()),
+            &proposed.replace("\r\n", "\n"),
+            crlf,
+        );
         doc.set_base(Some(current), None);
-        doc.proposal = Some(id);
-        self.before_proposal.get_or_insert(self.active);
+        doc.proposal = Some(proposal);
         self.docs.push(doc);
         self.active = self.docs.len() - 1;
     }
 
-    /// The chat waiting on the proposal in the active tab, if it shows one.
-    pub fn active_proposal(&self) -> Option<u64> {
-        self.docs
-            .get(self.active)?
-            .proposal
-            .as_ref()
-            .map(|(chat, _)| *chat)
-    }
-
-    /// Closes proposal tabs for questions that have been answered.
-    pub fn retain_proposals(&mut self, still_open: impl Fn(u64, &str) -> bool) {
-        let count = self.docs.len();
-        self.docs.retain(|doc| {
-            doc.proposal
-                .as_ref()
-                .is_none_or(|(chat, call)| still_open(*chat, call))
-        });
-        if self.docs.len() == count {
-            return;
-        }
-        // Proposals open after every real tab, so its index is still right.
-        if !self.docs.iter().any(|doc| doc.proposal.is_some())
-            && let Some(previous) = self.before_proposal.take()
-        {
-            self.active = previous;
-        }
+    /// Closes the tabs of the proposals `which` picks, and returns them.
+    pub fn take_proposals(&mut self, which: impl Fn(&Proposal) -> bool) -> Vec<Doc> {
+        let (taken, kept) = std::mem::take(&mut self.docs)
+            .into_iter()
+            .partition(|doc| doc.proposal.as_ref().is_some_and(&which));
+        self.docs = kept;
         self.active = self.active.min(self.docs.len().saturating_sub(1));
+        taken
     }
 
     pub fn hints(&self) -> &'static str {
-        if self.active_proposal().is_some() {
+        if self.docs.get(self.active).is_some_and(Doc::is_proposal) {
             PROPOSAL_HINTS
         } else {
             HINTS
@@ -1385,6 +1385,9 @@ impl Editor {
         let Some(doc) = self.doc() else {
             return EditorCmd::None;
         };
+        if doc.proposal.is_some() {
+            return EditorCmd::Accept;
+        }
         let Some(path) = doc.path.clone() else {
             return EditorCmd::SaveAs;
         };
@@ -1506,7 +1509,7 @@ impl Editor {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if let Some(doc) = self.doc().filter(|doc| doc.proposal.is_none()) {
+        if let Some(doc) = self.doc() {
             doc.buf
                 .insert(&text.replace("\r\n", "\n").replace('\r', "\n"));
             doc.follow_cursor = true;
@@ -1516,24 +1519,6 @@ impl Editor {
     pub fn on_key(&mut self, key: KeyEvent, clipboard: &str) -> EditorCmd {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let page = self.view.height as usize;
-        if self.active_proposal().is_some() {
-            let moves = matches!(
-                key.code,
-                KeyCode::Up
-                    | KeyCode::Down
-                    | KeyCode::Left
-                    | KeyCode::Right
-                    | KeyCode::PageUp
-                    | KeyCode::PageDown
-                    | KeyCode::Home
-                    | KeyCode::End
-            );
-            let copies = ctrl && matches!(key.code, KeyCode::Char('c' | 'a'));
-            let finds = (ctrl && key.code == KeyCode::Char('f')) || key.code == KeyCode::F(3);
-            if !moves && !copies && !finds {
-                return EditorCmd::None;
-            }
-        }
         match key.code {
             KeyCode::Char('s') if ctrl => return self.save(),
             KeyCode::Char('f') if ctrl => return EditorCmd::Find,
@@ -2119,44 +2104,6 @@ mod tests {
         assert_eq!(editor.docs[0].buf.cursor.line, 2);
         assert!(matches!(editor.jump_back(), EditorCmd::None));
         assert_eq!(editor.docs[0].buf.cursor.line, 1);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn closing_a_proposal_returns_to_the_tab_you_were_on() {
-        let dir = temp_dir("proposal-tab");
-        for name in ["a.txt", "b.txt", "c.txt"] {
-            fs::write(dir.join(name), name).unwrap();
-        }
-        let mut editor = Editor::default();
-        for name in ["a.txt", "b.txt", "c.txt"] {
-            editor.open(&dir.join(name)).unwrap();
-        }
-        editor.open(&dir.join("a.txt")).unwrap();
-        assert_eq!(editor.active, 0);
-
-        editor.open_proposal(1, "t1".to_owned(), &dir.join("b.txt"), "b.txt", "proposed");
-        assert_eq!(editor.active, 3);
-        assert!(editor.active_proposal().is_some());
-        editor.open(&dir.join("b.txt")).unwrap();
-        assert_eq!(
-            editor.active, 1,
-            "opening the real file finds the real tab, not the proposal"
-        );
-        editor.open_proposal(1, "t1".to_owned(), &dir.join("b.txt"), "b.txt", "proposed");
-        assert_eq!(editor.active, 3, "the same proposal isn't opened twice");
-        assert_eq!(editor.docs.len(), 4);
-        assert_eq!(
-            editor.known_bases().len(),
-            3,
-            "proposals have no git base of their own"
-        );
-
-        editor.retain_proposals(|_, _| true);
-        assert_eq!(editor.active, 3, "nothing closed, nothing moves");
-        editor.retain_proposals(|_, _| false);
-        assert_eq!(editor.docs.len(), 3);
-        assert_eq!(editor.active, 0, "back to a.txt, not the last tab");
         fs::remove_dir_all(&dir).unwrap();
     }
 
