@@ -54,7 +54,7 @@ curl -fsSL https://raw.githubusercontent.com/alexcolls/kalipso/main/install-cli.
 kalipso-cli path/to/project
 ```
 
-Run an installer again to update. Press **Ctrl+Q** to quit, **Alt+3** for Claude, and `!` in Claude to
+Kalipso offers each new release, then reopens where you were. Press **Ctrl+Q** to quit, **Alt+3** for Claude, and `!` in Claude to
 run a shell command. Without Claude Code, the Claude pane offers Anthropic's installer.
 
 ## Highlights

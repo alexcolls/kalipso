@@ -1,6 +1,8 @@
 # Installation
 
-Every installer can be run again to update.
+kalipso-cli checks for a new release every hour. When you pause with nothing unsaved, it offers to
+install it, then reopens in the same folder: a new window if it ran in Kalipso's, or else in the same
+terminal. Running an installer again also updates.
 
 ## Kalipso (desktop)
 
