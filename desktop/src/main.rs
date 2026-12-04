@@ -69,8 +69,11 @@ fn main() -> io::Result<()> {
         command.arg("--cwd").arg(directory);
     }
     // The program is a host for kalipso-cli. Windows has none, so it gets a shell.
+    // KALIPSO_APP tells kalipso-cli how to reopen this window after an update.
     #[cfg(unix)]
-    command.args(["--", "sh", "-c", HOST]);
+    command
+        .env("KALIPSO_APP", &exe)
+        .args(["--", "sh", "-c", HOST]);
     run(command)
 }
 
