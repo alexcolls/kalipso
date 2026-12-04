@@ -12,6 +12,9 @@ It keeps its own copy of WezTerm and its config, so a WezTerm you already use is
 - From your applications menu or Start menu.
 - From a shell: `kalipso [directory]`.
 
+When kalipso-cli installs an update, it closes the window and opens a new one, from the new version,
+in the same folder. See [Updates](installation.md#updates).
+
 ## Keys and themes
 
 They are documented in the
@@ -22,7 +25,7 @@ Kalipso already passes the Alt keys through to [kalipso-cli](cli.md) while it ru
 
 ## What's been tried
 
-- **Linux:** opening the window on Wayland, and the Alt keys on X11.
+- **Linux:** opening the window on Wayland, the Alt keys on X11, and updating and reopening on X11.
 - **macOS:** not run by hand. The Dock may show the name WezTerm.
 - **Windows:** not run by hand. `kalipso-cli` only runs through WSL there, and its Alt keys may not get
   through from it. Kalipso needs an OpenGL driver, which some virtual machines lack: without one no

@@ -213,13 +213,13 @@ impl Term {
 }
 
 /// What a new tab runs in `root`: Claude Code. Tests run a shell, so they never start a real one.
-fn program(root: &Path, env: &[(String, String)]) -> CommandBuilder {
+fn program(root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
     if cfg!(test) {
         let mut command = CommandBuilder::new("/bin/sh");
         command.cwd(root);
         command
     } else {
-        crate::claude::launch(root, env)
+        crate::claude::launch(root, env, resume)
     }
 }
 
@@ -308,6 +308,8 @@ pub struct Terminals {
     hits: TabHits,
     /// Added to each new tab's environment.
     pub env: Vec<(String, String)>,
+    /// Whether the next tab continues the last conversation, as after an update.
+    pub resume: bool,
 }
 
 impl Terminals {
@@ -323,12 +325,13 @@ impl Terminals {
             last_size: (24, 80),
             hits: TabHits::default(),
             env: Vec::new(),
+            resume: false,
         }
     }
 
     pub fn new_tab(&mut self) -> Result<(), String> {
         let term = spawn(
-            program(&self.root, &self.env),
+            program(&self.root, &self.env, std::mem::take(&mut self.resume)),
             self.next_number,
             self.last_size,
             self.tx.clone(),

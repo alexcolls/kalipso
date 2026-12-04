@@ -19,7 +19,7 @@ Kalipso is two separate programs that work well together.
 
 | If you want to... | Read |
 |---|---|
-| Install either program | [Installation](installation.md) |
+| Install or update either program | [Installation](installation.md) |
 | Know what the desktop program does and how to remove it | [Kalipso desktop](desktop.md) |
 | Learn the panes, keys, editor, git tabs and search | [Using kalipso-cli](cli.md) |
 | Get go-to-definition and diagnostics | [Language servers](language-servers.md) |

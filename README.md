@@ -54,8 +54,9 @@ curl -fsSL https://raw.githubusercontent.com/alexcolls/kalipso/main/install-cli.
 kalipso-cli path/to/project
 ```
 
-Kalipso offers each new release, then reopens where you were. Press **Ctrl+Q** to quit, **Alt+3** for Claude, and `!` in Claude to
-run a shell command. Without Claude Code, the Claude pane offers Anthropic's installer.
+Press **Ctrl+Q** to quit, **Alt+3** for Claude, and `!` in Claude to run a shell command. Without
+Claude Code, the Claude pane offers Anthropic's installer. New releases install themselves once you
+say yes, so there's nothing to run again.
 
 ## Highlights
 
@@ -65,6 +66,7 @@ run a shell command. Without Claude Code, the Claude pane offers Anthropic's ins
 - **Git next to your files**, like VS Code's Source Control: a Changes tab with every changed file and its diff, and a History tab with the branch graph and every commit.
 - **Editor** with undo/redo, find, go to line, git change gutter, and fuzzy file and text search. Files Claude changes reload by themselves.
 - **Language servers** for Rust, Python, TypeScript, Go and C/C++: diagnostics and go to definition, started only with your consent.
+- **Updates itself**: it checks for a release every hour, asks, installs it, and reopens in the same folder with Claude's conversation intact.
 
 ## Documentation
 
@@ -72,7 +74,7 @@ Browse it at **<https://alexcolls.github.io/kalipso/>**, or read the Markdown in
 
 | Guide | Covers |
 |---|---|
-| [Installation](docs/installation.md) | Installers, manual and source installs, uninstalling |
+| [Installation](docs/installation.md) | Installers, updates, manual and source installs, uninstalling |
 | [Kalipso desktop](docs/desktop.md) | The desktop program, keys, themes, platform notes |
 | [Using kalipso-cli](docs/cli.md) | Panes, every key binding, editor, search, copying |
 | [Language servers](docs/language-servers.md) | Supported servers, consent, features |
@@ -86,6 +88,10 @@ security boundary: kalipso-cli adds no sandbox around it. Claude reaches the edi
 with a token in `~/.claude/ide` that only your user can read. Language servers run project code, so each
 one asks before it starts. Git never runs programs a repository's own config names, such as filters,
 diff drivers or signature checks, so opening a folder you don't trust runs none of its code.
+
+kalipso-cli asks github.com for the latest release once an hour. It installs one only when you say
+yes, with the installer from this repository's `main` branch, which checks each release archive
+against its published SHA-256.
 
 ## Status
 
