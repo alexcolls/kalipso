@@ -25,6 +25,7 @@ use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
 use crate::search;
 use crate::term::Terminals;
+use crate::update;
 
 const MAX_SEARCH_HITS: usize = 1000;
 /// Seconds between checks of git's state.
@@ -33,6 +34,8 @@ const GIT_CHECK_EVERY: u32 = 2;
 const LEFT_TABS: [&str; 3] = ["Files", "Changes", "History"];
 const CHANGES: usize = 1;
 const HISTORY: usize = 2;
+/// Seconds without input before an update is offered, so a popup doesn't catch keys meant for a pane.
+const OFFER_UPDATE_WHEN_IDLE: u32 = 10;
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -70,6 +73,10 @@ pub enum Event {
         input: Value,
     },
     IdeGone(u64),
+    /// A newer release's tag.
+    Update(String),
+    /// The installer finished, or why it failed.
+    Installed(Result<(), String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -227,6 +234,7 @@ pub enum Then {
     SearchProject,
     OpenMatch(String),
     StartServer(usize),
+    Update(String),
 }
 
 pub enum Modal {
@@ -239,6 +247,8 @@ pub enum Modal {
         title: String,
         then: Then,
     },
+    /// Says what's happening, and closes with Esc.
+    Wait(String),
     Pick {
         title: String,
         items: Vec<String>,
@@ -439,6 +449,8 @@ pub struct App {
     pub areas: Areas,
     pub needs_draw: bool,
     pub should_quit: bool,
+    /// Whether to open the updated Kalipso once this one quits.
+    pub reopen: bool,
     pub files: FileTree,
     /// Which of [`LEFT_TABS`] the Files pane shows.
     pub left: usize,
@@ -469,6 +481,10 @@ pub struct App {
     branch: Option<String>,
     /// What Claude was last told is selected.
     told_selection: Option<(PathBuf, editor::Pos, editor::Pos)>,
+    /// A newer release's tag, until it's offered.
+    update: Option<String>,
+    /// Seconds since the last input.
+    idle: u32,
 }
 
 impl App {
@@ -490,6 +506,7 @@ impl App {
             areas: Areas::default(),
             needs_draw: true,
             should_quit: false,
+            reopen: false,
             modal: None,
             message: None,
             clipboard: String::new(),
@@ -506,7 +523,48 @@ impl App {
             ide: None,
             branch: None,
             told_selection: None,
+            update: None,
+            idle: 0,
         }
+    }
+
+    /// Offers an update once the user pauses, with nothing unsaved for a restart to lose.
+    fn offer_update(&mut self) {
+        if self.idle < OFFER_UPDATE_WHEN_IDLE || self.modal.is_some() || self.editor.has_unsaved() {
+            return;
+        }
+        let Some(tag) = self.update.take() else {
+            return;
+        };
+        let stop = if self.claude.tabs.is_empty() {
+            ""
+        } else {
+            " Claude will be stopped."
+        };
+        self.modal = Some(Modal::Confirm {
+            title: format!("Kalipso {tag} is out.{stop} Update and reopen?"),
+            then: Then::Update(tag),
+        });
+        self.needs_draw = true;
+    }
+
+    fn on_installed(&mut self, result: Result<(), String>) {
+        // Esc closes the popup to keep working, so then there's no reopening.
+        let waiting = matches!(self.modal, Some(Modal::Wait(_)));
+        if waiting {
+            self.modal = None;
+        }
+        match result {
+            Ok(()) if waiting => {
+                self.reopen = true;
+                self.should_quit = true;
+            }
+            Ok(()) => {
+                self.message = Some("Kalipso is updated. Reopen it to use the new version.".into())
+            }
+            Err(err) => self.message = Some(format!("Couldn't update Kalipso: {err}")),
+        }
+        self.needs_draw = true;
     }
 
     /// Lets the Claude tabs see and change what's in the editor.
@@ -1106,6 +1164,8 @@ impl App {
                     self.check_git();
                 }
                 self.ticks = self.ticks.wrapping_add(1);
+                self.idle = self.idle.saturating_add(1);
+                self.offer_update();
             }
             Event::Git(snapshot) => self.on_git(snapshot),
             Event::Branch(branch) => {
@@ -1144,8 +1204,11 @@ impl App {
                 self.editor.take_proposals(|p| p.client == client);
                 self.needs_draw = true;
             }
+            Event::Update(tag) => self.update = Some(tag),
+            Event::Installed(result) => self.on_installed(result),
         }
         if input {
+            self.idle = 0;
             self.tell_selection();
         }
     }
@@ -1414,6 +1477,11 @@ impl App {
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => self.modal = None,
                 _ => {}
             },
+            Modal::Wait(_) => {
+                if key.code == KeyCode::Esc {
+                    self.modal = None;
+                }
+            }
             Modal::Input { input, .. } => match key.code {
                 KeyCode::Esc => self.modal = None,
                 KeyCode::Enter => {
@@ -1478,6 +1546,10 @@ impl App {
         let text = |err: std::io::Error| err.to_string();
         match then {
             Then::Quit => self.should_quit = true,
+            Then::Update(tag) => {
+                self.modal = Some(Modal::Wait(format!("Updating Kalipso to {tag}...")));
+                update::install(self.tx.clone());
+            }
             Then::StartServer(index) => {
                 self.servers
                     .trust(SERVERS[index].name)
@@ -1609,7 +1681,7 @@ impl App {
                 *shown = rank(items, filter);
                 *selected = 0;
             }
-            Some(Modal::Confirm { .. }) => {}
+            Some(Modal::Confirm { .. } | Modal::Wait(_)) => {}
             None if self.focus == Focus::Editor => self.editor.paste(text),
             None if self.focus == Focus::Claude => self.claude.paste(text),
             None => {}
@@ -1824,7 +1896,9 @@ pub fn pane_block(pane: Focus, focused: bool) -> Block<'static> {
 fn draw_modal(frame: &mut Frame, modal: &Modal) {
     let screen = frame.area();
     let (title, list_rows) = match modal {
-        Modal::Input { title, .. } | Modal::Confirm { title, .. } => (title, 0),
+        Modal::Input { title, .. } | Modal::Confirm { title, .. } | Modal::Wait(title) => {
+            (title, 0)
+        }
         Modal::Pick { title, shown, .. } => (title, shown.len().clamp(1, 14) as u16 + 1),
     };
     // Only rows that can be visible, because a file picker may hold thousands of items.
@@ -1864,6 +1938,12 @@ fn draw_modal(frame: &mut Frame, modal: &Modal) {
     match modal {
         Modal::Confirm { .. } => {
             frame.render_widget(Paragraph::new("y yes    n no"), inner);
+        }
+        Modal::Wait(_) => {
+            frame.render_widget(
+                Paragraph::new("It reopens when done. Esc to keep working."),
+                inner,
+            );
         }
         Modal::Input { input, .. } => {
             let line = &input.lines()[0];
@@ -2109,6 +2189,52 @@ mod tests {
         press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
         type_text(&mut app, "y");
         assert!(app.should_quit);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn updates_are_offered_when_idle_with_nothing_unsaved_and_reopen_once_installed() {
+        let (mut app, dir) = app_in("update");
+        let idle =
+            |app: &mut App| (0..OFFER_UPDATE_WHEN_IDLE).for_each(|_| app.handle(Event::Tick));
+        app.handle(Event::Update("v9.0.0".into()));
+        press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
+        type_text(&mut app, "x");
+        idle(&mut app);
+        assert!(app.modal.is_none(), "a restart would lose the unsaved tab");
+
+        app.editor.docs.clear();
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+        app.handle(Event::Tick);
+        assert!(app.modal.is_none(), "typing just now restarted the wait");
+        idle(&mut app);
+        let Some(Modal::Confirm { title, .. }) = &app.modal else {
+            panic!("no offer");
+        };
+        assert!(title.contains("v9.0.0"));
+        type_text(&mut app, "n");
+        idle(&mut app);
+        assert!(
+            app.modal.is_none(),
+            "asked again on the next hourly check, not before"
+        );
+
+        app.modal = Some(Modal::Wait("Updating".into()));
+        app.handle(Event::Installed(Err("no network".into())));
+        assert!(app.modal.is_none() && !app.should_quit);
+        assert!(app.message.as_deref().unwrap().contains("no network"));
+
+        app.modal = Some(Modal::Wait("Updating".into()));
+        press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
+        assert!(!app.should_quit, "keys wait for the installer");
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        app.handle(Event::Installed(Ok(())));
+        assert!(!app.should_quit, "Esc chose to keep working");
+
+        app.modal = Some(Modal::Wait("Updating".into()));
+        app.handle(Event::Installed(Ok(())));
+        assert!(app.should_quit && app.reopen);
         fs::remove_dir_all(&dir).unwrap();
     }
 
