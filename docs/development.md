@@ -4,7 +4,7 @@
 
 | Path | Contents |
 |---|---|
-| `src/` | kalipso-cli: `app` (UI and key handling), `editor`, `files`, `git`, `lsp`, `term` (the Claude pane: PTY and VT emulation), `claude` (finds, installs and starts Claude Code), `ide` (Claude Code's IDE protocol), `search` (project search), `main` |
+| `src/` | kalipso-cli: `app` (UI and key handling), `editor`, `files`, `git`, `lsp`, `term` (the Claude pane: PTY and VT emulation), `claude` (finds, installs and starts Claude Code), `ide` (Claude Code's IDE protocol), `search` (project search), `update` (release check, installer and reopening), `main` |
 | `desktop/` | The Kalipso program: bundle script, WezTerm config (`kalipso.lua`), launcher |
 | `tests/` | End-to-end and installer tests, plus a mock language server |
 | `install.sh`, `install.ps1`, `install-cli.sh` | Installers |
@@ -35,10 +35,24 @@ Claude session.
 
 ## Releasing
 
-Pushing a tag like `v0.1.0` publishes both programs as a GitHub release: kalipso-cli for Linux x86_64
-and Apple silicon, and Kalipso for those and Windows.
+1. Bump `version` in `Cargo.toml` and `desktop/Cargo.toml` (`cargo check` updates `Cargo.lock`), in a
+   `chore(release)` commit that goes through the pull request.
+2. Once it's merged, tag `main` and push the tag, such as `v0.7.0`.
 
-## Viewing these docs locally
+The Release workflow builds kalipso-cli for Linux x86_64 and Apple silicon, and Kalipso for those and
+Windows. The release stays a draft until every build is uploaded, then is published, so installers
+and update checks never see it half done. If a job fails, rerun it, and the release is published
+once it passes.
+
+Every kalipso-cli older than the tag offers it within the hour. Only plain `vX.Y.Z` tags count, so a
+tag like `v1.0.0-rc1` isn't offered.
+
+## Docs site
+
+Pushes to `main` that change `docs/` publish this folder to
+[GitHub Pages](https://alexcolls.github.io/kalipso/).
+
+### Viewing these docs locally
 
 The docs web is a static page that fetches the Markdown files, so serve the folder:
 

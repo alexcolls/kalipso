@@ -38,6 +38,10 @@ const DRAIN_BUDGET: Duration = Duration::from_millis(8);
 const CHANNEL_SIZE: usize = 32;
 
 fn main() -> ExitCode {
+    let resume = std::env::var_os(update::CONTINUE_VAR).is_some();
+    // SAFETY: no other thread has started yet. Removed so programs started from here don't pass
+    // it on to a later Kalipso.
+    unsafe { std::env::remove_var(update::CONTINUE_VAR) };
     let arg = std::env::args().nth(1);
     let root = PathBuf::from(arg.as_deref().unwrap_or("."));
     let root = match root.canonicalize() {
@@ -75,16 +79,13 @@ fn main() -> ExitCode {
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
-        let result = run(terminal, root.clone());
+        let result = run(terminal, root.clone(), resume);
         release_terminal()?;
         result
     });
-    let result = result.and_then(|reopen| {
-        if reopen {
-            update::reopen(&root)
-        } else {
-            Ok(())
-        }
+    let result = result.and_then(|reopen| match reopen {
+        Some(resume) => update::reopen(&root, resume),
+        None => Ok(()),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -106,8 +107,13 @@ fn release_terminal() -> io::Result<()> {
     )
 }
 
-/// Runs until the user quits. True if they took an update, to open it once the terminal is released.
-fn run(terminal: &mut ratatui::DefaultTerminal, root: PathBuf) -> io::Result<bool> {
+/// Runs until the user quits, with Claude continuing its last conversation if `resume`. Returns
+/// `App::reopen`, to open an update once the terminal is released.
+fn run(
+    terminal: &mut ratatui::DefaultTerminal,
+    root: PathBuf,
+    resume: bool,
+) -> io::Result<Option<bool>> {
     let (tx, rx) = mpsc::sync_channel(CHANNEL_SIZE);
 
     let input_tx = tx.clone();
@@ -129,6 +135,7 @@ fn run(terminal: &mut ratatui::DefaultTerminal, root: PathBuf) -> io::Result<boo
     update::watch(tx.clone());
 
     let mut app = App::new(root, tx);
+    app.claude.resume = resume && claude::has_conversation(&ide::claude_dir(), &app.root);
     app.start_ide();
     let mut next_frame = Instant::now();
     loop {

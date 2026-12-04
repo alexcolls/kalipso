@@ -8,6 +8,9 @@ cargo run --release -- path/to/project   # or from source
 **Ctrl+Q** quits. With unsaved changes it asks first: `y` quits, Esc stays. Claude sessions stop with
 it; `claude --resume` brings one back.
 
+When a new release is out, kalipso-cli offers to install it and reopen. See
+[Updates](installation.md#updates).
+
 The Claude pane runs [Claude Code](https://claude.com/claude-code). If it isn't installed, the pane
 shows Anthropic's installer and runs it when you type `y`. Claude Code then asks you to log in, with
 your Claude plan or an API key. Kalipso never sees those credentials.
