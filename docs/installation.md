@@ -1,9 +1,6 @@
 # Installation
 
-kalipso-cli checks for a new release every hour. When you pause with nothing unsaved, it offers to
-install it, then reopens in the same folder: a new window if it ran in Kalipso's, or else in the same
-terminal. Claude carries on with the conversation it had open. Running an installer again also
-updates.
+Once installed, Kalipso keeps itself up to date: see [Updates](installation.md#updates).
 
 ## Kalipso (desktop)
 
@@ -20,8 +17,9 @@ irm https://raw.githubusercontent.com/alexcolls/kalipso/main/install.ps1 | iex
 ```
 
 Kalipso then appears with your applications, and `kalipso [directory]` opens a window from a shell.
-On Linux and macOS, `install.sh` also installs [kalipso-cli](#kalipso-cli-terminal-ide), which the
-window opens. See [Kalipso desktop](desktop.md) for details and uninstalling.
+On Linux and macOS, `install.sh` also installs
+[kalipso-cli](installation.md#kalipso-cli-terminal-ide), which the window opens. See
+[Kalipso desktop](desktop.md) for details and uninstalling.
 
 ## kalipso-cli (terminal IDE)
 
@@ -54,6 +52,23 @@ cargo run --release -- path/to/project
 ```
 
 Requires Rust 1.89 or newer.
+
+## Updates
+
+kalipso-cli checks for a new release when it starts and every hour after. When one is out, it asks
+**Update and reopen?** once you've paused for 10 seconds with nothing unsaved, so the question can't
+catch keys meant for the editor or Claude, and reopening can't lose work.
+
+- **`y`** runs the installer in the background: `install.sh` if the Kalipso program is installed, as
+  it updates kalipso-cli too, or else `install-cli.sh`. Esc while it runs keeps you working, and the
+  update takes effect the next time you open Kalipso.
+- **Then it reopens** in the same folder: a new Kalipso window if it ran in one, or the new
+  kalipso-cli in the same terminal. Claude carries on with the conversation it had open.
+- **`n`** dismisses it until the next hourly check.
+
+If the installer fails, the status line shows its last line, and the next check asks again. You can
+always update by running an installer again. Versions before 0.6.0 don't check, so update those by
+running an installer once. Claude's conversation carries over from 0.7.0 on.
 
 ## Uninstalling
 
