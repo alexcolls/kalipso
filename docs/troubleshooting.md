@@ -62,6 +62,21 @@ kalipso-cli looks for `claude` on your `PATH`, then in `~/.local/bin`, then on y
 shell's `PATH` (for nvm and similar). Type `y` to run Anthropic's installer there, or install
 [Claude Code](https://claude.com/claude-code) yourself and press Alt+T in the pane.
 
+## No update is offered
+
+kalipso-cli asks GitHub with `curl`, so it needs both, and it waits until you've paused for 10
+seconds with nothing unsaved. Versions before 0.6.0 never check: run an installer once. To see what
+it would find:
+
+```sh
+curl -fsSLI -o /dev/null -w '%{url_effective}\n' https://github.com/alexcolls/kalipso/releases/latest
+```
+
+## An update fails
+
+The status line shows the installer's last line, and kalipso-cli asks again at the next hourly check.
+To see the whole output, run the installer yourself (see [Installation](installation.md)).
+
 ## F12 or F8 does nothing
 
 Install the language server for your language and answer the first-use prompt. See

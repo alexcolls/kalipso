@@ -1,8 +1,9 @@
 name: Release
 
 # Pushing a tag like v0.1.0 publishes kalipso-cli for Linux x86_64 and Apple silicon, and the Kalipso
-# program for those and Windows. If a later job fails, what's published stands: install-cli.sh builds
-# from source on Macs, and install.sh and install.ps1 say the build isn't there.
+# program for those and Windows. The release stays a draft until every build is uploaded, so the
+# installers and Kalipso's update check never find it half done. If a job fails, rerun it, and the
+# release is published once it passes.
 on:
   push:
     tags: ["v*"]
@@ -28,7 +29,7 @@ jobs:
           cp target/release/kalipso-cli README.md LICENSE "$name"
           tar czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
-          gh release create "$TAG" "$name.tar.gz" "$name.tar.gz.sha256" --generate-notes --verify-tag
+          gh release create "$TAG" "$name.tar.gz" "$name.tar.gz.sha256" --generate-notes --verify-tag --draft
 
   macos:
     needs: release
@@ -72,3 +73,13 @@ jobs:
         run: |
           desktop/bundle.sh "$TAG"
           find target/bundle -maxdepth 1 -type f -exec gh release upload "$TAG" {} +
+
+  publish:
+    needs: [macos, desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --draft=false

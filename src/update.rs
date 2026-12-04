@@ -18,6 +18,8 @@ const INSTALLERS: &str = "https://raw.githubusercontent.com/alexcolls/kalipso/ma
 const EVERY: Duration = Duration::from_secs(60 * 60);
 /// Set by the Kalipso program to its own path, so kalipso-cli knows it runs in its window.
 const APP_VAR: &str = "KALIPSO_APP";
+/// Set on a reopened Kalipso whose Claude had a conversation open, to continue it.
+pub const CONTINUE_VAR: &str = "KALIPSO_CONTINUE";
 
 /// Sends `Event::Update` with the latest release's tag while it's newer than this build: now,
 /// then every hour.
@@ -101,21 +103,27 @@ pub fn install(tx: SyncSender<Event>) {
 }
 
 /// Opens the updated Kalipso in `root`: a new window when this runs in one, as this one closes
-/// when kalipso-cli exits, or else kalipso-cli again in this terminal.
-pub fn reopen(root: &Path) -> io::Result<()> {
+/// when kalipso-cli exits, or else kalipso-cli again in this terminal. With `resume`, Claude
+/// continues its conversation.
+pub fn reopen(root: &Path, resume: bool) -> io::Result<()> {
+    let program = |path| {
+        let mut command = Command::new(path);
+        command.arg(root);
+        if resume {
+            command.env(CONTINUE_VAR, "1");
+        }
+        command
+    };
     match env::var_os(APP_VAR) {
         // In its own process group, so it outlives this window.
-        Some(app) => Command::new(app)
-            .arg(root)
+        Some(app) => program(app)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
             .spawn()
             .map(drop),
-        None => Err(Command::new(home().join(".local/bin/kalipso-cli"))
-            .arg(root)
-            .exec()),
+        None => Err(program(home().join(".local/bin/kalipso-cli").into()).exec()),
     }
 }
 

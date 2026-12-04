@@ -449,8 +449,9 @@ pub struct App {
     pub areas: Areas,
     pub needs_draw: bool,
     pub should_quit: bool,
-    /// Whether to open the updated Kalipso once this one quits.
-    pub reopen: bool,
+    /// Once an update is installed, to open it after quitting: whether Claude had a
+    /// conversation to continue.
+    pub reopen: Option<bool>,
     pub files: FileTree,
     /// Which of [`LEFT_TABS`] the Files pane shows.
     pub left: usize,
@@ -506,7 +507,7 @@ impl App {
             areas: Areas::default(),
             needs_draw: true,
             should_quit: false,
-            reopen: false,
+            reopen: None,
             modal: None,
             message: None,
             clipboard: String::new(),
@@ -556,7 +557,7 @@ impl App {
         }
         match result {
             Ok(()) if waiting => {
-                self.reopen = true;
+                self.reopen = Some(!self.claude.tabs.is_empty());
                 self.should_quit = true;
             }
             Ok(()) => {
@@ -2234,7 +2235,10 @@ mod tests {
 
         app.modal = Some(Modal::Wait("Updating".into()));
         app.handle(Event::Installed(Ok(())));
-        assert!(app.should_quit && app.reopen);
+        assert!(
+            app.should_quit && app.reopen == Some(false),
+            "no Claude to continue"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 

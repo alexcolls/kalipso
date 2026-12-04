@@ -2,6 +2,7 @@
 //! plan or a key. Kalipso never sees or stores those credentials: each tab is a terminal running
 //! `claude`, as if it had been typed in a shell.
 
+use std::fs;
 use std::path::Path;
 
 use portable_pty::CommandBuilder;
@@ -42,9 +43,30 @@ sh -c "$install" && start "$@"
 printf "\n%s didn't install. Press Enter to close this tab.\n" "$name"
 read -r _"#;
 
-/// The command for a Claude tab in `root`, with `env` added to what it inherits.
-pub fn launch(root: &Path, env: &[(String, String)]) -> CommandBuilder {
-    command("claude", "Claude Code", INSTALL, root, env)
+/// The command for a Claude tab in `root`, with `env` added to what it inherits. With `resume`,
+/// it continues the last conversation there.
+pub fn launch(root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
+    let mut command = command("claude", "Claude Code", INSTALL, root, env);
+    if resume {
+        command.arg("--continue");
+    }
+    command
+}
+
+/// Whether Claude Code, with its folder at `claude_dir`, saved a conversation in `root`. Without
+/// one, `--continue` only says so and exits. It saves them as .jsonl files, in a folder named
+/// after `root` with every character but ASCII letters and digits made a `-`.
+pub fn has_conversation(claude_dir: &Path, root: &Path) -> bool {
+    let name: String = root
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    fs::read_dir(claude_dir.join("projects").join(name)).is_ok_and(|mut entries| {
+        entries.any(|entry| {
+            entry.is_ok_and(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+        })
+    })
 }
 
 /// `program` with `ARGS` in `root`, or its installer. `env` is added to what the tab inherits.
@@ -257,5 +279,22 @@ mod tests {
             "{}",
             term.contents()
         );
+    }
+
+    #[test]
+    fn only_a_folder_with_a_saved_conversation_is_continued() {
+        let claude = dir("continue");
+        let root = Path::new("/home/me/my.project_x");
+        assert!(!has_conversation(&claude, root), "Claude never ran there");
+        let saved = claude.join("projects/-home-me-my-project-x");
+        fs::create_dir_all(&saved).unwrap();
+        assert!(!has_conversation(&claude, root), "an empty folder has none");
+        fs::write(saved.join("4f1c.jsonl"), "{}\n").unwrap();
+        assert!(has_conversation(&claude, root));
+
+        let argv = |resume| launch(root, &[], resume).get_argv().clone();
+        assert_eq!(argv(true).last().unwrap(), "--continue");
+        assert!(!argv(false).iter().any(|arg| arg == "--continue"));
+        fs::remove_dir_all(&claude).unwrap();
     }
 }
