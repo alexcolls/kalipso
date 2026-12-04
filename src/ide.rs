@@ -38,14 +38,18 @@ impl Drop for Ide {
     }
 }
 
-/// Where Claude Code looks for lock files.
-pub fn lock_dir() -> PathBuf {
+/// Claude Code's own folder.
+pub fn claude_dir() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".claude")))
         .unwrap_or_else(|| PathBuf::from(".claude"))
-        .join("ide")
+}
+
+/// Where Claude Code looks for lock files.
+pub fn lock_dir() -> PathBuf {
+    claude_dir().join("ide")
 }
 
 impl Ide {
