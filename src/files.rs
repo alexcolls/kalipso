@@ -48,6 +48,8 @@ pub struct FileTree {
     show_hidden: bool,
     /// Nerd Font icons before each name.
     icons: bool,
+    /// The file the editor shows, drawn on a gray background.
+    active: Option<PathBuf>,
     expanded: BTreeSet<PathBuf>,
     /// Modification times of listed folders, to notice outside changes.
     seen: HashMap<PathBuf, Option<SystemTime>>,
@@ -261,6 +263,7 @@ impl FileTree {
             follow: true,
             show_hidden: true,
             icons: nerd_font(),
+            active: None,
             expanded: BTreeSet::new(),
             seen: HashMap::new(),
             area: Rect::default(),
@@ -329,6 +332,17 @@ impl FileTree {
             .collect();
         self.changes = changes;
         true
+    }
+
+    /// Notes the file the editor shows, revealing it when it changes.
+    pub fn set_active(&mut self, path: Option<&Path>) {
+        if path == self.active.as_deref() {
+            return;
+        }
+        self.active = path.map(Path::to_path_buf);
+        if let Some(path) = path {
+            self.reveal(path);
+        }
     }
 
     /// Selects a path, expanding the folders above it.
@@ -466,6 +480,9 @@ impl FileTree {
             .take(height)
             .map(|(index, row)| {
                 let open = row.is_dir && self.expanded.contains(&row.path);
+                let active = self.active.as_ref() == Some(&row.path);
+                // Dimmed text wouldn't show on the open file's gray background.
+                let dimmed = row.ignored && !active;
                 let chevron = match (row.is_dir, open) {
                     (true, true) => "▾ ",
                     (true, false) => "▸ ",
@@ -477,7 +494,7 @@ impl FileTree {
                 ];
                 if self.icons {
                     let (icon, color) = icon(&row.name, row.is_dir, open);
-                    let color = if row.ignored { Color::DarkGray } else { color };
+                    let color = if dimmed { Color::DarkGray } else { color };
                     spans.push(Span::styled(format!("{icon} "), Style::new().fg(color)));
                 }
                 let (mark, color) = match self.changes.get(&row.path) {
@@ -488,7 +505,7 @@ impl FileTree {
                 };
                 let color = match color {
                     Some(color) => color,
-                    None if row.ignored => Color::DarkGray,
+                    None if dimmed => Color::DarkGray,
                     None if row.is_dir => Color::Blue,
                     None => Color::Reset,
                 };
@@ -502,6 +519,12 @@ impl FileTree {
                 if index == self.selected {
                     let style = selected_style(focused);
                     spans = spans.into_iter().map(|span| span.style(style)).collect();
+                } else if active {
+                    let style = Style::new().bg(Color::DarkGray);
+                    spans = spans
+                        .into_iter()
+                        .map(|span| span.patch_style(style))
+                        .collect();
                 }
                 Line::from(spans)
             })

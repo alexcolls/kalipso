@@ -1757,6 +1757,8 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
+        let active = (self.editor.docs.get(self.editor.active)).and_then(|doc| doc.path.as_deref());
+        self.files.set_active(active);
         self.areas = Areas::compute(
             frame.area(),
             self.zoom.then_some(self.focus),

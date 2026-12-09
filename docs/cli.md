@@ -55,7 +55,8 @@ the Claude pane, where those keys belong to Claude Code. Search skips gitignored
 | `.` | Hide / show dotfiles and gitignored files |
 | `R` | Refresh |
 
-Dotfiles show by default, and gitignored files show dimmed. `.git` never shows.
+Dotfiles show by default, and gitignored files show dimmed. `.git` never shows. The file open in the
+editor has a gray background, and the tree reveals it when you switch tabs.
 
 In a git repository, `M` marks changed files, `A` new ones, and `•` folders with changes inside, at
 the pane's right edge.
