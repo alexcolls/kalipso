@@ -4,6 +4,8 @@
 use std::env;
 use std::io;
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::process::{Command, exit};
 
 // Relative to this executable, as desktop/bundle.sh lays them out.
@@ -77,13 +79,17 @@ fn main() -> io::Result<()> {
     run(command)
 }
 
-#[cfg(unix)]
 fn run(mut command: Command) -> io::Result<()> {
-    use std::os::unix::process::CommandExt;
-    Err(command.exec())
-}
-
-#[cfg(windows)]
-fn run(mut command: Command) -> io::Result<()> {
+    // Detached from the shell it was typed in: that shell gets its prompt back at once, and closing it
+    // or pressing Ctrl+C there leaves the window open. WezTerm logs to its own file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+    }
     command.spawn().map(drop)
 }
