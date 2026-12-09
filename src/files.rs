@@ -14,9 +14,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::git::Change;
 
-pub const HINTS: &str = "Enter open  Ctrl+P find  Alt+F search  ←→ fold  n file  N folder  r rename  d delete  . hidden  R refresh  Alt+PgUp/PgDn tabs";
-pub const CHANGES_HINTS: &str = "Enter diff  o open file  Alt+Z zoom  Alt+PgUp/PgDn tabs";
-pub const HISTORY_HINTS: &str = "Enter show commit  R reload  Alt+Z zoom  Alt+PgUp/PgDn tabs";
+pub const HINTS: &str = "Enter open  Ctrl+P find  Alt+F search  ←→ fold  n file  N folder  r rename  d delete  . hidden  R refresh  Tab tabs";
+pub const CHANGES_HINTS: &str = "Enter diff  o open file  Alt+Z zoom  Tab tabs";
+pub const HISTORY_HINTS: &str = "Enter show commit  R reload  Alt+Z zoom  Tab tabs";
 
 const MAX_LISTED_FILES: usize = 100_000;
 

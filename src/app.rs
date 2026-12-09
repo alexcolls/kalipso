@@ -1025,6 +1025,11 @@ impl App {
     }
 
     fn on_left_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Tab => return self.cycle_tab(1),
+            KeyCode::BackTab => return self.cycle_tab(-1),
+            _ => {}
+        }
         if self.left == 0 {
             let cmd = self.files.on_key(key);
             return self.run_files_cmd(cmd);
@@ -2499,6 +2504,10 @@ mod tests {
         fs::write(dir.join("new.txt"), "brand new\n").unwrap();
         app.handle(Event::Git(git::snapshot(&dir, &[])));
 
+        press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(app.left, CHANGES, "Tab switches the Files pane's tabs");
+        press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(app.left, 0);
         press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
         assert_eq!(app.left, CHANGES);
         let screen = screen_text(&mut app);

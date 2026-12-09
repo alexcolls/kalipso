@@ -65,8 +65,8 @@ the pane's right edge.
 In the Kalipso window, WezTerm and Ghostty, which all have Nerd Font symbols, files and folders get
 icons.
 
-The pane has three tabs: **Files**, **Changes** and **History**. Switch with Alt+PgUp / Alt+PgDn or
-a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
+The pane has three tabs: **Files**, **Changes** and **History**. Switch with Tab / Shift+Tab,
+Alt+PgUp / Alt+PgDn or a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
 
 - **Changes** lists every changed file with its `git status --short` letters.
 - **History** shows the commits on every branch, remote branch and tag, with git's branch graph.
