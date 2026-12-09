@@ -10,7 +10,7 @@ It keeps its own copy of WezTerm and its config, so a WezTerm you already use is
 ## Launching
 
 - From your applications menu or Start menu.
-- From a shell: `kalipso [directory]`.
+- From a shell: `kalipso [directory]`. It opens a new window there and gives the shell its prompt back.
 
 When kalipso-cli installs an update, it closes the window and opens a new one, from the new version,
 in the same folder. See [Updates](installation.md#updates).
