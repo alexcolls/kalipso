@@ -146,9 +146,10 @@ key M-z; expect "Alt+Z restores layout" "1 Files"
 key M-1
 expect "tree lists files" "hello.rs"
 expect "tree lists folders" "sub"
-if screen | grep -qF "ignored.txt"; then fail "gitignored file hidden"; else pass "gitignored file hidden"; fi
-key .; expect "dot toggles ignored files" "ignored.txt"
-key .; gone "dot hides them again" "ignored.txt"
+expect "tree lists gitignored files" "ignored.txt"
+expect "tree lists dotfiles" ".gitignore"
+key .; gone "dot hides ignored files" "ignored.txt"
+gone "dot hides dotfiles" ".gitignore"
 key Right; expect "Right expands a folder" "nested.txt"
 key Left
 key Down; key Enter
@@ -161,7 +162,9 @@ key C-z; gone "undo removes the edit" 'XYZfn'
 key -l 'ABC'; key C-s
 gone "save clears the unsaved mark" "hello.rs ●"
 file_has "save writes to disk" "$WORK/hello.rs" 'ABCfn main'
-expect "the tree marks a file git sees as changed" "hello.rs M"
+for i in $(seq 50); do screen | grep -qE 'hello\.rs +M' && break; sleep 0.1; done
+if screen | grep -qE 'hello\.rs +M'; then pass "the tree marks a file git sees as changed"
+else fail "the tree marks a file git sees as changed"; fi
 expect "the gutter marks a changed line" "▎ABCfn main"
 
 printf 'changed outside\n' > "$WORK/hello.rs"
@@ -251,11 +254,14 @@ key -l 'sleep 30'; key Enter
 key C-c
 key -l 'echo after=$((1+1))'; key Enter
 expect "Ctrl+C reaches the program" "after=2"
-key M-t; expect "Alt+T opens a second, numbered session" "2 claude"
+key M-t; expect "Alt+T asks what the new tab runs" "3 Codex"
+key 2; expect "2 opens a second, numbered Claude session" "2 claude"
 key -l 'echo second=$((2*2))'; key Enter
 expect "second session works" "second=4"
 gone "tabs have separate screens" "after=2"
 key M-PPage; expect "Alt+PgUp switches back" "after=2"
+key S-Right; expect "Shift+Right switches tabs" "second=4"
+key S-Left; expect "Shift+Left switches back" "after=2"
 key -l 'seq 1 3000'; key Enter
 expect "output flood finishes" "3000"
 key M-s; expect "Alt+S shows scroll mode" "SCROLL MODE"
@@ -274,13 +280,19 @@ key M-Left; focus "Alt+Left leaves claude even mid-session" "2 Editor"
 key M-3
 key -l 'exit'; key Enter
 gone "exiting closes its tab" "1 claude"
-key M-w; expect "closing the last tab shows a hint" "No Claude session open"
-key M-t; key -l 'echo back=$((3+3))'; key Enter
+key M-w; expect "closing the last tab shows a hint" "No tab open"
+key M-t; key 2; key -l 'echo back=$((3+3))'; key Enter
 expect "Alt+T starts a new session" "back=6"
 chmod -x "$CONFIG/bin/claude"
-key M-t; expect "without claude, the pane offers its installer" "Claude Code isn't installed"
+key M-t; key 2; expect "without claude, the pane offers its installer" "Claude Code isn't installed"
 expect "the installer is Anthropic's" "curl -fsSL https://claude.ai/install.sh | bash"
 key Enter; gone "Enter alone closes the tab without installing" "isn't installed"
+key M-t; key 1; key -l 'echo term=$((6*7))'; key Enter
+expect "1 opens a terminal" "term=42"
+expect "the terminal tab is named for it" "5 terminal"
+key M-t; key 3; expect "3 starts Codex, or offers its installer" "Codex isn't installed"
+expect "the Codex installer is OpenAI's" "npm install -g @openai/codex"
+key Enter; gone "Enter closes the Codex tab" "Codex isn't installed"
 
 # --- end of scenario: quitting must hand back a working terminal.
 "${T[@]}" set-option -t kalipso remain-on-exit on >/dev/null

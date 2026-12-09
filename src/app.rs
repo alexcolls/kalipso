@@ -24,7 +24,7 @@ use crate::git;
 use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
 use crate::search;
-use crate::term::Terminals;
+use crate::term::{Kind, Terminals};
 use crate::update;
 
 const MAX_SEARCH_HITS: usize = 1000;
@@ -36,6 +36,8 @@ const CHANGES: usize = 1;
 const HISTORY: usize = 2;
 /// Seconds without input before an update is offered, so a popup doesn't catch keys meant for a pane.
 const OFFER_UPDATE_WHEN_IDLE: u32 = 10;
+/// Columns a pane keeps when the border beside it is dragged.
+const MIN_PANE_WIDTH: u16 = 10;
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -126,7 +128,8 @@ pub struct Areas {
 }
 
 impl Areas {
-    pub fn compute(area: Rect, zoomed: Option<Focus>, hide_files: bool) -> Areas {
+    /// `files` and `claude` are those panes' shares of the width, from 0 to 1.
+    pub fn compute(area: Rect, zoomed: Option<Focus>, files: f32, claude: f32) -> Areas {
         let [main, status] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
         let mut areas = Areas {
@@ -137,12 +140,9 @@ impl Areas {
             *areas.get_mut(pane) = main;
             return areas;
         }
-        let [files, editor, claude] = Layout::horizontal([
-            Constraint::Percentage(if hide_files { 0 } else { 18 }),
-            Constraint::Min(0),
-            Constraint::Percentage(40),
-        ])
-        .areas(main);
+        let share = |share: f32| Constraint::Length((main.width as f32 * share).round() as u16);
+        let [files, editor, claude] =
+            Layout::horizontal([share(files), Constraint::Min(0), share(claude)]).areas(main);
         Areas {
             files,
             editor,
@@ -165,6 +165,29 @@ impl Areas {
             Focus::Editor => &mut self.editor,
             Focus::Claude => &mut self.claude,
         }
+    }
+
+    /// Where the pane right of a border starts, if the panes on both sides are shown. A border
+    /// is named by the pane whose width it changes: Files or Claude.
+    fn edge(&self, border: Focus) -> Option<u16> {
+        let (left, right) = match border {
+            Focus::Files => (self.files, self.editor),
+            _ => (self.editor, self.claude),
+        };
+        (!left.is_empty() && !right.is_empty()).then_some(right.x)
+    }
+
+    /// The border a press is on, and how far left of its edge, so the border doesn't jump when
+    /// grabbed.
+    pub fn border_at(&self, column: u16, row: u16) -> Option<(Focus, u16)> {
+        [Focus::Files, Focus::Claude]
+            .into_iter()
+            .find_map(|border| {
+                let edge = self.edge(border)?;
+                let on = (edge - 1..=edge).contains(&column)
+                    && (self.editor.y..self.editor.bottom()).contains(&row);
+                on.then(|| (border, edge - column))
+            })
     }
 
     pub fn pane_at(&self, column: u16, row: u16) -> Option<Focus> {
@@ -235,6 +258,8 @@ pub enum Then {
     OpenMatch(String),
     StartServer(usize),
     Update(String),
+    /// Alt+T's menu in the Claude pane: start the picked kind of tab.
+    NewTab,
 }
 
 pub enum Modal {
@@ -446,6 +471,13 @@ pub struct App {
     pub focus: Focus,
     pub zoom: bool,
     pub hide_files: bool,
+    /// The Files and Claude panes' shares of the width. The editor gets the rest.
+    files_width: f32,
+    claude_width: f32,
+    /// The border being dragged, and the grab's offset from it.
+    resizing: Option<(Focus, u16)>,
+    /// Whether the widths changed since they were saved.
+    resized: bool,
     pub areas: Areas,
     pub needs_draw: bool,
     pub should_quit: bool,
@@ -490,6 +522,8 @@ pub struct App {
 
 impl App {
     pub fn new(root: PathBuf, tx: SyncSender<Event>) -> App {
+        let servers = Servers::new(root.clone(), tx.clone());
+        let (files_width, claude_width) = saved_widths(&servers.config);
         App {
             files: FileTree::new(root.clone()),
             left: 0,
@@ -498,12 +532,16 @@ impl App {
             history: files::List::default(),
             editor: Editor::default(),
             claude: Terminals::new(root.clone(), tx.clone()),
-            servers: Servers::new(root.clone(), tx.clone()),
+            servers,
             root,
             tx,
             focus: Focus::Files,
             zoom: false,
             hide_files: false,
+            files_width,
+            claude_width,
+            resizing: None,
+            resized: false,
             areas: Areas::default(),
             needs_draw: true,
             should_quit: false,
@@ -797,7 +835,7 @@ impl App {
         let mention = mention(&self.display_path(path), doc.buf.selection());
         self.set_focus(Focus::Claude);
         if self.claude.tabs.is_empty() {
-            self.new_tab();
+            self.start_tab(Kind::Claude);
         }
         self.claude.paste(&format!("{mention} "));
     }
@@ -1025,6 +1063,11 @@ impl App {
     }
 
     fn on_left_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Tab => return self.cycle_tab(1),
+            KeyCode::BackTab => return self.cycle_tab(-1),
+            _ => {}
+        }
         if self.left == 0 {
             let cmd = self.files.on_key(key);
             return self.run_files_cmd(cmd);
@@ -1165,6 +1208,9 @@ impl App {
                     self.check_git();
                 }
                 self.ticks = self.ticks.wrapping_add(1);
+                if std::mem::take(&mut self.resized) {
+                    self.save_widths();
+                }
                 self.idle = self.idle.saturating_add(1);
                 self.offer_update();
             }
@@ -1287,6 +1333,23 @@ impl App {
             }
             return true;
         }
+        // Alt+Shift+←/→ moves the focused pane's border, or the editor's on that side.
+        if key.modifiers == KeyModifiers::ALT | KeyModifiers::SHIFT {
+            let step = match key.code {
+                KeyCode::Left => -2,
+                KeyCode::Right => 2,
+                _ => return false,
+            };
+            let border = match (self.focus, step < 0) {
+                (Focus::Editor, true) => Focus::Files,
+                (Focus::Editor, false) => Focus::Claude,
+                (pane, _) => pane,
+            };
+            if let Some(edge) = self.areas.edge(border) {
+                self.resize(border, edge.saturating_add_signed(step));
+            }
+            return true;
+        }
         if key.modifiers != KeyModifiers::ALT {
             return false;
         }
@@ -1322,11 +1385,18 @@ impl App {
         match self.focus {
             Focus::Editor => self.editor.new_untitled(),
             Focus::Claude => {
-                if let Err(err) = self.claude.new_tab() {
-                    self.message = Some(format!("Can't start Claude Code: {err}"));
-                }
+                let items = (Kind::ALL.iter().enumerate())
+                    .map(|(index, kind)| format!("{} {}", index + 1, kind.label()))
+                    .collect();
+                self.modal = Some(Modal::pick("New tab", items, Then::NewTab));
             }
             Focus::Files => {}
+        }
+    }
+
+    fn start_tab(&mut self, kind: Kind) {
+        if let Err(err) = self.claude.new_tab(kind) {
+            self.message = Some(format!("Can't start {}: {err}", kind.label()));
         }
     }
 
@@ -1499,6 +1569,7 @@ impl App {
                 filter,
                 shown,
                 selected,
+                then,
                 ..
             } => {
                 let last = shown.len().saturating_sub(1);
@@ -1512,6 +1583,15 @@ impl App {
                         filter.pop();
                         *shown = rank(items, filter);
                         *selected = 0;
+                    }
+                    // A digit picks that line of Alt+T's numbered menu.
+                    KeyCode::Char(c @ '1'..='9') if matches!(then, Then::NewTab) => {
+                        let choice = items.get(c as usize - '1' as usize).cloned();
+                        if let Some(choice) = choice
+                            && let Some(Modal::Pick { then, .. }) = self.modal.take()
+                        {
+                            self.finish(then, choice);
+                        }
                     }
                     KeyCode::Char(c)
                         if !key
@@ -1550,6 +1630,14 @@ impl App {
             Then::Update(tag) => {
                 self.modal = Some(Modal::Wait(format!("Updating Kalipso to {tag}...")));
                 update::install(self.tx.clone());
+            }
+            Then::NewTab => {
+                if let Some(kind) = Kind::ALL
+                    .into_iter()
+                    .find(|kind| value.ends_with(kind.label()))
+                {
+                    self.start_tab(kind);
+                }
             }
             Then::StartServer(index) => {
                 self.servers
@@ -1694,6 +1782,9 @@ impl App {
             return;
         }
         self.needs_draw = true;
+        if self.drag_border(mouse) {
+            return;
+        }
         let under = self.areas.pane_at(mouse.column, mouse.row);
         self.track_selection(mouse, under);
         let target = match mouse.kind {
@@ -1711,6 +1802,60 @@ impl App {
             Some(Focus::Editor) => self.editor.on_mouse(mouse),
             Some(Focus::Claude) => self.claude.on_mouse(mouse),
             None => {}
+        }
+    }
+
+    /// Dragging the border between two panes resizes them. Returns whether it used the mouse.
+    fn drag_border(&mut self, mouse: MouseEvent) -> bool {
+        match (mouse.kind, self.resizing) {
+            (MouseEventKind::Down(MouseButton::Left), _) => {
+                self.resizing = self.areas.border_at(mouse.column, mouse.row);
+                if self.resizing.is_none() {
+                    return false;
+                }
+                self.selection = None;
+            }
+            (MouseEventKind::Drag(MouseButton::Left), Some((pane, offset))) => {
+                self.resize(pane, mouse.column + offset)
+            }
+            (MouseEventKind::Up(MouseButton::Left), Some(_)) => self.resizing = None,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Moves the left edge of the pane right of `border` to `edge`, leaving every pane at least
+    /// [`MIN_PANE_WIDTH`] wide when there's room.
+    fn resize(&mut self, border: Focus, edge: u16) {
+        let Areas {
+            files,
+            editor,
+            claude,
+            ..
+        } = self.areas;
+        let total = files.width + editor.width + claude.width;
+        let room = |other: u16| total.saturating_sub(other + MIN_PANE_WIDTH);
+        let share = |width: u16, other: u16| {
+            width.min(room(other)).max(MIN_PANE_WIDTH) as f32 / total as f32
+        };
+        match border {
+            Focus::Files => self.files_width = share(edge.saturating_sub(files.x), claude.width),
+            Focus::Claude => {
+                self.claude_width = share(claude.right().saturating_sub(edge), files.width)
+            }
+            Focus::Editor => return,
+        }
+        self.resized = true;
+    }
+
+    fn save_widths(&mut self) {
+        self.servers.config["panes"] = json!({
+            "files": self.files_width,
+            "claude": self.claude_width,
+        });
+        if let Err(err) = self.servers.save_config() {
+            self.message = Some(format!("Can't save the pane sizes: {err}"));
+            self.needs_draw = true;
         }
     }
 
@@ -1757,10 +1902,18 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
+        let active = (self.editor.docs.get(self.editor.active)).and_then(|doc| doc.path.as_deref());
+        self.files.set_active(active);
+        let files = if self.hide_files {
+            0.0
+        } else {
+            self.files_width
+        };
         self.areas = Areas::compute(
             frame.area(),
             self.zoom.then_some(self.focus),
-            self.hide_files,
+            files,
+            self.claude_width,
         );
         for pane in Focus::ALL {
             let area = self.areas.get(pane);
@@ -1820,6 +1973,17 @@ impl App {
             Span::styled(format!(" {text}"), style),
         ])
     }
+}
+
+/// The Files and Claude panes' shares of the width from the settings, or the defaults.
+fn saved_widths(config: &Value) -> (f32, f32) {
+    let share = |key: &str, default: f32| {
+        (config["panes"][key].as_f64())
+            .map(|share| share as f32)
+            .filter(|share| (0.0..0.9).contains(share))
+            .unwrap_or(default)
+    };
+    (share("files", 0.18), share("claude", 0.4))
 }
 
 /// The Changes tab: each changed file in the project with its two status letters, keyed by
@@ -2245,7 +2409,7 @@ mod tests {
     #[test]
     fn ctrl_q_asks_while_claude_is_open_and_alt_w_closes_it() {
         let mut app = test_app();
-        app.claude.new_tab().unwrap();
+        app.claude.new_tab(Kind::Claude).unwrap();
         app.set_focus(Focus::Claude);
         press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
         assert!(
@@ -2259,6 +2423,38 @@ mod tests {
         assert!(app.claude.tabs.is_empty());
         press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
         assert!(app.should_quit, "nothing is left to stop");
+    }
+
+    #[test]
+    fn alt_t_in_the_claude_pane_asks_what_to_run_and_shift_arrows_switch_tabs() {
+        let mut app = test_app();
+        screen_text(&mut app);
+        assert_eq!(app.claude.tabs.len(), 1, "the pane starts with Claude");
+        press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("expected the menu")
+        };
+        assert_eq!(items, &["1 Terminal", "2 Claude Code", "3 Codex"]);
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
+        assert!(app.modal.is_none(), "a digit picks straight away");
+        assert_eq!((app.claude.tabs.len(), app.claude.active), (2, 1));
+
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((app.claude.tabs.len(), app.claude.active), (3, 2));
+        let screen = screen_text(&mut app);
+        for title in ["1 claude", "2 terminal", "3 codex"] {
+            assert!(screen.contains(title), "{title}");
+        }
+
+        press(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
+        assert_eq!(app.claude.active, 1);
+        press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
+        press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
+        assert_eq!(app.claude.active, 0, "wraps around");
     }
 
     #[test]
@@ -2288,8 +2484,8 @@ mod tests {
         ctrl_b(&mut app);
         assert!(app.hide_files);
         assert_eq!(app.focus, Focus::Editor, "focus leaves the hidden pane");
-        let areas = Areas::compute(Rect::new(0, 0, 100, 30), None, app.hide_files);
-        assert!(areas.files.is_empty());
+        screen_text(&mut app);
+        assert!(app.areas.files.is_empty());
         app.handle(alt(KeyCode::Char('1')));
         assert!(!app.hide_files);
         app.focus = Focus::Claude;
@@ -2313,7 +2509,7 @@ mod tests {
     #[test]
     fn zoom_gives_focused_pane_everything_except_the_status_line() {
         let area = Rect::new(0, 0, 100, 40);
-        let areas = Areas::compute(area, Some(Focus::Claude), false);
+        let areas = Areas::compute(area, Some(Focus::Claude), 0.18, 0.4);
         assert_eq!(areas.claude, Rect::new(0, 0, 100, 39));
         assert!(areas.files.is_empty() && areas.editor.is_empty());
     }
@@ -2429,12 +2625,22 @@ mod tests {
                 .find(|row| row.contains(text))
                 .unwrap_or_else(|| panic!("{text}: {rows:#?}"))
         };
+        // Marks sit just left of the Files pane's right border.
+        let tree_row = |name: &str| {
+            let width = app.areas.files.width as usize - 1;
+            (rows.iter())
+                .map(|row| row.chars().take(width).collect::<String>())
+                .find(|row| row.contains(name))
+                .unwrap_or_else(|| panic!("{name}: {rows:#?}"))
+                .trim_end()
+                .to_owned()
+        };
         assert!(
-            row_with("sub").contains("sub •"),
+            tree_row("sub").ends_with('•'),
             "folders show changes inside"
         );
-        assert!(rows.iter().any(|row| row.contains("a.txt M")), "{rows:#?}");
-        assert!(rows.iter().any(|row| row.contains("b.txt A")), "{rows:#?}");
+        assert!(tree_row("a.txt").ends_with('M'), "{rows:#?}");
+        assert!(tree_row("b.txt").ends_with('A'), "{rows:#?}");
         assert!(
             row_with("new line").contains("2▎new line"),
             "the changed line is marked"
@@ -2487,6 +2693,10 @@ mod tests {
         fs::write(dir.join("new.txt"), "brand new\n").unwrap();
         app.handle(Event::Git(git::snapshot(&dir, &[])));
 
+        press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(app.left, CHANGES, "Tab switches the Files pane's tabs");
+        press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(app.left, 0);
         press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
         assert_eq!(app.left, CHANGES);
         let screen = screen_text(&mut app);
@@ -3052,6 +3262,91 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_border_between_panes_resizes_them() {
+        let mouse = |app: &mut App, kind, column| {
+            app.handle(Event::Input(TermEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            })));
+            screen_text(app);
+        };
+        let down = MouseEventKind::Down(MouseButton::Left);
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        let up = MouseEventKind::Up(MouseButton::Left);
+        let (mut app, dir) = app_in("resize");
+        let (tx, _rx) = mpsc::sync_channel(8);
+        app.servers = Servers::with_config(dir.clone(), tx, dir.join("config.json"));
+        screen_text(&mut app);
+        let editor = app.areas.editor;
+
+        // Grabbing the Files pane's own border doesn't move it by a column.
+        mouse(&mut app, down, editor.x - 1);
+        mouse(&mut app, drag, editor.x - 1);
+        assert_eq!(app.areas.editor, editor);
+        mouse(&mut app, drag, 40);
+        assert_eq!(
+            app.areas.files.right() - 1,
+            40,
+            "the grabbed border follows"
+        );
+        mouse(&mut app, up, 40);
+        mouse(&mut app, drag, 60);
+        assert_eq!(app.areas.files.right() - 1, 40, "letting go ends the drag");
+
+        let claude = app.areas.claude;
+        mouse(&mut app, down, claude.x);
+        mouse(&mut app, drag, 0);
+        assert_eq!(
+            app.areas.editor.width, MIN_PANE_WIDTH,
+            "Claude can't squeeze the editor away"
+        );
+        mouse(&mut app, drag, 139);
+        assert_eq!(app.areas.claude.width, MIN_PANE_WIDTH);
+        mouse(&mut app, up, 139);
+        assert!(app.selection.is_none(), "the drag didn't select text");
+        assert_eq!(app.focus, Focus::Files, "nor focus a pane");
+
+        app.handle(Event::Tick);
+        let saved = fs::read_to_string(dir.join("config.json")).unwrap();
+        let saved = saved_widths(&serde_json::from_str(&saved).unwrap());
+        assert_eq!(saved, (app.files_width, app.claude_width));
+        assert_eq!(saved_widths(&json!({"panes": {"files": 7}})), (0.18, 0.4));
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn alt_shift_arrows_move_the_focused_panes_border() {
+        let mut app = test_app();
+        screen_text(&mut app);
+        let (files, claude) = (app.areas.files.width, app.areas.claude.x);
+        let mut press_and_draw = |pane, code| {
+            app.focus = pane;
+            press(&mut app, code, KeyModifiers::ALT | KeyModifiers::SHIFT);
+            screen_text(&mut app);
+            (app.areas.files.width, app.areas.claude.x)
+        };
+        assert_eq!(
+            press_and_draw(Focus::Files, KeyCode::Right),
+            (files + 2, claude)
+        );
+        assert_eq!(
+            press_and_draw(Focus::Editor, KeyCode::Left),
+            (files, claude)
+        );
+        assert_eq!(
+            press_and_draw(Focus::Editor, KeyCode::Right),
+            (files, claude + 2)
+        );
+        assert_eq!(
+            press_and_draw(Focus::Claude, KeyCode::Left),
+            (files, claude)
+        );
+    }
+
+    #[test]
     fn dragging_in_the_claude_pane_copies_but_a_plain_click_does_not() {
         let mouse = |kind, column, row| {
             Event::Input(TermEvent::Mouse(MouseEvent {
@@ -3083,7 +3378,7 @@ mod tests {
         app.handle(mouse(up, x + 4, y));
         assert_eq!(app.clipboard, "", "copied on the next draw");
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        assert_eq!(app.clipboard, "No Cl");
+        assert_eq!(app.clipboard, "No ta");
         assert_eq!(app.message.as_deref(), Some("Copied 5 characters."));
         terminal.draw(|frame| app.draw(frame)).unwrap();
         assert_eq!(
@@ -3166,7 +3461,7 @@ mod tests {
     #[test]
     fn click_focuses_the_pane_under_the_mouse() {
         let mut app = test_app();
-        app.areas = Areas::compute(Rect::new(0, 0, 100, 30), None, false);
+        app.areas = Areas::compute(Rect::new(0, 0, 100, 30), None, 0.18, 0.4);
         let claude = app.areas.claude;
         app.handle(Event::Input(TermEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
