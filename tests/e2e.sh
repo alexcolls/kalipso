@@ -146,9 +146,10 @@ key M-z; expect "Alt+Z restores layout" "1 Files"
 key M-1
 expect "tree lists files" "hello.rs"
 expect "tree lists folders" "sub"
-if screen | grep -qF "ignored.txt"; then fail "gitignored file hidden"; else pass "gitignored file hidden"; fi
-key .; expect "dot toggles ignored files" "ignored.txt"
-key .; gone "dot hides them again" "ignored.txt"
+expect "tree lists gitignored files" "ignored.txt"
+expect "tree lists dotfiles" ".gitignore"
+key .; gone "dot hides ignored files" "ignored.txt"
+gone "dot hides dotfiles" ".gitignore"
 key Right; expect "Right expands a folder" "nested.txt"
 key Left
 key Down; key Enter

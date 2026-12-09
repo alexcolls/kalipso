@@ -24,6 +24,8 @@ pub struct Row {
     pub name: String,
     pub depth: usize,
     pub is_dir: bool,
+    /// Gitignored, or inside an ignored folder. Drawn dimmed.
+    pub ignored: bool,
 }
 
 pub enum FilesCmd {
@@ -56,25 +58,31 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
-/// One folder's children: folders first, then case-insensitive by name.
-fn list_dir(dir: &Path, show_hidden: bool) -> Vec<(PathBuf, String, bool)> {
-    let mut walk = WalkBuilder::new(dir);
-    walk.max_depth(Some(1)).require_git(false);
-    if show_hidden {
-        walk.standard_filters(false);
-    }
-    let mut entries: Vec<_> = walk
-        .build()
-        .flatten()
-        .filter(|entry| entry.depth() == 1)
-        .map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
+/// One folder's children: folders first, then case-insensitive by name, each with whether git
+/// ignores it. `.git` is always left out, and unless `show_hidden`, so are dotfiles and ignored files.
+fn list_dir(dir: &Path, show_hidden: bool) -> Vec<(PathBuf, String, bool, bool)> {
+    let walk = |all: bool| -> Vec<PathBuf> {
+        let mut walk = WalkBuilder::new(dir);
+        walk.max_depth(Some(1)).require_git(false).hidden(false);
+        if all {
+            walk.standard_filters(false);
+        }
+        let entries = walk.build().flatten().filter(|entry| entry.depth() == 1);
+        entries.map(|entry| entry.into_path()).collect()
+    };
+    let kept: HashSet<PathBuf> = walk(false).into_iter().collect();
+    let mut entries: Vec<_> = walk(true)
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let ignored = !kept.contains(&path);
+            let shown = show_hidden || !(ignored || name.starts_with('.'));
             // Follows symlinks, so a link to a folder can be opened like a folder.
-            let is_dir = entry.path().is_dir();
-            (entry.into_path(), name, is_dir)
+            let is_dir = path.is_dir();
+            (shown && name != ".git").then_some((path, name, is_dir, ignored))
         })
         .collect();
-    entries.sort_by_cached_key(|(_, name, is_dir)| (!*is_dir, name.to_lowercase()));
+    entries.sort_by_cached_key(|(_, name, is_dir, _)| (!*is_dir, name.to_lowercase()));
     entries
 }
 
@@ -146,7 +154,7 @@ impl FileTree {
             selected: 0,
             top: 0,
             follow: true,
-            show_hidden: false,
+            show_hidden: true,
             expanded: BTreeSet::new(),
             seen: HashMap::new(),
             area: Rect::default(),
@@ -163,25 +171,29 @@ impl FileTree {
         self.rows.clear();
         self.seen.clear();
         let root = self.root.clone();
-        self.add_children(&root, 0);
+        self.add_children(&root, 0, false);
         self.selected = keep
             .and_then(|path| self.rows.iter().position(|row| row.path == path))
             .unwrap_or(self.selected)
             .min(self.rows.len().saturating_sub(1));
     }
 
-    fn add_children(&mut self, dir: &Path, depth: usize) {
+    /// Lists `dir`'s children, and those of its open folders. Everything in an ignored folder
+    /// counts as ignored: walking from inside it, git's rules don't say so.
+    fn add_children(&mut self, dir: &Path, depth: usize, in_ignored: bool) {
         self.seen.insert(dir.to_path_buf(), modified(dir));
-        for (path, name, is_dir) in list_dir(dir, self.show_hidden) {
+        for (path, name, is_dir, ignored) in list_dir(dir, self.show_hidden) {
             let open = is_dir && self.expanded.contains(&path);
+            let ignored = ignored || in_ignored;
             self.rows.push(Row {
                 path: path.clone(),
                 name,
                 depth,
                 is_dir,
+                ignored,
             });
             if open {
-                self.add_children(&path, depth + 1);
+                self.add_children(&path, depth + 1, ignored);
             }
         }
     }
@@ -356,7 +368,9 @@ impl FileTree {
                     None if self.changed_dirs.contains(&row.path) => (" •", Some(Color::Yellow)),
                     None => ("", None),
                 };
-                let base = Style::new().fg(color.unwrap_or(if row.is_dir {
+                let base = Style::new().fg(color.unwrap_or(if row.ignored {
+                    Color::DarkGray
+                } else if row.is_dir {
                     Color::Blue
                 } else {
                     Color::Reset
@@ -500,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_lists_folders_first_and_respects_gitignore_until_toggled() {
+    fn tree_lists_folders_first_and_dims_ignored_files_until_hidden() {
         let dir = temp_dir("list");
         fs::create_dir(dir.join("src")).unwrap();
         fs::create_dir(dir.join("target")).unwrap();
@@ -509,11 +523,27 @@ mod tests {
         fs::write(dir.join(".gitignore"), "target\n").unwrap();
         fs::write(dir.join("Alpha.txt"), "").unwrap();
 
+        fs::create_dir(dir.join(".git")).unwrap();
+        fs::create_dir(dir.join("target/debug")).unwrap();
+
         let mut tree = FileTree::new(dir.clone());
-        assert_eq!(names(&tree), ["src", "Alpha.txt", "zeta.txt"]);
+        assert_eq!(
+            names(&tree),
+            ["src", "target", ".gitignore", "Alpha.txt", "zeta.txt"],
+            ".git stays out"
+        );
+        let ignored: Vec<bool> = tree.rows.iter().map(|row| row.ignored).collect();
+        assert_eq!(ignored, [false, true, false, false, false]);
+
+        press(&mut tree, KeyCode::Down);
+        press(&mut tree, KeyCode::Right);
+        assert_eq!(names(&tree)[2], "debug");
+        assert!(tree.rows[2].ignored, "inside an ignored folder");
+        press(&mut tree, KeyCode::Left);
+        press(&mut tree, KeyCode::Up);
 
         press(&mut tree, KeyCode::Right);
-        assert_eq!(names(&tree), ["src", "main.rs", "Alpha.txt", "zeta.txt"]);
+        assert_eq!(names(&tree)[..3], ["src", "main.rs", "target"]);
         press(&mut tree, KeyCode::Down);
         assert!(
             matches!(press(&mut tree, KeyCode::Enter), FilesCmd::Open(p) if p.ends_with("src/main.rs"))
@@ -521,13 +551,10 @@ mod tests {
         press(&mut tree, KeyCode::Left);
         assert_eq!(tree.selected, 0, "Left jumps to the parent folder");
         press(&mut tree, KeyCode::Left);
-        assert_eq!(names(&tree), ["src", "Alpha.txt", "zeta.txt"]);
+        assert_eq!(names(&tree)[..2], ["src", "target"]);
 
         press(&mut tree, KeyCode::Char('.'));
-        assert_eq!(
-            names(&tree),
-            ["src", "target", ".gitignore", "Alpha.txt", "zeta.txt"]
-        );
+        assert_eq!(names(&tree), ["src", "Alpha.txt", "zeta.txt"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

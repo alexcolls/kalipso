@@ -52,8 +52,10 @@ the Claude pane, where those keys belong to Claude Code. Search skips gitignored
 | `n` / `N` | New file / folder |
 | `r` | Rename |
 | `d` or Delete | Delete |
-| `.` | Show hidden and ignored files |
+| `.` | Hide / show dotfiles and gitignored files |
 | `R` | Refresh |
+
+Dotfiles show by default, and gitignored files show dimmed. `.git` never shows.
 
 In a git repository, `M` marks changed files, `A` new ones, and `•` folders with changes inside.
 
