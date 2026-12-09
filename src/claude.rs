@@ -47,6 +47,7 @@ read -r _"#;
 /// it continues the last conversation there.
 pub fn launch(root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
     let mut command = command("claude", "Claude Code", INSTALL, root, env);
+    command.args(ARGS);
     if resume {
         command.arg("--continue");
     }
@@ -69,7 +70,7 @@ pub fn has_conversation(claude_dir: &Path, root: &Path) -> bool {
     })
 }
 
-/// `program` with `ARGS` in `root`, or its installer. `env` is added to what the tab inherits.
+/// `program` in `root`, or its installer. `env` is added to what the tab inherits.
 fn command(
     program: &str,
     name: &str,
@@ -79,7 +80,6 @@ fn command(
 ) -> CommandBuilder {
     let mut command = CommandBuilder::new("/bin/sh");
     command.args(["-c", LAUNCH, "kalipso", program, name, install]);
-    command.args(ARGS);
     command.cwd(root);
     for (key, value) in env {
         command.env(key, value);
@@ -113,7 +113,21 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// A tab with a fixed PATH and HOME, so the real claude on this machine never starts.
+    /// A tab's environment, with a fixed PATH and HOME so the real claude on this machine never
+    /// starts.
+    fn env(home: &Path, shell: &str, path: &str) -> Vec<(String, String)> {
+        vec![
+            ("HOME".to_owned(), home.display().to_string()),
+            ("PATH".to_owned(), path.to_owned()),
+            ("SHELL".to_owned(), shell.to_owned()),
+        ]
+    }
+
+    fn start(command: CommandBuilder) -> (Term, mpsc::Receiver<Event>) {
+        let (tx, rx) = mpsc::sync_channel(256);
+        (spawn(command, 1, (24, 100), tx).unwrap(), rx)
+    }
+
     fn run(
         program: &str,
         install: &str,
@@ -121,18 +135,17 @@ mod tests {
         shell: &str,
         path: &str,
     ) -> (Term, mpsc::Receiver<Event>) {
-        let env = vec![
-            ("HOME".to_owned(), home.display().to_string()),
-            ("PATH".to_owned(), path.to_owned()),
-            ("SHELL".to_owned(), shell.to_owned()),
-        ];
-        let (tx, rx) = mpsc::sync_channel(256);
-        let command = command(program, "Fake", install, home, &env);
-        (spawn(command, 1, (24, 100), tx).unwrap(), rx)
+        start(command(
+            program,
+            "Fake",
+            install,
+            home,
+            &env(home, shell, path),
+        ))
     }
 
     fn run_claude(home: &Path, shell: &str, path: &str) -> (Term, mpsc::Receiver<Event>) {
-        run("claude", INSTALL, home, shell, path)
+        start(launch(home, &env(home, shell, path), false))
     }
 
     /// Types `text` and presses Enter.
@@ -232,7 +245,10 @@ mod tests {
     #[test]
     fn offers_the_official_installer_and_runs_it_on_yes() {
         let home = dir("install");
-        let (mut term, rx) = run("fakecli", FAKE_INSTALL, &home, "/bin/sh", "/usr/bin:/bin");
+        let env = env(&home, "/bin/sh", "/usr/bin:/bin");
+        let mut command = command("fakecli", "Fake", FAKE_INSTALL, &home, &env);
+        command.arg("--model");
+        let (mut term, rx) = start(command);
         assert!(
             wait_for(&mut term, &rx, "Fake isn't installed"),
             "{}",
@@ -245,7 +261,7 @@ mod tests {
         answer(&mut term, "y");
         assert!(
             wait_for(&mut term, &rx, "now running --model"),
-            "{}",
+            "its arguments reach it once installed: {}",
             term.contents()
         );
     }
