@@ -36,6 +36,8 @@ const CHANGES: usize = 1;
 const HISTORY: usize = 2;
 /// Seconds without input before an update is offered, so a popup doesn't catch keys meant for a pane.
 const OFFER_UPDATE_WHEN_IDLE: u32 = 10;
+/// Columns a pane keeps when the border beside it is dragged.
+const MIN_PANE_WIDTH: u16 = 10;
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -126,7 +128,8 @@ pub struct Areas {
 }
 
 impl Areas {
-    pub fn compute(area: Rect, zoomed: Option<Focus>, hide_files: bool) -> Areas {
+    /// `files` and `claude` are those panes' shares of the width, from 0 to 1.
+    pub fn compute(area: Rect, zoomed: Option<Focus>, files: f32, claude: f32) -> Areas {
         let [main, status] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
         let mut areas = Areas {
@@ -137,12 +140,9 @@ impl Areas {
             *areas.get_mut(pane) = main;
             return areas;
         }
-        let [files, editor, claude] = Layout::horizontal([
-            Constraint::Percentage(if hide_files { 0 } else { 18 }),
-            Constraint::Min(0),
-            Constraint::Percentage(40),
-        ])
-        .areas(main);
+        let share = |share: f32| Constraint::Length((main.width as f32 * share).round() as u16);
+        let [files, editor, claude] =
+            Layout::horizontal([share(files), Constraint::Min(0), share(claude)]).areas(main);
         Areas {
             files,
             editor,
@@ -165,6 +165,29 @@ impl Areas {
             Focus::Editor => &mut self.editor,
             Focus::Claude => &mut self.claude,
         }
+    }
+
+    /// Where the pane right of a border starts, if the panes on both sides are shown. A border
+    /// is named by the pane whose width it changes: Files or Claude.
+    fn edge(&self, border: Focus) -> Option<u16> {
+        let (left, right) = match border {
+            Focus::Files => (self.files, self.editor),
+            _ => (self.editor, self.claude),
+        };
+        (!left.is_empty() && !right.is_empty()).then_some(right.x)
+    }
+
+    /// The border a press is on, and how far left of its edge, so the border doesn't jump when
+    /// grabbed.
+    pub fn border_at(&self, column: u16, row: u16) -> Option<(Focus, u16)> {
+        [Focus::Files, Focus::Claude]
+            .into_iter()
+            .find_map(|border| {
+                let edge = self.edge(border)?;
+                let on = (edge - 1..=edge).contains(&column)
+                    && (self.editor.y..self.editor.bottom()).contains(&row);
+                on.then(|| (border, edge - column))
+            })
     }
 
     pub fn pane_at(&self, column: u16, row: u16) -> Option<Focus> {
@@ -446,6 +469,11 @@ pub struct App {
     pub focus: Focus,
     pub zoom: bool,
     pub hide_files: bool,
+    /// The Files and Claude panes' shares of the width. The editor gets the rest.
+    files_width: f32,
+    claude_width: f32,
+    /// The border being dragged, and the grab's offset from it.
+    resizing: Option<(Focus, u16)>,
     pub areas: Areas,
     pub needs_draw: bool,
     pub should_quit: bool,
@@ -504,6 +532,9 @@ impl App {
             focus: Focus::Files,
             zoom: false,
             hide_files: false,
+            files_width: 0.18,
+            claude_width: 0.4,
+            resizing: None,
             areas: Areas::default(),
             needs_draw: true,
             should_quit: false,
@@ -1699,6 +1730,9 @@ impl App {
             return;
         }
         self.needs_draw = true;
+        if self.drag_border(mouse) {
+            return;
+        }
         let under = self.areas.pane_at(mouse.column, mouse.row);
         self.track_selection(mouse, under);
         let target = match mouse.kind {
@@ -1716,6 +1750,48 @@ impl App {
             Some(Focus::Editor) => self.editor.on_mouse(mouse),
             Some(Focus::Claude) => self.claude.on_mouse(mouse),
             None => {}
+        }
+    }
+
+    /// Dragging the border between two panes resizes them. Returns whether it used the mouse.
+    fn drag_border(&mut self, mouse: MouseEvent) -> bool {
+        match (mouse.kind, self.resizing) {
+            (MouseEventKind::Down(MouseButton::Left), _) => {
+                self.resizing = self.areas.border_at(mouse.column, mouse.row);
+                if self.resizing.is_none() {
+                    return false;
+                }
+                self.selection = None;
+            }
+            (MouseEventKind::Drag(MouseButton::Left), Some((pane, offset))) => {
+                self.resize(pane, mouse.column + offset)
+            }
+            (MouseEventKind::Up(MouseButton::Left), Some(_)) => self.resizing = None,
+            _ => return false,
+        }
+        true
+    }
+
+    /// Moves the left edge of the pane right of `border` to `edge`, leaving every pane at least
+    /// [`MIN_PANE_WIDTH`] wide when there's room.
+    fn resize(&mut self, border: Focus, edge: u16) {
+        let Areas {
+            files,
+            editor,
+            claude,
+            ..
+        } = self.areas;
+        let total = files.width + editor.width + claude.width;
+        let room = |other: u16| total.saturating_sub(other + MIN_PANE_WIDTH);
+        let share = |width: u16, other: u16| {
+            width.min(room(other)).max(MIN_PANE_WIDTH) as f32 / total as f32
+        };
+        match border {
+            Focus::Files => self.files_width = share(edge.saturating_sub(files.x), claude.width),
+            Focus::Claude => {
+                self.claude_width = share(claude.right().saturating_sub(edge), files.width)
+            }
+            Focus::Editor => {}
         }
     }
 
@@ -1764,10 +1840,16 @@ impl App {
     pub fn draw(&mut self, frame: &mut Frame) {
         let active = (self.editor.docs.get(self.editor.active)).and_then(|doc| doc.path.as_deref());
         self.files.set_active(active);
+        let files = if self.hide_files {
+            0.0
+        } else {
+            self.files_width
+        };
         self.areas = Areas::compute(
             frame.area(),
             self.zoom.then_some(self.focus),
-            self.hide_files,
+            files,
+            self.claude_width,
         );
         for pane in Focus::ALL {
             let area = self.areas.get(pane);
@@ -2295,8 +2377,8 @@ mod tests {
         ctrl_b(&mut app);
         assert!(app.hide_files);
         assert_eq!(app.focus, Focus::Editor, "focus leaves the hidden pane");
-        let areas = Areas::compute(Rect::new(0, 0, 100, 30), None, app.hide_files);
-        assert!(areas.files.is_empty());
+        screen_text(&mut app);
+        assert!(app.areas.files.is_empty());
         app.handle(alt(KeyCode::Char('1')));
         assert!(!app.hide_files);
         app.focus = Focus::Claude;
@@ -2320,7 +2402,7 @@ mod tests {
     #[test]
     fn zoom_gives_focused_pane_everything_except_the_status_line() {
         let area = Rect::new(0, 0, 100, 40);
-        let areas = Areas::compute(area, Some(Focus::Claude), false);
+        let areas = Areas::compute(area, Some(Focus::Claude), 0.18, 0.4);
         assert_eq!(areas.claude, Rect::new(0, 0, 100, 39));
         assert!(areas.files.is_empty() && areas.editor.is_empty());
     }
@@ -3073,6 +3155,52 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_border_between_panes_resizes_them() {
+        let mouse = |app: &mut App, kind, column| {
+            app.handle(Event::Input(TermEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            })));
+            screen_text(app);
+        };
+        let down = MouseEventKind::Down(MouseButton::Left);
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        let up = MouseEventKind::Up(MouseButton::Left);
+        let mut app = test_app();
+        screen_text(&mut app);
+        let editor = app.areas.editor;
+
+        // Grabbing the Files pane's own border doesn't move it by a column.
+        mouse(&mut app, down, editor.x - 1);
+        mouse(&mut app, drag, editor.x - 1);
+        assert_eq!(app.areas.editor, editor);
+        mouse(&mut app, drag, 40);
+        assert_eq!(
+            app.areas.files.right() - 1,
+            40,
+            "the grabbed border follows"
+        );
+        mouse(&mut app, up, 40);
+        mouse(&mut app, drag, 60);
+        assert_eq!(app.areas.files.right() - 1, 40, "letting go ends the drag");
+
+        let claude = app.areas.claude;
+        mouse(&mut app, down, claude.x);
+        mouse(&mut app, drag, 0);
+        assert_eq!(
+            app.areas.editor.width, MIN_PANE_WIDTH,
+            "Claude can't squeeze the editor away"
+        );
+        mouse(&mut app, drag, 139);
+        assert_eq!(app.areas.claude.width, MIN_PANE_WIDTH);
+        mouse(&mut app, up, 139);
+        assert!(app.selection.is_none(), "the drag didn't select text");
+        assert_eq!(app.focus, Focus::Files, "nor focus a pane");
+    }
+
+    #[test]
     fn dragging_in_the_claude_pane_copies_but_a_plain_click_does_not() {
         let mouse = |kind, column, row| {
             Event::Input(TermEvent::Mouse(MouseEvent {
@@ -3187,7 +3315,7 @@ mod tests {
     #[test]
     fn click_focuses_the_pane_under_the_mouse() {
         let mut app = test_app();
-        app.areas = Areas::compute(Rect::new(0, 0, 100, 30), None, false);
+        app.areas = Areas::compute(Rect::new(0, 0, 100, 30), None, 0.18, 0.4);
         let claude = app.areas.claude;
         app.handle(Event::Input(TermEvent::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
