@@ -116,12 +116,12 @@ Shift+Tab cycles the permission mode, and Esc interrupts.
 
 Alt+T asks what the new tab runs: **1** a terminal (your login shell), **2** Claude Code or **3**
 Codex. Press the number, or pick with ↑/↓ and Enter. If Codex isn't installed, its tab offers
-OpenAI's installer (`npm install -g @openai/codex`), as Claude's does.
+OpenAI's installer (`npm install -g @openai/codex`), as Claude's does. Shift+←/→ switch tabs.
 
-Every key goes to the tab's program except the global keys above and Alt+S, which enters scroll mode
-(Esc or `q` leaves). Shift+Enter adds a line in the Kalipso window and in terminals with the kitty keyboard
-protocol (kitty, foot, Ghostty, WezTerm with `enable_kitty_keyboard`). Elsewhere use Ctrl+J, or `\`
-then Enter.
+Every key goes to the tab's program except the global keys above, Shift+←/→ and Alt+S, which enters
+scroll mode (Esc or `q` leaves). Shift+Enter adds a line in the Kalipso window and in terminals with
+the kitty keyboard protocol (kitty, foot, Ghostty, WezTerm with `enable_kitty_keyboard`). Elsewhere
+use Ctrl+J, or `\` then Enter.
 Alt+T is Kalipso's new tab, so it doesn't toggle thinking.
 
 Claude Code connects to the editor as its IDE (`/ide` shows Kalipso). It sees the open file and the

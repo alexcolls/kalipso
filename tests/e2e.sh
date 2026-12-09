@@ -260,6 +260,8 @@ key -l 'echo second=$((2*2))'; key Enter
 expect "second session works" "second=4"
 gone "tabs have separate screens" "after=2"
 key M-PPage; expect "Alt+PgUp switches back" "after=2"
+key S-Right; expect "Shift+Right switches tabs" "second=4"
+key S-Left; expect "Shift+Left switches back" "after=2"
 key -l 'seq 1 3000'; key Enter
 expect "output flood finishes" "3000"
 key M-s; expect "Alt+S shows scroll mode" "SCROLL MODE"

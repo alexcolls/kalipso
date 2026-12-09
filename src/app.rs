@@ -2296,7 +2296,7 @@ mod tests {
     }
 
     #[test]
-    fn alt_t_in_the_claude_pane_asks_what_to_run() {
+    fn alt_t_in_the_claude_pane_asks_what_to_run_and_shift_arrows_switch_tabs() {
         let mut app = test_app();
         screen_text(&mut app);
         assert_eq!(app.claude.tabs.len(), 1, "the pane starts with Claude");
@@ -2319,6 +2319,12 @@ mod tests {
         for title in ["1 claude", "2 terminal", "3 codex"] {
             assert!(screen.contains(title), "{title}");
         }
+
+        press(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
+        assert_eq!(app.claude.active, 1);
+        press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
+        press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
+        assert_eq!(app.claude.active, 0, "wraps around");
     }
 
     #[test]

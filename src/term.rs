@@ -14,7 +14,7 @@ use tui_term::widget::{Cursor, PseudoTerminal};
 
 use crate::app::{Event, TabHits, tab_line};
 
-pub const HINTS: &str = "Shift+Enter newline  Alt+T new  Alt+W close  Alt+PgUp/PgDn tabs  Alt+S scroll mode  wheel scrolls  drag copies";
+pub const HINTS: &str = "Shift+Enter newline  Alt+T new  Alt+W close  Shift+←→ tabs  Alt+S scroll mode  wheel scrolls  drag copies";
 pub const SCROLL_HINTS: &str = "SCROLL MODE  ↑↓ PgUp/PgDn Home/End move  Esc leaves";
 
 const SCROLLBACK: usize = 10_000;
@@ -420,7 +420,13 @@ impl Terminals {
         }
     }
 
+    /// Shift+←/→ switch tabs. Every other key goes to the active tab.
     pub fn on_key(&mut self, key: KeyEvent) {
+        match (key.modifiers, key.code) {
+            (KeyModifiers::SHIFT, KeyCode::Left) => return self.cycle(-1),
+            (KeyModifiers::SHIFT, KeyCode::Right) => return self.cycle(1),
+            _ => {}
+        }
         if let Some(term) = self.tabs.get_mut(self.active) {
             term.on_key(key, &mut self.scroll_mode);
         }
