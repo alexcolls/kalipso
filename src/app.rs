@@ -1025,6 +1025,11 @@ impl App {
     }
 
     fn on_left_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Tab => return self.cycle_tab(1),
+            KeyCode::BackTab => return self.cycle_tab(-1),
+            _ => {}
+        }
         if self.left == 0 {
             let cmd = self.files.on_key(key);
             return self.run_files_cmd(cmd);
@@ -1757,6 +1762,8 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
+        let active = (self.editor.docs.get(self.editor.active)).and_then(|doc| doc.path.as_deref());
+        self.files.set_active(active);
         self.areas = Areas::compute(
             frame.area(),
             self.zoom.then_some(self.focus),
@@ -2429,12 +2436,22 @@ mod tests {
                 .find(|row| row.contains(text))
                 .unwrap_or_else(|| panic!("{text}: {rows:#?}"))
         };
+        // Marks sit just left of the Files pane's right border.
+        let tree_row = |name: &str| {
+            let width = app.areas.files.width as usize - 1;
+            (rows.iter())
+                .map(|row| row.chars().take(width).collect::<String>())
+                .find(|row| row.contains(name))
+                .unwrap_or_else(|| panic!("{name}: {rows:#?}"))
+                .trim_end()
+                .to_owned()
+        };
         assert!(
-            row_with("sub").contains("sub •"),
+            tree_row("sub").ends_with('•'),
             "folders show changes inside"
         );
-        assert!(rows.iter().any(|row| row.contains("a.txt M")), "{rows:#?}");
-        assert!(rows.iter().any(|row| row.contains("b.txt A")), "{rows:#?}");
+        assert!(tree_row("a.txt").ends_with('M'), "{rows:#?}");
+        assert!(tree_row("b.txt").ends_with('A'), "{rows:#?}");
         assert!(
             row_with("new line").contains("2▎new line"),
             "the changed line is marked"
@@ -2487,6 +2504,10 @@ mod tests {
         fs::write(dir.join("new.txt"), "brand new\n").unwrap();
         app.handle(Event::Git(git::snapshot(&dir, &[])));
 
+        press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(app.left, CHANGES, "Tab switches the Files pane's tabs");
+        press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(app.left, 0);
         press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
         assert_eq!(app.left, CHANGES);
         let screen = screen_text(&mut app);

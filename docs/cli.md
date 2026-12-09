@@ -48,17 +48,25 @@ the Claude pane, where those keys belong to Claude Code. Search skips gitignored
 | Key | Action |
 |---|---|
 | Enter | Open |
-| ←/→ | Fold / unfold |
+| ↑/↓ or `k`/`j` | Move |
+| ←/→ or `h`/`l` | Fold / unfold |
 | `n` / `N` | New file / folder |
 | `r` | Rename |
 | `d` or Delete | Delete |
-| `.` | Show hidden and ignored files |
+| `.` | Hide / show dotfiles and gitignored files |
 | `R` | Refresh |
 
-In a git repository, `M` marks changed files, `A` new ones, and `•` folders with changes inside.
+Dotfiles show by default, and gitignored files show dimmed. `.git` never shows. The file open in the
+editor has a gray background, and the tree reveals it when you switch tabs.
 
-The pane has three tabs: **Files**, **Changes** and **History**. Switch with Alt+PgUp / Alt+PgDn or
-a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
+In a git repository, `M` marks changed files, `A` new ones, and `•` folders with changes inside, at
+the pane's right edge.
+
+In the Kalipso window, WezTerm and Ghostty, which all have Nerd Font symbols, files and folders get
+icons.
+
+The pane has three tabs: **Files**, **Changes** and **History**. Switch with Tab / Shift+Tab,
+Alt+PgUp / Alt+PgDn or a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
 
 - **Changes** lists every changed file with its `git status --short` letters.
 - **History** shows the commits on every branch, remote branch and tag, with git's branch graph.
