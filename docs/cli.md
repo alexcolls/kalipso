@@ -18,7 +18,7 @@ your Claude plan or an API key. Kalipso never sees those credentials.
 ## Layout
 
 Three panes: **1 Files**, **2 Editor**, **3 Claude**. Each has tabs: Files, Changes and History on
-the left, open files in the editor, and Claude sessions on the right.
+the left, open files in the editor, and Claude sessions, terminals and Codex on the right.
 A click also focuses a pane. The status line always lists the focused pane's keys, and the git
 branch on the right. Colors come from your terminal's color scheme, so they follow Kalipso's themes.
 
@@ -32,7 +32,7 @@ These work everywhere, including inside the Claude pane.
 | Alt+1/2/3 | Focus Files / Editor / Claude |
 | Alt+Z | Zoom the focused pane to full screen and back |
 | Ctrl+B | Hide / show the Files pane (not in the Claude pane, where Claude Code uses it). Going to Files shows it |
-| Alt+T / Alt+W | New / close a tab in the focused pane |
+| Alt+T / Alt+W | New / close a tab in the focused pane. In the Claude pane, Alt+T asks what the tab runs |
 | Alt+PgUp / Alt+PgDn | Previous / next tab |
 | Ctrl+Q | Quit |
 
@@ -109,15 +109,19 @@ them: then the editor says so, and Ctrl+R reloads.
 
 ## Claude pane
 
-Each tab runs [Claude Code](https://claude.com/claude-code) in the project folder, as
-`claude --model claude-opus-5-5 --effort xhigh`. Everything is Claude Code's own: `!` runs a shell
-command, `/model` and `/effort` change the model and effort for that session, Shift+Tab cycles the
-permission mode, and Esc interrupts.
+The first tab, and each Claude Code tab, runs [Claude Code](https://claude.com/claude-code) in the
+project folder, as `claude --model claude-opus-5-5 --effort xhigh`. Everything is Claude Code's own:
+`!` runs a shell command, `/model` and `/effort` change the model and effort for that session,
+Shift+Tab cycles the permission mode, and Esc interrupts.
 
-Every key goes to Claude except the global keys above and Alt+S, which enters scroll mode (Esc or `q`
-leaves). Shift+Enter adds a line in the Kalipso window and in terminals with the kitty keyboard
-protocol (kitty, foot, Ghostty, WezTerm with `enable_kitty_keyboard`). Elsewhere use Ctrl+J, or `\`
-then Enter.
+Alt+T asks what the new tab runs: **1** a terminal (your login shell), **2** Claude Code or **3**
+Codex. Press the number, or pick with ↑/↓ and Enter. If Codex isn't installed, its tab offers
+OpenAI's installer (`npm install -g @openai/codex`), as Claude's does. Shift+←/→ switch tabs.
+
+Every key goes to the tab's program except the global keys above, Shift+←/→ and Alt+S, which enters
+scroll mode (Esc or `q` leaves). Shift+Enter adds a line in the Kalipso window and in terminals with
+the kitty keyboard protocol (kitty, foot, Ghostty, WezTerm with `enable_kitty_keyboard`). Elsewhere
+use Ctrl+J, or `\` then Enter.
 Alt+T is Kalipso's new tab, so it doesn't toggle thinking.
 
 Claude Code connects to the editor as its IDE (`/ide` shows Kalipso). It sees the open file and the
