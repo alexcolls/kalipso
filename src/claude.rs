@@ -1,6 +1,6 @@
-//! Claude Code, run unmodified in the Claude pane. People sign in through its own login, with their
-//! plan or a key. Kalipso never sees or stores those credentials: each tab is a terminal running
-//! `claude`, as if it had been typed in a shell.
+//! Claude Code, and Codex, run unmodified in the Claude pane. People sign in through their own
+//! logins, with their plan or a key. Kalipso never sees or stores those credentials: each tab is a
+//! terminal running `claude` or `codex`, as if it had been typed in a shell.
 
 use std::fs;
 use std::path::Path;
@@ -10,6 +10,7 @@ use portable_pty::CommandBuilder;
 /// How each tab starts it. `/model` and `/effort` change these within a session.
 const ARGS: [&str; 4] = ["--model", "claude-opus-5-5", "--effort", "xhigh"];
 const INSTALL: &str = "curl -fsSL https://claude.ai/install.sh | bash";
+const CODEX_INSTALL: &str = "npm install -g @openai/codex";
 
 /// Runs a program, or offers its installer first. $1 is the program, $2 its name, $3 the install
 /// command, and the rest are the program's arguments.
@@ -47,10 +48,16 @@ read -r _"#;
 /// it continues the last conversation there.
 pub fn launch(root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
     let mut command = command("claude", "Claude Code", INSTALL, root, env);
+    command.args(ARGS);
     if resume {
         command.arg("--continue");
     }
     command
+}
+
+/// The command for a Codex tab in `root`, with `env` added to what it inherits.
+pub fn codex(root: &Path, env: &[(String, String)]) -> CommandBuilder {
+    command("codex", "Codex", CODEX_INSTALL, root, env)
 }
 
 /// Whether Claude Code, with its folder at `claude_dir`, saved a conversation in `root`. Without
@@ -69,7 +76,7 @@ pub fn has_conversation(claude_dir: &Path, root: &Path) -> bool {
     })
 }
 
-/// `program` with `ARGS` in `root`, or its installer. `env` is added to what the tab inherits.
+/// `program` in `root`, or its installer. `env` is added to what the tab inherits.
 fn command(
     program: &str,
     name: &str,
@@ -79,7 +86,6 @@ fn command(
 ) -> CommandBuilder {
     let mut command = CommandBuilder::new("/bin/sh");
     command.args(["-c", LAUNCH, "kalipso", program, name, install]);
-    command.args(ARGS);
     command.cwd(root);
     for (key, value) in env {
         command.env(key, value);
@@ -91,7 +97,7 @@ fn command(
 mod tests {
     use super::*;
     use crate::app::Event;
-    use crate::term::{Term, spawn};
+    use crate::term::{Kind, Term, spawn};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -113,7 +119,21 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// A tab with a fixed PATH and HOME, so the real claude on this machine never starts.
+    /// A tab's environment, with a fixed PATH and HOME so the real claude on this machine never
+    /// starts.
+    fn env(home: &Path, shell: &str, path: &str) -> Vec<(String, String)> {
+        vec![
+            ("HOME".to_owned(), home.display().to_string()),
+            ("PATH".to_owned(), path.to_owned()),
+            ("SHELL".to_owned(), shell.to_owned()),
+        ]
+    }
+
+    fn start(command: CommandBuilder) -> (Term, mpsc::Receiver<Event>) {
+        let (tx, rx) = mpsc::sync_channel(256);
+        (spawn(command, Kind::Claude, 1, (24, 100), tx).unwrap(), rx)
+    }
+
     fn run(
         program: &str,
         install: &str,
@@ -121,18 +141,17 @@ mod tests {
         shell: &str,
         path: &str,
     ) -> (Term, mpsc::Receiver<Event>) {
-        let env = vec![
-            ("HOME".to_owned(), home.display().to_string()),
-            ("PATH".to_owned(), path.to_owned()),
-            ("SHELL".to_owned(), shell.to_owned()),
-        ];
-        let (tx, rx) = mpsc::sync_channel(256);
-        let command = command(program, "Fake", install, home, &env);
-        (spawn(command, 1, (24, 100), tx).unwrap(), rx)
+        start(command(
+            program,
+            "Fake",
+            install,
+            home,
+            &env(home, shell, path),
+        ))
     }
 
     fn run_claude(home: &Path, shell: &str, path: &str) -> (Term, mpsc::Receiver<Event>) {
-        run("claude", INSTALL, home, shell, path)
+        start(launch(home, &env(home, shell, path), false))
     }
 
     /// Types `text` and presses Enter.
@@ -232,7 +251,10 @@ mod tests {
     #[test]
     fn offers_the_official_installer_and_runs_it_on_yes() {
         let home = dir("install");
-        let (mut term, rx) = run("fakecli", FAKE_INSTALL, &home, "/bin/sh", "/usr/bin:/bin");
+        let env = env(&home, "/bin/sh", "/usr/bin:/bin");
+        let mut command = command("fakecli", "Fake", FAKE_INSTALL, &home, &env);
+        command.arg("--model");
+        let (mut term, rx) = start(command);
         assert!(
             wait_for(&mut term, &rx, "Fake isn't installed"),
             "{}",
@@ -245,7 +267,7 @@ mod tests {
         answer(&mut term, "y");
         assert!(
             wait_for(&mut term, &rx, "now running --model"),
-            "{}",
+            "its arguments reach it once installed: {}",
             term.contents()
         );
     }

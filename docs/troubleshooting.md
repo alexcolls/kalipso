@@ -60,7 +60,7 @@ It only runs in WSL terminals (or Git Bash, which hands over to WSL), not in Pow
 
 kalipso-cli looks for `claude` on your `PATH`, then in `~/.local/bin`, then on your interactive
 shell's `PATH` (for nvm and similar). Type `y` to run Anthropic's installer there, or install
-[Claude Code](https://claude.com/claude-code) yourself and press Alt+T in the pane.
+[Claude Code](https://claude.com/claude-code) yourself and press Alt+T in the pane, then 2.
 
 ## No update is offered
 

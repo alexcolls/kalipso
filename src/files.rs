@@ -10,12 +10,13 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 
 use crate::git::Change;
 
-pub const HINTS: &str = "Enter open  Ctrl+P find  Alt+F search  ←→ fold  n file  N folder  r rename  d delete  . hidden  R refresh  Alt+PgUp/PgDn tabs";
-pub const CHANGES_HINTS: &str = "Enter diff  o open file  Alt+Z zoom  Alt+PgUp/PgDn tabs";
-pub const HISTORY_HINTS: &str = "Enter show commit  R reload  Alt+Z zoom  Alt+PgUp/PgDn tabs";
+pub const HINTS: &str = "Enter open  Ctrl+P find  Alt+F search  ←→ fold  n file  N folder  r rename  d delete  . hidden  R refresh  Tab tabs";
+pub const CHANGES_HINTS: &str = "Enter diff  o open file  Alt+Z zoom  Tab tabs";
+pub const HISTORY_HINTS: &str = "Enter show commit  R reload  Alt+Z zoom  Tab tabs";
 
 const MAX_LISTED_FILES: usize = 100_000;
 
@@ -24,6 +25,8 @@ pub struct Row {
     pub name: String,
     pub depth: usize,
     pub is_dir: bool,
+    /// Gitignored, or inside an ignored folder. Drawn dimmed.
+    pub ignored: bool,
 }
 
 pub enum FilesCmd {
@@ -40,7 +43,13 @@ pub struct FileTree {
     pub rows: Vec<Row>,
     pub selected: usize,
     top: usize,
+    /// Whether the next draw scrolls the selection into view. The wheel turns it off.
+    follow: bool,
     show_hidden: bool,
+    /// Nerd Font icons before each name.
+    icons: bool,
+    /// The file the editor shows, drawn on a gray background.
+    active: Option<PathBuf>,
     expanded: BTreeSet<PathBuf>,
     /// Modification times of listed folders, to notice outside changes.
     seen: HashMap<PathBuf, Option<SystemTime>>,
@@ -54,26 +63,134 @@ fn modified(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
-/// One folder's children: folders first, then case-insensitive by name.
-fn list_dir(dir: &Path, show_hidden: bool) -> Vec<(PathBuf, String, bool)> {
-    let mut walk = WalkBuilder::new(dir);
-    walk.max_depth(Some(1)).require_git(false);
-    if show_hidden {
-        walk.standard_filters(false);
-    }
-    let mut entries: Vec<_> = walk
-        .build()
-        .flatten()
-        .filter(|entry| entry.depth() == 1)
-        .map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
+/// One folder's children: folders first, then case-insensitive by name, each with whether git
+/// ignores it. `.git` is always left out, and unless `show_hidden`, so are dotfiles and ignored files.
+fn list_dir(dir: &Path, show_hidden: bool) -> Vec<(PathBuf, String, bool, bool)> {
+    let walk = |all: bool| -> Vec<PathBuf> {
+        let mut walk = WalkBuilder::new(dir);
+        walk.max_depth(Some(1)).require_git(false).hidden(false);
+        if all {
+            walk.standard_filters(false);
+        }
+        let entries = walk.build().flatten().filter(|entry| entry.depth() == 1);
+        entries.map(|entry| entry.into_path()).collect()
+    };
+    let kept: HashSet<PathBuf> = walk(false).into_iter().collect();
+    let mut entries: Vec<_> = walk(true)
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let ignored = !kept.contains(&path);
+            let shown = show_hidden || !(ignored || name.starts_with('.'));
             // Follows symlinks, so a link to a folder can be opened like a folder.
-            let is_dir = entry.path().is_dir();
-            (entry.into_path(), name, is_dir)
+            let is_dir = path.is_dir();
+            (shown && name != ".git").then_some((path, name, is_dir, ignored))
         })
         .collect();
-    entries.sort_by_cached_key(|(_, name, is_dir)| (!*is_dir, name.to_lowercase()));
+    entries.sort_by_cached_key(|(_, name, is_dir, _)| (!*is_dir, name.to_lowercase()));
     entries
+}
+
+/// Whether a Nerd Font is sure to be there: the Kalipso window bundles one, and WezTerm and
+/// Ghostty have its symbols built in. Off in tests, so they draw the same everywhere.
+fn nerd_font() -> bool {
+    let term = std::env::var("TERM_PROGRAM").unwrap_or_default();
+    !cfg!(test)
+        && (std::env::var_os("KALIPSO_APP").is_some() || term == "WezTerm" || term == "ghostty")
+}
+
+/// A Nerd Font icon and its color for a file or folder.
+fn icon(name: &str, is_dir: bool, open: bool) -> (&'static str, Color) {
+    if is_dir {
+        return match (name, open) {
+            (".github", _) => ("\u{e5fd}", Color::Blue),
+            (_, true) => ("\u{e5fe}", Color::Blue),
+            _ => ("\u{e5ff}", Color::Blue),
+        };
+    }
+    let lower = name.to_lowercase();
+    match lower.as_str() {
+        "dockerfile" | "containerfile" => return ("\u{e650}", Color::Blue),
+        "makefile" | "justfile" => return ("\u{e673}", Color::Gray),
+        ".gitignore" | ".gitattributes" | ".gitmodules" => return ("\u{e702}", Color::Red),
+        _ if lower.starts_with("license") || lower.starts_with("copying") => {
+            return ("\u{e60a}", Color::Yellow);
+        }
+        _ if lower.starts_with(".env") => return ("\u{e615}", Color::Yellow),
+        _ => {}
+    }
+    match lower.rsplit_once('.').map_or("", |(_, ext)| ext) {
+        "rs" => ("\u{e7a8}", Color::Red),
+        "py" => ("\u{e606}", Color::Yellow),
+        "js" | "mjs" | "cjs" => ("\u{e60c}", Color::Yellow),
+        "ts" | "mts" | "cts" => ("\u{e628}", Color::Blue),
+        "jsx" | "tsx" => ("\u{e625}", Color::Cyan),
+        "vue" => ("\u{e6a0}", Color::Green),
+        "svelte" => ("\u{e697}", Color::Red),
+        "html" | "htm" => ("\u{e60e}", Color::Red),
+        "css" | "scss" | "sass" | "less" => ("\u{e614}", Color::Blue),
+        "json" | "jsonc" => ("\u{e60b}", Color::Yellow),
+        "toml" => ("\u{e6b2}", Color::Gray),
+        "yml" | "yaml" | "ini" | "conf" | "cfg" => ("\u{e615}", Color::Magenta),
+        "md" | "mdx" | "markdown" => ("\u{e609}", Color::Blue),
+        "lua" => ("\u{e620}", Color::Blue),
+        "go" => ("\u{e627}", Color::Cyan),
+        "c" | "h" => ("\u{e61e}", Color::Blue),
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" => ("\u{e61d}", Color::Blue),
+        "java" => ("\u{e66d}", Color::Red),
+        "kt" | "kts" => ("\u{e634}", Color::Magenta),
+        "swift" => ("\u{e699}", Color::Red),
+        "rb" => ("\u{e605}", Color::Red),
+        "php" => ("\u{e608}", Color::Magenta),
+        "hs" => ("\u{e61f}", Color::Magenta),
+        "sh" | "bash" | "zsh" | "fish" | "ps1" => ("\u{e691}", Color::Green),
+        "lock" => ("\u{e672}", Color::Gray),
+        "svg" => ("\u{e698}", Color::Yellow),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp" => ("\u{e60d}", Color::Magenta),
+        "ttf" | "otf" | "woff" | "woff2" => ("\u{e659}", Color::Gray),
+        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" => ("\u{e6aa}", Color::Yellow),
+        "pdf" => ("\u{e67d}", Color::Red),
+        "txt" | "log" => ("\u{e64e}", Color::Gray),
+        _ => ("\u{e612}", Color::Gray),
+    }
+}
+
+/// Cuts `text` to `width` columns, ending in … if anything was cut.
+fn fit(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        if out.width() + c.to_string().width() + 1 > width {
+            break;
+        }
+        out.push(c);
+    }
+    if width > 0 {
+        out.push('…');
+    }
+    out
+}
+
+/// A scrollbar thumb over the pane's right border, which is the column just right of `area`,
+/// when `rows` don't fit.
+fn scrollbar(frame: &mut Frame, area: Rect, rows: usize, top: usize, focused: bool) {
+    let height = area.height as usize;
+    if height == 0 || rows <= height {
+        return;
+    }
+    let thumb = (height * height / rows).max(1);
+    let start = top.min(rows - height) * (height - thumb) / (rows - height);
+    let color = if focused { Color::Cyan } else { Color::Gray };
+    for y in start..start + thumb {
+        if let Some(cell) = frame
+            .buffer_mut()
+            .cell_mut((area.right(), area.y + y as u16))
+        {
+            cell.set_symbol("┃").set_fg(color);
+        }
+    }
 }
 
 /// Every file under `root` as a relative path, respecting .gitignore. Dotfiles are included,
@@ -143,7 +260,10 @@ impl FileTree {
             rows: Vec::new(),
             selected: 0,
             top: 0,
-            show_hidden: false,
+            follow: true,
+            show_hidden: true,
+            icons: nerd_font(),
+            active: None,
             expanded: BTreeSet::new(),
             seen: HashMap::new(),
             area: Rect::default(),
@@ -160,25 +280,29 @@ impl FileTree {
         self.rows.clear();
         self.seen.clear();
         let root = self.root.clone();
-        self.add_children(&root, 0);
+        self.add_children(&root, 0, false);
         self.selected = keep
             .and_then(|path| self.rows.iter().position(|row| row.path == path))
             .unwrap_or(self.selected)
             .min(self.rows.len().saturating_sub(1));
     }
 
-    fn add_children(&mut self, dir: &Path, depth: usize) {
+    /// Lists `dir`'s children, and those of its open folders. Everything in an ignored folder
+    /// counts as ignored: walking from inside it, git's rules don't say so.
+    fn add_children(&mut self, dir: &Path, depth: usize, in_ignored: bool) {
         self.seen.insert(dir.to_path_buf(), modified(dir));
-        for (path, name, is_dir) in list_dir(dir, self.show_hidden) {
+        for (path, name, is_dir, ignored) in list_dir(dir, self.show_hidden) {
             let open = is_dir && self.expanded.contains(&path);
+            let ignored = ignored || in_ignored;
             self.rows.push(Row {
                 path: path.clone(),
                 name,
                 depth,
                 is_dir,
+                ignored,
             });
             if open {
-                self.add_children(&path, depth + 1);
+                self.add_children(&path, depth + 1, ignored);
             }
         }
     }
@@ -210,8 +334,20 @@ impl FileTree {
         true
     }
 
+    /// Notes the file the editor shows, revealing it when it changes.
+    pub fn set_active(&mut self, path: Option<&Path>) {
+        if path == self.active.as_deref() {
+            return;
+        }
+        self.active = path.map(Path::to_path_buf);
+        if let Some(path) = path {
+            self.reveal(path);
+        }
+    }
+
     /// Selects a path, expanding the folders above it.
     pub fn reveal(&mut self, path: &Path) {
+        self.follow = true;
         for parent in path.ancestors().skip(1) {
             if parent == self.root || !parent.starts_with(&self.root) {
                 break;
@@ -251,9 +387,17 @@ impl FileTree {
         {
             return FilesCmd::None;
         }
+        self.follow = true;
         let last = self.rows.len().saturating_sub(1);
         let page = (self.area.height as usize).max(1);
-        match key.code {
+        let code = match key.code {
+            KeyCode::Char('k') => KeyCode::Up,
+            KeyCode::Char('j') => KeyCode::Down,
+            KeyCode::Char('h') => KeyCode::Left,
+            KeyCode::Char('l') => KeyCode::Right,
+            code => code,
+        };
+        match code {
             KeyCode::Up => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down => self.selected = (self.selected + 1).min(last),
             KeyCode::PageUp => self.selected = self.selected.saturating_sub(page),
@@ -273,7 +417,7 @@ impl FileTree {
             return FilesCmd::None;
         };
         let (path, is_dir, depth) = (row.path.clone(), row.is_dir, row.depth);
-        match key.code {
+        match code {
             KeyCode::Enter if !is_dir => return FilesCmd::Open(path),
             KeyCode::Enter => self.toggle(self.selected),
             KeyCode::Right if is_dir && !self.expanded.contains(&path) => {
@@ -298,10 +442,15 @@ impl FileTree {
     }
 
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> FilesCmd {
+        let bottom = self.rows.len().saturating_sub(self.area.height as usize);
         match mouse.kind {
-            MouseEventKind::ScrollUp => self.top = self.top.saturating_sub(3),
+            MouseEventKind::ScrollUp => {
+                self.follow = false;
+                self.top = self.top.saturating_sub(3);
+            }
             MouseEventKind::ScrollDown => {
-                self.top = (self.top + 3).min(self.rows.len().saturating_sub(1))
+                self.follow = false;
+                self.top = (self.top + 3).min(bottom);
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 let index = self.top + mouse.row.saturating_sub(self.area.y) as usize;
@@ -321,48 +470,74 @@ impl FileTree {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
         self.area = area;
-        let height = area.height as usize;
-        if self.selected < self.top {
-            self.top = self.selected;
-        } else if height > 0 && self.selected >= self.top + height {
-            self.top = self.selected + 1 - height;
+        if self.rows.is_empty() {
+            let text = Paragraph::new("Empty folder.").style(Style::new().fg(Color::DarkGray));
+            return frame.render_widget(text, area);
         }
-        let selected_style = selected_style(focused);
-        let rows: Vec<Line> = self
-            .rows
-            .iter()
-            .enumerate()
+        let height = area.height as usize;
+        let width = area.width as usize;
+        if self.follow {
+            self.top = self.top.min(self.selected);
+            self.top = self.top.max((self.selected + 1).saturating_sub(height));
+        }
+        self.top = self.top.min(self.rows.len().saturating_sub(height));
+        let dim = Style::new().fg(Color::DarkGray);
+        let lines: Vec<Line> = (self.rows.iter().enumerate())
             .skip(self.top)
             .take(height)
             .map(|(index, row)| {
-                let marker = match (row.is_dir, self.expanded.contains(&row.path)) {
+                let open = row.is_dir && self.expanded.contains(&row.path);
+                let active = self.active.as_ref() == Some(&row.path);
+                // Dimmed text wouldn't show on the open file's gray background.
+                let dimmed = row.ignored && !active;
+                let chevron = match (row.is_dir, open) {
                     (true, true) => "▾ ",
                     (true, false) => "▸ ",
                     _ => "  ",
                 };
-                let (suffix, color) = match self.changes.get(&row.path) {
-                    Some(Change::Modified) => (" M", Some(Color::Yellow)),
-                    Some(Change::Added) => (" A", Some(Color::Green)),
-                    None if self.changed_dirs.contains(&row.path) => (" •", Some(Color::Yellow)),
+                let mut spans = vec![
+                    Span::styled("│ ".repeat(row.depth), dim),
+                    Span::styled(chevron, Style::new().fg(Color::Gray)),
+                ];
+                if self.icons {
+                    let (icon, color) = icon(&row.name, row.is_dir, open);
+                    let color = if dimmed { Color::DarkGray } else { color };
+                    spans.push(Span::styled(format!("{icon} "), Style::new().fg(color)));
+                }
+                let (mark, color) = match self.changes.get(&row.path) {
+                    Some(Change::Modified) => ("M", Some(Color::Yellow)),
+                    Some(Change::Added) => ("A", Some(Color::Green)),
+                    None if self.changed_dirs.contains(&row.path) => ("•", Some(Color::Yellow)),
                     None => ("", None),
                 };
-                let base = Style::new().fg(color.unwrap_or(if row.is_dir {
-                    Color::Blue
-                } else {
-                    Color::Reset
-                }));
-                let style = if index == self.selected {
-                    selected_style
-                } else {
-                    base
+                let color = match color {
+                    Some(color) => color,
+                    None if dimmed => Color::DarkGray,
+                    None if row.is_dir => Color::Blue,
+                    None => Color::Reset,
                 };
-                Line::from(Span::styled(
-                    format!("{}{marker}{}{suffix}", "  ".repeat(row.depth), row.name),
-                    style,
-                ))
+                let used: usize = spans.iter().map(Span::width).sum();
+                let room = width.saturating_sub(used + mark.width() + 1);
+                let name = fit(&row.name, room);
+                let gap = width.saturating_sub(used + name.width() + mark.width());
+                spans.push(Span::styled(name, Style::new().fg(color)));
+                spans.push(Span::raw(" ".repeat(gap)));
+                spans.push(Span::styled(mark, Style::new().fg(color)));
+                if index == self.selected {
+                    let style = selected_style(focused);
+                    spans = spans.into_iter().map(|span| span.style(style)).collect();
+                } else if active {
+                    let style = Style::new().bg(Color::DarkGray);
+                    spans = spans
+                        .into_iter()
+                        .map(|span| span.patch_style(style))
+                        .collect();
+                }
+                Line::from(spans)
             })
             .collect();
-        frame.render_widget(Paragraph::new(rows), area);
+        frame.render_widget(Paragraph::new(lines), area);
+        scrollbar(frame, area, self.rows.len(), self.top, focused);
     }
 }
 
@@ -467,6 +642,7 @@ impl List {
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), area);
+        scrollbar(frame, area, self.rows.len(), self.top, focused);
     }
 }
 
@@ -490,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_lists_folders_first_and_respects_gitignore_until_toggled() {
+    fn tree_lists_folders_first_and_dims_ignored_files_until_hidden() {
         let dir = temp_dir("list");
         fs::create_dir(dir.join("src")).unwrap();
         fs::create_dir(dir.join("target")).unwrap();
@@ -499,25 +675,38 @@ mod tests {
         fs::write(dir.join(".gitignore"), "target\n").unwrap();
         fs::write(dir.join("Alpha.txt"), "").unwrap();
 
+        fs::create_dir(dir.join(".git")).unwrap();
+        fs::create_dir(dir.join("target/debug")).unwrap();
+
         let mut tree = FileTree::new(dir.clone());
-        assert_eq!(names(&tree), ["src", "Alpha.txt", "zeta.txt"]);
+        assert_eq!(
+            names(&tree),
+            ["src", "target", ".gitignore", "Alpha.txt", "zeta.txt"],
+            ".git stays out"
+        );
+        let ignored: Vec<bool> = tree.rows.iter().map(|row| row.ignored).collect();
+        assert_eq!(ignored, [false, true, false, false, false]);
+
+        press(&mut tree, KeyCode::Down);
+        press(&mut tree, KeyCode::Char('l'));
+        assert_eq!(names(&tree)[2], "debug");
+        assert!(tree.rows[2].ignored, "inside an ignored folder");
+        press(&mut tree, KeyCode::Char('h'));
+        press(&mut tree, KeyCode::Char('k'));
 
         press(&mut tree, KeyCode::Right);
-        assert_eq!(names(&tree), ["src", "main.rs", "Alpha.txt", "zeta.txt"]);
-        press(&mut tree, KeyCode::Down);
+        assert_eq!(names(&tree)[..3], ["src", "main.rs", "target"]);
+        press(&mut tree, KeyCode::Char('j'));
         assert!(
             matches!(press(&mut tree, KeyCode::Enter), FilesCmd::Open(p) if p.ends_with("src/main.rs"))
         );
         press(&mut tree, KeyCode::Left);
         assert_eq!(tree.selected, 0, "Left jumps to the parent folder");
         press(&mut tree, KeyCode::Left);
-        assert_eq!(names(&tree), ["src", "Alpha.txt", "zeta.txt"]);
+        assert_eq!(names(&tree)[..2], ["src", "target"]);
 
         press(&mut tree, KeyCode::Char('.'));
-        assert_eq!(
-            names(&tree),
-            ["src", "target", ".gitignore", "Alpha.txt", "zeta.txt"]
-        );
+        assert_eq!(names(&tree), ["src", "Alpha.txt", "zeta.txt"]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -540,6 +729,42 @@ mod tests {
             tree.rows[tree.selected].name, "b.txt",
             "selection follows the path"
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_wheel_scrolls_past_the_selection_and_keys_bring_it_back() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let dir = temp_dir("wheel");
+        for i in 0..20 {
+            fs::write(dir.join(format!("file-with-a-long-name-{i:02}.txt")), "").unwrap();
+        }
+        let mut tree = FileTree::new(dir.clone());
+        let mut terminal = Terminal::new(TestBackend::new(16, 6)).unwrap();
+        let mut draw = |tree: &mut FileTree| {
+            let area = Rect::new(0, 0, 15, 5);
+            terminal.draw(|frame| tree.draw(frame, area, true)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y| (0..16).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+            (row(0), row(4))
+        };
+        draw(&mut tree);
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        for _ in 0..10 {
+            tree.on_mouse(wheel);
+        }
+        let (top, bottom) = draw(&mut tree);
+        assert_eq!(top, "  file-with-a…  ", "names are cut to fit");
+        assert_eq!(bottom, "  file-with-a… ┃", "the thumb reaches the bottom");
+        assert_eq!(tree.top, 15, "stops at the end");
+        press(&mut tree, KeyCode::Down);
+        draw(&mut tree);
+        assert_eq!(tree.top, 1, "a key scrolls back to the selection");
         fs::remove_dir_all(&dir).unwrap();
     }
 
