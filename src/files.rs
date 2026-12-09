@@ -171,6 +171,26 @@ fn fit(text: &str, width: usize) -> String {
     out
 }
 
+/// A scrollbar thumb over the pane's right border, which is the column just right of `area`,
+/// when `rows` don't fit.
+fn scrollbar(frame: &mut Frame, area: Rect, rows: usize, top: usize, focused: bool) {
+    let height = area.height as usize;
+    if height == 0 || rows <= height {
+        return;
+    }
+    let thumb = (height * height / rows).max(1);
+    let start = top.min(rows - height) * (height - thumb) / (rows - height);
+    let color = if focused { Color::Cyan } else { Color::Gray };
+    for y in start..start + thumb {
+        if let Some(cell) = frame
+            .buffer_mut()
+            .cell_mut((area.right(), area.y + y as u16))
+        {
+            cell.set_symbol("┃").set_fg(color);
+        }
+    }
+}
+
 /// Every file under `root` as a relative path, respecting .gitignore. Dotfiles are included,
 /// since `.github/ci.yml` and the like are worth finding.
 // ponytail: walks on each Ctrl+P. Cache and watch if a huge repo makes this feel slow.
@@ -487,6 +507,7 @@ impl FileTree {
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), area);
+        scrollbar(frame, area, self.rows.len(), self.top, focused);
     }
 }
 
@@ -591,6 +612,7 @@ impl List {
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), area);
+        scrollbar(frame, area, self.rows.len(), self.top, focused);
     }
 }
 
@@ -706,8 +728,9 @@ mod tests {
         for _ in 0..10 {
             tree.on_mouse(wheel);
         }
-        let (top, _) = draw(&mut tree);
+        let (top, bottom) = draw(&mut tree);
         assert_eq!(top, "  file-with-a…  ", "names are cut to fit");
+        assert_eq!(bottom, "  file-with-a… ┃", "the thumb reaches the bottom");
         assert_eq!(tree.top, 15, "stops at the end");
         press(&mut tree, KeyCode::Down);
         draw(&mut tree);
