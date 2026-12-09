@@ -1323,6 +1323,23 @@ impl App {
             }
             return true;
         }
+        // Alt+Shift+←/→ moves the focused pane's border, or the editor's on that side.
+        if key.modifiers == KeyModifiers::ALT | KeyModifiers::SHIFT {
+            let step = match key.code {
+                KeyCode::Left => -2,
+                KeyCode::Right => 2,
+                _ => return false,
+            };
+            let border = match (self.focus, step < 0) {
+                (Focus::Editor, true) => Focus::Files,
+                (Focus::Editor, false) => Focus::Claude,
+                (pane, _) => pane,
+            };
+            if let Some(edge) = self.areas.edge(border) {
+                self.resize(border, edge.saturating_add_signed(step));
+            }
+            return true;
+        }
         if key.modifiers != KeyModifiers::ALT {
             return false;
         }
@@ -3198,6 +3215,35 @@ mod tests {
         mouse(&mut app, up, 139);
         assert!(app.selection.is_none(), "the drag didn't select text");
         assert_eq!(app.focus, Focus::Files, "nor focus a pane");
+    }
+
+    #[test]
+    fn alt_shift_arrows_move_the_focused_panes_border() {
+        let mut app = test_app();
+        screen_text(&mut app);
+        let (files, claude) = (app.areas.files.width, app.areas.claude.x);
+        let mut press_and_draw = |pane, code| {
+            app.focus = pane;
+            press(&mut app, code, KeyModifiers::ALT | KeyModifiers::SHIFT);
+            screen_text(&mut app);
+            (app.areas.files.width, app.areas.claude.x)
+        };
+        assert_eq!(
+            press_and_draw(Focus::Files, KeyCode::Right),
+            (files + 2, claude)
+        );
+        assert_eq!(
+            press_and_draw(Focus::Editor, KeyCode::Left),
+            (files, claude)
+        );
+        assert_eq!(
+            press_and_draw(Focus::Editor, KeyCode::Right),
+            (files, claude + 2)
+        );
+        assert_eq!(
+            press_and_draw(Focus::Claude, KeyCode::Left),
+            (files, claude)
+        );
     }
 
     #[test]
