@@ -476,6 +476,7 @@ impl Servers {
         let config = fs::read_to_string(&config_path)
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
+            .filter(Value::is_object)
             .unwrap_or_else(|| json!({}));
         Servers {
             root,
