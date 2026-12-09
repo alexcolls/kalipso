@@ -40,6 +40,8 @@ pub struct FileTree {
     pub rows: Vec<Row>,
     pub selected: usize,
     top: usize,
+    /// Whether the next draw scrolls the selection into view. The wheel turns it off.
+    follow: bool,
     show_hidden: bool,
     expanded: BTreeSet<PathBuf>,
     /// Modification times of listed folders, to notice outside changes.
@@ -143,6 +145,7 @@ impl FileTree {
             rows: Vec::new(),
             selected: 0,
             top: 0,
+            follow: true,
             show_hidden: false,
             expanded: BTreeSet::new(),
             seen: HashMap::new(),
@@ -212,6 +215,7 @@ impl FileTree {
 
     /// Selects a path, expanding the folders above it.
     pub fn reveal(&mut self, path: &Path) {
+        self.follow = true;
         for parent in path.ancestors().skip(1) {
             if parent == self.root || !parent.starts_with(&self.root) {
                 break;
@@ -251,6 +255,7 @@ impl FileTree {
         {
             return FilesCmd::None;
         }
+        self.follow = true;
         let last = self.rows.len().saturating_sub(1);
         let page = (self.area.height as usize).max(1);
         match key.code {
@@ -298,10 +303,15 @@ impl FileTree {
     }
 
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> FilesCmd {
+        let bottom = self.rows.len().saturating_sub(self.area.height as usize);
         match mouse.kind {
-            MouseEventKind::ScrollUp => self.top = self.top.saturating_sub(3),
+            MouseEventKind::ScrollUp => {
+                self.follow = false;
+                self.top = self.top.saturating_sub(3);
+            }
             MouseEventKind::ScrollDown => {
-                self.top = (self.top + 3).min(self.rows.len().saturating_sub(1))
+                self.follow = false;
+                self.top = (self.top + 3).min(bottom);
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 let index = self.top + mouse.row.saturating_sub(self.area.y) as usize;
@@ -322,11 +332,11 @@ impl FileTree {
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
         self.area = area;
         let height = area.height as usize;
-        if self.selected < self.top {
-            self.top = self.selected;
-        } else if height > 0 && self.selected >= self.top + height {
-            self.top = self.selected + 1 - height;
+        if self.follow {
+            self.top = self.top.min(self.selected);
+            self.top = self.top.max((self.selected + 1).saturating_sub(height));
         }
+        self.top = self.top.min(self.rows.len().saturating_sub(height));
         let selected_style = selected_style(focused);
         let rows: Vec<Line> = self
             .rows
@@ -540,6 +550,40 @@ mod tests {
             tree.rows[tree.selected].name, "b.txt",
             "selection follows the path"
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_wheel_scrolls_past_the_selection_and_keys_bring_it_back() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let dir = temp_dir("wheel");
+        for i in 0..20 {
+            fs::write(dir.join(format!("file-with-a-long-name-{i:02}.txt")), "").unwrap();
+        }
+        let mut tree = FileTree::new(dir.clone());
+        let mut terminal = Terminal::new(TestBackend::new(16, 6)).unwrap();
+        let mut draw = |tree: &mut FileTree| {
+            let area = Rect::new(0, 0, 15, 5);
+            terminal.draw(|frame| tree.draw(frame, area, true)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let row = |y| (0..16).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+            (row(0), row(4))
+        };
+        draw(&mut tree);
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        for _ in 0..10 {
+            tree.on_mouse(wheel);
+        }
+        draw(&mut tree);
+        assert_eq!(tree.top, 15, "stops at the end");
+        press(&mut tree, KeyCode::Down);
+        draw(&mut tree);
+        assert_eq!(tree.top, 1, "a key scrolls back to the selection");
         fs::remove_dir_all(&dir).unwrap();
     }
 
