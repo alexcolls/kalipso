@@ -137,17 +137,29 @@ fi
 cd "$work"
 if [ "$platform" = x86_64-linux ]; then
     # Through a symlink, as installed, with a stand-in kalipso-cli where install-cli.sh puts it. It
-    # says where it ran, then stays up. 124 is timeout ending it, so the window stayed up.
-    rm -rf home ran-in launch.log
-    mkdir -p home/.local/bin
-    printf '#!/bin/sh\npwd -P >"%s"\nexec sleep 60\n' "$work/ran-in" >home/.local/bin/kalipso-cli
+    # says where it ran and its pid, then stays up. The launcher hands the window off and returns at
+    # once, so the window is checked inside xvfb-run: kalipso-cli is still up a moment later, as a
+    # child of wezterm-gui, whose loaded libraries are kept before closing just that window.
+    rm -rf home run ran-in pid maps launch.log
+    mkdir -p home/.local/bin run
+    chmod 700 run
+    printf '#!/bin/sh\npwd -P >"%s"\necho $$ >"%s"\nexec sleep 60\n' "$work/ran-in" "$work/pid" \
+        >home/.local/bin/kalipso-cli
     chmod +x home/.local/bin/kalipso-cli
     ln -sf "$out/kalipso" kalipso-link
     status=0
-    HOME=$work/home env -u WAYLAND_DISPLAY xvfb-run -a timeout 8 ./kalipso-link 2>launch.log || status=$?
+    HOME=$work/home XDG_RUNTIME_DIR=$work/run env -u WAYLAND_DISPLAY xvfb-run -a timeout 30 sh -c '
+        ./kalipso-link || exit 10
+        for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s pid ] && break; sleep 1; done
+        sleep 2
+        pid=$(cat pid 2>/dev/null) && kill -0 "$pid" 2>/dev/null || exit 11
+        gui=$(ps -o ppid= -p "$pid" | tr -d " ")
+        cp "/proc/$gui/maps" maps
+        kill "$gui"
+    ' 2>launch.log || status=$?
     rm kalipso-link
-    if [ "$status" != 124 ]; then
-        cat launch.log >&2
+    if [ "$status" != 0 ]; then
+        cat launch.log run/wezterm/*.txt >&2 2>/dev/null || true
         echo "desktop/bundle.sh: the window didn't stay open (status $status)" >&2
         exit 1
     fi
@@ -157,11 +169,12 @@ if [ "$platform" = x86_64-linux ]; then
         echo "desktop/bundle.sh: the window didn't run kalipso-cli in the current directory" >&2
         exit 1
     fi
-    if grep xkbcommon launch.log >&2; then
-        echo "desktop/bundle.sh: WezTerm's libxkbcommon complained, so it isn't the system's" >&2
+    # WezTerm's output goes nowhere now, so this checks the cause rather than its complaints.
+    if ! grep -q libxkbcommon maps || grep /wezterm/usr/lib/libxkbcommon maps >&2; then
+        echo "desktop/bundle.sh: WezTerm didn't load the system's libxkbcommon" >&2
         exit 1
     fi
-    rm -rf home ran-in launch.log
+    rm -rf home run ran-in pid maps launch.log
 fi
 
 if [ "$platform" = x86_64-windows ]; then
