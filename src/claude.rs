@@ -1,6 +1,6 @@
-//! Claude Code, run unmodified in the Claude pane. People sign in through its own login, with their
-//! plan or a key. Kalipso never sees or stores those credentials: each tab is a terminal running
-//! `claude`, as if it had been typed in a shell.
+//! Claude Code, and Codex, run unmodified in the Claude pane. People sign in through their own
+//! logins, with their plan or a key. Kalipso never sees or stores those credentials: each tab is a
+//! terminal running `claude` or `codex`, as if it had been typed in a shell.
 
 use std::fs;
 use std::path::Path;
@@ -10,6 +10,7 @@ use portable_pty::CommandBuilder;
 /// How each tab starts it. `/model` and `/effort` change these within a session.
 const ARGS: [&str; 4] = ["--model", "claude-opus-5-5", "--effort", "xhigh"];
 const INSTALL: &str = "curl -fsSL https://claude.ai/install.sh | bash";
+const CODEX_INSTALL: &str = "npm install -g @openai/codex";
 
 /// Runs a program, or offers its installer first. $1 is the program, $2 its name, $3 the install
 /// command, and the rest are the program's arguments.
@@ -54,6 +55,11 @@ pub fn launch(root: &Path, env: &[(String, String)], resume: bool) -> CommandBui
     command
 }
 
+/// The command for a Codex tab in `root`, with `env` added to what it inherits.
+pub fn codex(root: &Path, env: &[(String, String)]) -> CommandBuilder {
+    command("codex", "Codex", CODEX_INSTALL, root, env)
+}
+
 /// Whether Claude Code, with its folder at `claude_dir`, saved a conversation in `root`. Without
 /// one, `--continue` only says so and exits. It saves them as .jsonl files, in a folder named
 /// after `root` with every character but ASCII letters and digits made a `-`.
@@ -91,7 +97,7 @@ fn command(
 mod tests {
     use super::*;
     use crate::app::Event;
-    use crate::term::{Term, spawn};
+    use crate::term::{Kind, Term, spawn};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -125,7 +131,7 @@ mod tests {
 
     fn start(command: CommandBuilder) -> (Term, mpsc::Receiver<Event>) {
         let (tx, rx) = mpsc::sync_channel(256);
-        (spawn(command, 1, (24, 100), tx).unwrap(), rx)
+        (spawn(command, Kind::Claude, 1, (24, 100), tx).unwrap(), rx)
     }
 
     fn run(

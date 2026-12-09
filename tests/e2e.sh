@@ -254,7 +254,8 @@ key -l 'sleep 30'; key Enter
 key C-c
 key -l 'echo after=$((1+1))'; key Enter
 expect "Ctrl+C reaches the program" "after=2"
-key M-t; expect "Alt+T opens a second, numbered session" "2 claude"
+key M-t; expect "Alt+T asks what the new tab runs" "3 Codex"
+key 2; expect "2 opens a second, numbered Claude session" "2 claude"
 key -l 'echo second=$((2*2))'; key Enter
 expect "second session works" "second=4"
 gone "tabs have separate screens" "after=2"
@@ -277,13 +278,19 @@ key M-Left; focus "Alt+Left leaves claude even mid-session" "2 Editor"
 key M-3
 key -l 'exit'; key Enter
 gone "exiting closes its tab" "1 claude"
-key M-w; expect "closing the last tab shows a hint" "No Claude session open"
-key M-t; key -l 'echo back=$((3+3))'; key Enter
+key M-w; expect "closing the last tab shows a hint" "No tab open"
+key M-t; key 2; key -l 'echo back=$((3+3))'; key Enter
 expect "Alt+T starts a new session" "back=6"
 chmod -x "$CONFIG/bin/claude"
-key M-t; expect "without claude, the pane offers its installer" "Claude Code isn't installed"
+key M-t; key 2; expect "without claude, the pane offers its installer" "Claude Code isn't installed"
 expect "the installer is Anthropic's" "curl -fsSL https://claude.ai/install.sh | bash"
 key Enter; gone "Enter alone closes the tab without installing" "isn't installed"
+key M-t; key 1; key -l 'echo term=$((6*7))'; key Enter
+expect "1 opens a terminal" "term=42"
+expect "the terminal tab is named for it" "5 terminal"
+key M-t; key 3; expect "3 starts Codex, or offers its installer" "Codex isn't installed"
+expect "the Codex installer is OpenAI's" "npm install -g @openai/codex"
+key Enter; gone "Enter closes the Codex tab" "Codex isn't installed"
 
 # --- end of scenario: quitting must hand back a working terminal.
 "${T[@]}" set-option -t kalipso remain-on-exit on >/dev/null

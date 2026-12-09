@@ -20,6 +20,36 @@ pub const SCROLL_HINTS: &str = "SCROLL MODE  ↑↓ PgUp/PgDn Home/End move  Esc
 const SCROLLBACK: usize = 10_000;
 const READ_CHUNK: usize = 8192;
 
+/// What a tab in the Claude pane runs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Shell,
+    Claude,
+    Codex,
+}
+
+impl Kind {
+    /// In the order of Alt+T's menu.
+    pub const ALL: [Kind; 3] = [Kind::Shell, Kind::Claude, Kind::Codex];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Shell => "Terminal",
+            Kind::Claude => "Claude Code",
+            Kind::Codex => "Codex",
+        }
+    }
+
+    /// The tab's title until the program sets one.
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Shell => "terminal",
+            Kind::Claude => "claude",
+            Kind::Codex => "codex",
+        }
+    }
+}
+
 /// Output from every terminal, in any pane, arrives on one channel, so ids are unique across them.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -62,6 +92,7 @@ impl vt100::Callbacks for Hooks {
 
 pub struct Term {
     id: u64,
+    kind: Kind,
     number: u64,
     parser: vt100::Parser<Hooks>,
     input: Sender<Vec<u8>>,
@@ -91,7 +122,7 @@ impl Term {
     fn title(&self) -> String {
         match &self.parser.callbacks().title {
             Some(title) if !title.is_empty() => format!("{} {title}", self.number),
-            _ => format!("{} claude", self.number),
+            _ => format!("{} {}", self.number, self.kind.name()),
         }
     }
 
@@ -212,20 +243,33 @@ impl Term {
     }
 }
 
-/// What a new tab runs in `root`: Claude Code. Tests run a shell, so they never start a real one.
-fn program(root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
-    if cfg!(test) {
-        let mut command = CommandBuilder::new("/bin/sh");
-        command.cwd(root);
-        command
-    } else {
-        crate::claude::launch(root, env, resume)
+/// What a new `kind` of tab runs in `root`. Tests run `sh`, so they never start a real program.
+fn program(kind: Kind, root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
+    match kind {
+        _ if cfg!(test) => {
+            let mut command = CommandBuilder::new("/bin/sh");
+            command.cwd(root);
+            command
+        }
+        Kind::Shell => {
+            // The user's login shell.
+            let mut command = CommandBuilder::new_default_prog();
+            command.cwd(root);
+            for (key, value) in env {
+                command.env(key, value);
+            }
+            command
+        }
+        Kind::Claude => crate::claude::launch(root, env, resume),
+        Kind::Codex => crate::claude::codex(root, env),
     }
 }
 
-/// Starts `command` in a new terminal. `number` names the tab until the program sets a title.
+/// Starts `command` in a new terminal. `kind` and `number` name the tab until the program sets
+/// a title.
 pub fn spawn(
     mut command: CommandBuilder,
+    kind: Kind,
     number: u64,
     size: (u16, u16),
     tx: SyncSender<Event>,
@@ -287,6 +331,7 @@ pub fn spawn(
 
     Ok(Term {
         id,
+        kind,
         number,
         parser: vt100::Parser::new_with_callbacks(rows, cols, SCROLLBACK, Hooks::default()),
         input,
@@ -308,7 +353,7 @@ pub struct Terminals {
     hits: TabHits,
     /// Added to each new tab's environment.
     pub env: Vec<(String, String)>,
-    /// Whether the next tab continues the last conversation, as after an update.
+    /// Whether the next Claude tab continues the last conversation, as after an update.
     pub resume: bool,
 }
 
@@ -329,9 +374,11 @@ impl Terminals {
         }
     }
 
-    pub fn new_tab(&mut self) -> Result<(), String> {
+    pub fn new_tab(&mut self, kind: Kind) -> Result<(), String> {
+        let resume = kind == Kind::Claude && std::mem::take(&mut self.resume);
         let term = spawn(
-            program(&self.root, &self.env, std::mem::take(&mut self.resume)),
+            program(kind, &self.root, &self.env, resume),
+            kind,
             self.next_number,
             self.last_size,
             self.tx.clone(),
@@ -426,12 +473,12 @@ impl Terminals {
         if !self.started {
             self.started = true;
             error = self
-                .new_tab()
+                .new_tab(Kind::Claude)
                 .err()
                 .map(|err| format!("Can't start Claude Code: {err}"));
         }
         if self.tabs.is_empty() {
-            let hint = Paragraph::new("No Claude session open. Press Alt+T for a new one.")
+            let hint = Paragraph::new("No tab open. Alt+T opens a terminal, Claude Code or Codex.")
                 .style(Style::new().fg(Color::DarkGray));
             frame.render_widget(hint, area);
             return error;
@@ -621,7 +668,7 @@ mod tests {
     fn a_real_program_runs_commands_and_exiting_closes_the_tab() {
         let (tx, rx) = mpsc::sync_channel(64);
         let mut terms = Terminals::new(std::env::temp_dir(), tx);
-        terms.new_tab().unwrap();
+        terms.new_tab(Kind::Shell).unwrap();
         type_line(&mut terms, "echo $((40+2))");
         assert!(
             wait_for(&mut terms, &rx, "42"),
@@ -665,6 +712,7 @@ mod tests {
             .unwrap();
         Term {
             id: 1,
+            kind: Kind::Claude,
             number: 1,
             parser: vt100::Parser::new_with_callbacks(24, 80, 100, Hooks::default()),
             input,

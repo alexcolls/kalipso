@@ -24,7 +24,7 @@ use crate::git;
 use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
 use crate::search;
-use crate::term::Terminals;
+use crate::term::{Kind, Terminals};
 use crate::update;
 
 const MAX_SEARCH_HITS: usize = 1000;
@@ -235,6 +235,8 @@ pub enum Then {
     OpenMatch(String),
     StartServer(usize),
     Update(String),
+    /// Alt+T's menu in the Claude pane: start the picked kind of tab.
+    NewTab,
 }
 
 pub enum Modal {
@@ -797,7 +799,7 @@ impl App {
         let mention = mention(&self.display_path(path), doc.buf.selection());
         self.set_focus(Focus::Claude);
         if self.claude.tabs.is_empty() {
-            self.new_tab();
+            self.start_tab(Kind::Claude);
         }
         self.claude.paste(&format!("{mention} "));
     }
@@ -1327,11 +1329,18 @@ impl App {
         match self.focus {
             Focus::Editor => self.editor.new_untitled(),
             Focus::Claude => {
-                if let Err(err) = self.claude.new_tab() {
-                    self.message = Some(format!("Can't start Claude Code: {err}"));
-                }
+                let items = (Kind::ALL.iter().enumerate())
+                    .map(|(index, kind)| format!("{} {}", index + 1, kind.label()))
+                    .collect();
+                self.modal = Some(Modal::pick("New tab", items, Then::NewTab));
             }
             Focus::Files => {}
+        }
+    }
+
+    fn start_tab(&mut self, kind: Kind) {
+        if let Err(err) = self.claude.new_tab(kind) {
+            self.message = Some(format!("Can't start {}: {err}", kind.label()));
         }
     }
 
@@ -1504,6 +1513,7 @@ impl App {
                 filter,
                 shown,
                 selected,
+                then,
                 ..
             } => {
                 let last = shown.len().saturating_sub(1);
@@ -1517,6 +1527,15 @@ impl App {
                         filter.pop();
                         *shown = rank(items, filter);
                         *selected = 0;
+                    }
+                    // A digit picks that line of Alt+T's numbered menu.
+                    KeyCode::Char(c @ '1'..='9') if matches!(then, Then::NewTab) => {
+                        let choice = items.get(c as usize - '1' as usize).cloned();
+                        if let Some(choice) = choice
+                            && let Some(Modal::Pick { then, .. }) = self.modal.take()
+                        {
+                            self.finish(then, choice);
+                        }
                     }
                     KeyCode::Char(c)
                         if !key
@@ -1555,6 +1574,14 @@ impl App {
             Then::Update(tag) => {
                 self.modal = Some(Modal::Wait(format!("Updating Kalipso to {tag}...")));
                 update::install(self.tx.clone());
+            }
+            Then::NewTab => {
+                if let Some(kind) = Kind::ALL
+                    .into_iter()
+                    .find(|kind| value.ends_with(kind.label()))
+                {
+                    self.start_tab(kind);
+                }
             }
             Then::StartServer(index) => {
                 self.servers
@@ -2252,7 +2279,7 @@ mod tests {
     #[test]
     fn ctrl_q_asks_while_claude_is_open_and_alt_w_closes_it() {
         let mut app = test_app();
-        app.claude.new_tab().unwrap();
+        app.claude.new_tab(Kind::Claude).unwrap();
         app.set_focus(Focus::Claude);
         press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
         assert!(
@@ -2266,6 +2293,32 @@ mod tests {
         assert!(app.claude.tabs.is_empty());
         press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
         assert!(app.should_quit, "nothing is left to stop");
+    }
+
+    #[test]
+    fn alt_t_in_the_claude_pane_asks_what_to_run() {
+        let mut app = test_app();
+        screen_text(&mut app);
+        assert_eq!(app.claude.tabs.len(), 1, "the pane starts with Claude");
+        press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("expected the menu")
+        };
+        assert_eq!(items, &["1 Terminal", "2 Claude Code", "3 Codex"]);
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
+        assert!(app.modal.is_none(), "a digit picks straight away");
+        assert_eq!((app.claude.tabs.len(), app.claude.active), (2, 1));
+
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!((app.claude.tabs.len(), app.claude.active), (3, 2));
+        let screen = screen_text(&mut app);
+        for title in ["1 claude", "2 terminal", "3 codex"] {
+            assert!(screen.contains(title), "{title}");
+        }
     }
 
     #[test]
@@ -3104,7 +3157,7 @@ mod tests {
         app.handle(mouse(up, x + 4, y));
         assert_eq!(app.clipboard, "", "copied on the next draw");
         terminal.draw(|frame| app.draw(frame)).unwrap();
-        assert_eq!(app.clipboard, "No Cl");
+        assert_eq!(app.clipboard, "No ta");
         assert_eq!(app.message.as_deref(), Some("Copied 5 characters."));
         terminal.draw(|frame| app.draw(frame)).unwrap();
         assert_eq!(
