@@ -19,8 +19,9 @@ your Claude plan or an API key. Kalipso never sees those credentials.
 
 Three panes: **1 Files**, **2 Editor**, **3 Claude**. Each has tabs: Files, Changes and History on
 the left, open files in the editor, and Claude sessions, terminals and Codex on the right.
-A click also focuses a pane. The status line always lists the focused pane's keys, and the git
-branch on the right. Colors come from your terminal's color scheme, so they follow Kalipso's themes.
+A click also focuses a pane, and dragging the border between two panes resizes them. Kalipso
+remembers the sizes. The status line always lists the focused pane's keys, and the git branch on
+the right. Colors come from your terminal's color scheme, so they follow Kalipso's themes.
 
 ## Global keys
 
@@ -30,6 +31,7 @@ These work everywhere, including inside the Claude pane.
 |---|---|
 | Alt+←/→ | Files ↔ Editor ↔ Claude |
 | Alt+1/2/3 | Focus Files / Editor / Claude |
+| Alt+Shift+←/→ | Move the focused pane's border, or the editor's border on that side |
 | Alt+Z | Zoom the focused pane to full screen and back |
 | Ctrl+B | Hide / show the Files pane (not in the Claude pane, where Claude Code uses it). Going to Files shows it |
 | Alt+T / Alt+W | New / close a tab in the focused pane. In the Claude pane, Alt+T asks what the tab runs |
