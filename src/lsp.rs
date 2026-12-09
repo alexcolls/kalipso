@@ -459,6 +459,13 @@ pub struct Servers {
 }
 
 fn default_config_path() -> PathBuf {
+    if cfg!(test) {
+        // Each test gets settings of its own, never the user's.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = format!("kalipso-config-{}-{n}", std::process::id());
+        return std::env::temp_dir().join(dir).join("config.json");
+    }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
