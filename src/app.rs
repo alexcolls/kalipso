@@ -2429,12 +2429,22 @@ mod tests {
                 .find(|row| row.contains(text))
                 .unwrap_or_else(|| panic!("{text}: {rows:#?}"))
         };
+        // Marks sit just left of the Files pane's right border.
+        let tree_row = |name: &str| {
+            let width = app.areas.files.width as usize - 1;
+            (rows.iter())
+                .map(|row| row.chars().take(width).collect::<String>())
+                .find(|row| row.contains(name))
+                .unwrap_or_else(|| panic!("{name}: {rows:#?}"))
+                .trim_end()
+                .to_owned()
+        };
         assert!(
-            row_with("sub").contains("sub •"),
+            tree_row("sub").ends_with('•'),
             "folders show changes inside"
         );
-        assert!(rows.iter().any(|row| row.contains("a.txt M")), "{rows:#?}");
-        assert!(rows.iter().any(|row| row.contains("b.txt A")), "{rows:#?}");
+        assert!(tree_row("a.txt").ends_with('M'), "{rows:#?}");
+        assert!(tree_row("b.txt").ends_with('A'), "{rows:#?}");
         assert!(
             row_with("new line").contains("2▎new line"),
             "the changed line is marked"

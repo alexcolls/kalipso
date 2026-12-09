@@ -57,7 +57,11 @@ the Claude pane, where those keys belong to Claude Code. Search skips gitignored
 
 Dotfiles show by default, and gitignored files show dimmed. `.git` never shows.
 
-In a git repository, `M` marks changed files, `A` new ones, and `•` folders with changes inside.
+In a git repository, `M` marks changed files, `A` new ones, and `•` folders with changes inside, at
+the pane's right edge.
+
+In the Kalipso window, WezTerm and Ghostty, which all have Nerd Font symbols, files and folders get
+icons.
 
 The pane has three tabs: **Files**, **Changes** and **History**. Switch with Alt+PgUp / Alt+PgDn or
 a click. Alt+Z gives the pane the whole screen, which helps with the history graph.

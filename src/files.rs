@@ -10,6 +10,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 
 use crate::git::Change;
 
@@ -45,6 +46,8 @@ pub struct FileTree {
     /// Whether the next draw scrolls the selection into view. The wheel turns it off.
     follow: bool,
     show_hidden: bool,
+    /// Nerd Font icons before each name.
+    icons: bool,
     expanded: BTreeSet<PathBuf>,
     /// Modification times of listed folders, to notice outside changes.
     seen: HashMap<PathBuf, Option<SystemTime>>,
@@ -84,6 +87,88 @@ fn list_dir(dir: &Path, show_hidden: bool) -> Vec<(PathBuf, String, bool, bool)>
         .collect();
     entries.sort_by_cached_key(|(_, name, is_dir, _)| (!*is_dir, name.to_lowercase()));
     entries
+}
+
+/// Whether a Nerd Font is sure to be there: the Kalipso window bundles one, and WezTerm and
+/// Ghostty have its symbols built in. Off in tests, so they draw the same everywhere.
+fn nerd_font() -> bool {
+    let term = std::env::var("TERM_PROGRAM").unwrap_or_default();
+    !cfg!(test)
+        && (std::env::var_os("KALIPSO_APP").is_some() || term == "WezTerm" || term == "ghostty")
+}
+
+/// A Nerd Font icon and its color for a file or folder.
+fn icon(name: &str, is_dir: bool, open: bool) -> (&'static str, Color) {
+    if is_dir {
+        return match (name, open) {
+            (".github", _) => ("\u{e5fd}", Color::Blue),
+            (_, true) => ("\u{e5fe}", Color::Blue),
+            _ => ("\u{e5ff}", Color::Blue),
+        };
+    }
+    let lower = name.to_lowercase();
+    match lower.as_str() {
+        "dockerfile" | "containerfile" => return ("\u{e650}", Color::Blue),
+        "makefile" | "justfile" => return ("\u{e673}", Color::Gray),
+        ".gitignore" | ".gitattributes" | ".gitmodules" => return ("\u{e702}", Color::Red),
+        _ if lower.starts_with("license") || lower.starts_with("copying") => {
+            return ("\u{e60a}", Color::Yellow);
+        }
+        _ if lower.starts_with(".env") => return ("\u{e615}", Color::Yellow),
+        _ => {}
+    }
+    match lower.rsplit_once('.').map_or("", |(_, ext)| ext) {
+        "rs" => ("\u{e7a8}", Color::Red),
+        "py" => ("\u{e606}", Color::Yellow),
+        "js" | "mjs" | "cjs" => ("\u{e60c}", Color::Yellow),
+        "ts" | "mts" | "cts" => ("\u{e628}", Color::Blue),
+        "jsx" | "tsx" => ("\u{e625}", Color::Cyan),
+        "vue" => ("\u{e6a0}", Color::Green),
+        "svelte" => ("\u{e697}", Color::Red),
+        "html" | "htm" => ("\u{e60e}", Color::Red),
+        "css" | "scss" | "sass" | "less" => ("\u{e614}", Color::Blue),
+        "json" | "jsonc" => ("\u{e60b}", Color::Yellow),
+        "toml" => ("\u{e6b2}", Color::Gray),
+        "yml" | "yaml" | "ini" | "conf" | "cfg" => ("\u{e615}", Color::Magenta),
+        "md" | "mdx" | "markdown" => ("\u{e609}", Color::Blue),
+        "lua" => ("\u{e620}", Color::Blue),
+        "go" => ("\u{e627}", Color::Cyan),
+        "c" | "h" => ("\u{e61e}", Color::Blue),
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" => ("\u{e61d}", Color::Blue),
+        "java" => ("\u{e66d}", Color::Red),
+        "kt" | "kts" => ("\u{e634}", Color::Magenta),
+        "swift" => ("\u{e699}", Color::Red),
+        "rb" => ("\u{e605}", Color::Red),
+        "php" => ("\u{e608}", Color::Magenta),
+        "hs" => ("\u{e61f}", Color::Magenta),
+        "sh" | "bash" | "zsh" | "fish" | "ps1" => ("\u{e691}", Color::Green),
+        "lock" => ("\u{e672}", Color::Gray),
+        "svg" => ("\u{e698}", Color::Yellow),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp" => ("\u{e60d}", Color::Magenta),
+        "ttf" | "otf" | "woff" | "woff2" => ("\u{e659}", Color::Gray),
+        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" => ("\u{e6aa}", Color::Yellow),
+        "pdf" => ("\u{e67d}", Color::Red),
+        "txt" | "log" => ("\u{e64e}", Color::Gray),
+        _ => ("\u{e612}", Color::Gray),
+    }
+}
+
+/// Cuts `text` to `width` columns, ending in … if anything was cut.
+fn fit(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        if out.width() + c.to_string().width() + 1 > width {
+            break;
+        }
+        out.push(c);
+    }
+    if width > 0 {
+        out.push('…');
+    }
+    out
 }
 
 /// Every file under `root` as a relative path, respecting .gitignore. Dotfiles are included,
@@ -155,6 +240,7 @@ impl FileTree {
             top: 0,
             follow: true,
             show_hidden: true,
+            icons: nerd_font(),
             expanded: BTreeSet::new(),
             seen: HashMap::new(),
             area: Rect::default(),
@@ -343,50 +429,64 @@ impl FileTree {
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
         self.area = area;
+        if self.rows.is_empty() {
+            let text = Paragraph::new("Empty folder.").style(Style::new().fg(Color::DarkGray));
+            return frame.render_widget(text, area);
+        }
         let height = area.height as usize;
+        let width = area.width as usize;
         if self.follow {
             self.top = self.top.min(self.selected);
             self.top = self.top.max((self.selected + 1).saturating_sub(height));
         }
         self.top = self.top.min(self.rows.len().saturating_sub(height));
-        let selected_style = selected_style(focused);
-        let rows: Vec<Line> = self
-            .rows
-            .iter()
-            .enumerate()
+        let dim = Style::new().fg(Color::DarkGray);
+        let lines: Vec<Line> = (self.rows.iter().enumerate())
             .skip(self.top)
             .take(height)
             .map(|(index, row)| {
-                let marker = match (row.is_dir, self.expanded.contains(&row.path)) {
+                let open = row.is_dir && self.expanded.contains(&row.path);
+                let chevron = match (row.is_dir, open) {
                     (true, true) => "▾ ",
                     (true, false) => "▸ ",
                     _ => "  ",
                 };
-                let (suffix, color) = match self.changes.get(&row.path) {
-                    Some(Change::Modified) => (" M", Some(Color::Yellow)),
-                    Some(Change::Added) => (" A", Some(Color::Green)),
-                    None if self.changed_dirs.contains(&row.path) => (" •", Some(Color::Yellow)),
+                let mut spans = vec![
+                    Span::styled("│ ".repeat(row.depth), dim),
+                    Span::styled(chevron, Style::new().fg(Color::Gray)),
+                ];
+                if self.icons {
+                    let (icon, color) = icon(&row.name, row.is_dir, open);
+                    let color = if row.ignored { Color::DarkGray } else { color };
+                    spans.push(Span::styled(format!("{icon} "), Style::new().fg(color)));
+                }
+                let (mark, color) = match self.changes.get(&row.path) {
+                    Some(Change::Modified) => ("M", Some(Color::Yellow)),
+                    Some(Change::Added) => ("A", Some(Color::Green)),
+                    None if self.changed_dirs.contains(&row.path) => ("•", Some(Color::Yellow)),
                     None => ("", None),
                 };
-                let base = Style::new().fg(color.unwrap_or(if row.ignored {
-                    Color::DarkGray
-                } else if row.is_dir {
-                    Color::Blue
-                } else {
-                    Color::Reset
-                }));
-                let style = if index == self.selected {
-                    selected_style
-                } else {
-                    base
+                let color = match color {
+                    Some(color) => color,
+                    None if row.ignored => Color::DarkGray,
+                    None if row.is_dir => Color::Blue,
+                    None => Color::Reset,
                 };
-                Line::from(Span::styled(
-                    format!("{}{marker}{}{suffix}", "  ".repeat(row.depth), row.name),
-                    style,
-                ))
+                let used: usize = spans.iter().map(Span::width).sum();
+                let room = width.saturating_sub(used + mark.width() + 1);
+                let name = fit(&row.name, room);
+                let gap = width.saturating_sub(used + name.width() + mark.width());
+                spans.push(Span::styled(name, Style::new().fg(color)));
+                spans.push(Span::raw(" ".repeat(gap)));
+                spans.push(Span::styled(mark, Style::new().fg(color)));
+                if index == self.selected {
+                    let style = selected_style(focused);
+                    spans = spans.into_iter().map(|span| span.style(style)).collect();
+                }
+                Line::from(spans)
             })
             .collect();
-        frame.render_widget(Paragraph::new(rows), area);
+        frame.render_widget(Paragraph::new(lines), area);
     }
 }
 
@@ -606,7 +706,8 @@ mod tests {
         for _ in 0..10 {
             tree.on_mouse(wheel);
         }
-        draw(&mut tree);
+        let (top, _) = draw(&mut tree);
+        assert_eq!(top, "  file-with-a…  ", "names are cut to fit");
         assert_eq!(tree.top, 15, "stops at the end");
         press(&mut tree, KeyCode::Down);
         draw(&mut tree);
