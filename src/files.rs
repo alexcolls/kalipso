@@ -390,7 +390,14 @@ impl FileTree {
         self.follow = true;
         let last = self.rows.len().saturating_sub(1);
         let page = (self.area.height as usize).max(1);
-        match key.code {
+        let code = match key.code {
+            KeyCode::Char('k') => KeyCode::Up,
+            KeyCode::Char('j') => KeyCode::Down,
+            KeyCode::Char('h') => KeyCode::Left,
+            KeyCode::Char('l') => KeyCode::Right,
+            code => code,
+        };
+        match code {
             KeyCode::Up => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down => self.selected = (self.selected + 1).min(last),
             KeyCode::PageUp => self.selected = self.selected.saturating_sub(page),
@@ -410,7 +417,7 @@ impl FileTree {
             return FilesCmd::None;
         };
         let (path, is_dir, depth) = (row.path.clone(), row.is_dir, row.depth);
-        match key.code {
+        match code {
             KeyCode::Enter if !is_dir => return FilesCmd::Open(path),
             KeyCode::Enter => self.toggle(self.selected),
             KeyCode::Right if is_dir && !self.expanded.contains(&path) => {
@@ -681,15 +688,15 @@ mod tests {
         assert_eq!(ignored, [false, true, false, false, false]);
 
         press(&mut tree, KeyCode::Down);
-        press(&mut tree, KeyCode::Right);
+        press(&mut tree, KeyCode::Char('l'));
         assert_eq!(names(&tree)[2], "debug");
         assert!(tree.rows[2].ignored, "inside an ignored folder");
-        press(&mut tree, KeyCode::Left);
-        press(&mut tree, KeyCode::Up);
+        press(&mut tree, KeyCode::Char('h'));
+        press(&mut tree, KeyCode::Char('k'));
 
         press(&mut tree, KeyCode::Right);
         assert_eq!(names(&tree)[..3], ["src", "main.rs", "target"]);
-        press(&mut tree, KeyCode::Down);
+        press(&mut tree, KeyCode::Char('j'));
         assert!(
             matches!(press(&mut tree, KeyCode::Enter), FilesCmd::Open(p) if p.ends_with("src/main.rs"))
         );

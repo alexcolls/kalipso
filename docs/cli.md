@@ -48,7 +48,8 @@ the Claude pane, where those keys belong to Claude Code. Search skips gitignored
 | Key | Action |
 |---|---|
 | Enter | Open |
-| ←/→ | Fold / unfold |
+| ↑/↓ or `k`/`j` | Move |
+| ←/→ or `h`/`l` | Fold / unfold |
 | `n` / `N` | New file / folder |
 | `r` | Rename |
 | `d` or Delete | Delete |
