@@ -453,9 +453,10 @@ pub struct Servers {
     failed: HashSet<usize>,
     /// Replaces every server's command. Tests point this at a fake server.
     pub command_override: Option<Vec<String>>,
-    /// Kalipso's settings file, which remembers the servers each project okayed.
+    /// Kalipso's settings file, which remembers the servers each project okayed and the pane
+    /// sizes. Always a JSON object.
     config_path: PathBuf,
-    config: Value,
+    pub config: Value,
 }
 
 fn default_config_path() -> PathBuf {
@@ -516,6 +517,10 @@ impl Servers {
         if let Some(list) = names.as_array_mut() {
             list.push(json!(name));
         }
+        self.save_config()
+    }
+
+    pub fn save_config(&self) -> Result<(), String> {
         let text = serde_json::to_string_pretty(&self.config).map_err(|err| err.to_string())?;
         if let Some(parent) = self.config_path.parent() {
             fs::create_dir_all(parent).map_err(|err| err.to_string())?;

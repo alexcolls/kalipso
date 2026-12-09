@@ -474,6 +474,8 @@ pub struct App {
     claude_width: f32,
     /// The border being dragged, and the grab's offset from it.
     resizing: Option<(Focus, u16)>,
+    /// Whether the widths changed since they were saved.
+    resized: bool,
     pub areas: Areas,
     pub needs_draw: bool,
     pub should_quit: bool,
@@ -518,6 +520,8 @@ pub struct App {
 
 impl App {
     pub fn new(root: PathBuf, tx: SyncSender<Event>) -> App {
+        let servers = Servers::new(root.clone(), tx.clone());
+        let (files_width, claude_width) = saved_widths(&servers.config);
         App {
             files: FileTree::new(root.clone()),
             left: 0,
@@ -526,15 +530,16 @@ impl App {
             history: files::List::default(),
             editor: Editor::default(),
             claude: Terminals::new(root.clone(), tx.clone()),
-            servers: Servers::new(root.clone(), tx.clone()),
+            servers,
             root,
             tx,
             focus: Focus::Files,
             zoom: false,
             hide_files: false,
-            files_width: 0.18,
-            claude_width: 0.4,
+            files_width,
+            claude_width,
             resizing: None,
+            resized: false,
             areas: Areas::default(),
             needs_draw: true,
             should_quit: false,
@@ -1201,6 +1206,9 @@ impl App {
                     self.check_git();
                 }
                 self.ticks = self.ticks.wrapping_add(1);
+                if std::mem::take(&mut self.resized) {
+                    self.save_widths();
+                }
                 self.idle = self.idle.saturating_add(1);
                 self.offer_update();
             }
@@ -1808,7 +1816,19 @@ impl App {
             Focus::Claude => {
                 self.claude_width = share(claude.right().saturating_sub(edge), files.width)
             }
-            Focus::Editor => {}
+            Focus::Editor => return,
+        }
+        self.resized = true;
+    }
+
+    fn save_widths(&mut self) {
+        self.servers.config["panes"] = json!({
+            "files": self.files_width,
+            "claude": self.claude_width,
+        });
+        if let Err(err) = self.servers.save_config() {
+            self.message = Some(format!("Can't save the pane sizes: {err}"));
+            self.needs_draw = true;
         }
     }
 
@@ -1926,6 +1946,17 @@ impl App {
             Span::styled(format!(" {text}"), style),
         ])
     }
+}
+
+/// The Files and Claude panes' shares of the width from the settings, or the defaults.
+fn saved_widths(config: &Value) -> (f32, f32) {
+    let share = |key: &str, default: f32| {
+        (config["panes"][key].as_f64())
+            .map(|share| share as f32)
+            .filter(|share| (0.0..0.9).contains(share))
+            .unwrap_or(default)
+    };
+    (share("files", 0.18), share("claude", 0.4))
 }
 
 /// The Changes tab: each changed file in the project with its two status letters, keyed by
@@ -3185,7 +3216,9 @@ mod tests {
         let down = MouseEventKind::Down(MouseButton::Left);
         let drag = MouseEventKind::Drag(MouseButton::Left);
         let up = MouseEventKind::Up(MouseButton::Left);
-        let mut app = test_app();
+        let (mut app, dir) = app_in("resize");
+        let (tx, _rx) = mpsc::sync_channel(8);
+        app.servers = Servers::with_config(dir.clone(), tx, dir.join("config.json"));
         screen_text(&mut app);
         let editor = app.areas.editor;
 
@@ -3215,6 +3248,14 @@ mod tests {
         mouse(&mut app, up, 139);
         assert!(app.selection.is_none(), "the drag didn't select text");
         assert_eq!(app.focus, Focus::Files, "nor focus a pane");
+
+        app.handle(Event::Tick);
+        let saved = fs::read_to_string(dir.join("config.json")).unwrap();
+        let saved = saved_widths(&serde_json::from_str(&saved).unwrap());
+        assert_eq!(saved, (app.files_width, app.claude_width));
+        assert_eq!(saved_widths(&json!({"panes": {"files": 7}})), (0.18, 0.4));
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
