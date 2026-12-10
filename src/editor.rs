@@ -32,7 +32,7 @@ const MAX_HIGHLIGHT_LINE: usize = 4096;
 /// Selected text swaps its colors, which reads well in any color scheme.
 pub const SELECTED: Modifier = Modifier::REVERSED;
 
-const PROPOSAL_HINTS: &str =
+pub const PROPOSAL_HINTS: &str =
     "Proposed by Claude, editable.  Ctrl+S accept  Alt+W reject  Ctrl+Z/Y undo  Ctrl+F find";
 const HINTS: &str = "Ctrl+S save  Alt+W close tab  Alt+T new  Alt+K mention in Claude  Ctrl+P open  Alt+F search  F12 definition  Shift+F12 back  F8 problems  Ctrl+Z/Y undo  Ctrl+F find  Ctrl+G line";
 const VIEW_HINTS: &str = "Read-only.  ↑↓ PgUp/PgDn scroll  Ctrl+F find  Ctrl+C copy  Alt+W close";

@@ -1,5 +1,6 @@
-//! What the Changes tab does to a repository: commits whose messages Claude writes,
-//! cherry-picks, files taken from another branch, and pull requests.
+//! What the Changes and History tabs do to a repository: commits whose messages Claude writes,
+//! cherry-picks, files taken from another branch, pull requests, and checkouts, branches,
+//! tags, reverts and resets.
 //!
 //! Unlike `git.rs`, these run the user's own git, hooks and all, as a terminal would, and only
 //! after the user has confirmed. Claude only ever writes text here: it runs without tools or the
@@ -202,9 +203,7 @@ fn rename_origins(root: &Path) -> HashMap<String, String> {
 
 /// Applies `hash` on top of the current branch.
 pub fn cherry_pick(root: &Path, hash: &str) -> Result<String, String> {
-    if hash.is_empty() || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("Not a commit".to_owned());
-    }
+    is_hash(hash)?;
     if git::applied(root, hash) {
         return Err(format!("{hash} is already on this branch."));
     }
@@ -243,6 +242,87 @@ pub fn take_file(root: &Path, branch: &str, path: &str, deleted: bool) -> Result
         git(root, &["checkout", branch, "--", path], None)?;
         Ok(format!("{path} is now as on {branch}."))
     }
+}
+
+/// `Err` unless `text` is a commit's hash, so it can't reach git as an option or a range.
+fn is_hash(text: &str) -> Result<(), String> {
+    match !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        true => Ok(()),
+        false => Err(format!("Not a commit: {text}")),
+    }
+}
+
+fn is_branch(name: &str) -> Result<(), String> {
+    match git::is_ref(name) {
+        true => Ok(()),
+        false => Err(format!("Not a branch name: {name}")),
+    }
+}
+
+/// Checks out `target`: a local branch, `remote/branch (track)` for a new local branch that
+/// follows a remote one, or `hash (detached)` for the commit on no branch.
+pub fn switch(root: &Path, target: &str) -> Result<String, String> {
+    if let Some(hash) = target.strip_suffix(" (detached)") {
+        is_hash(hash)?;
+        git(root, &["switch", "--detach", hash], None)?;
+        return Ok(format!("At {hash}, on no branch."));
+    }
+    if let Some(remote) = target.strip_suffix(" (track)") {
+        is_branch(remote)?;
+        git(root, &["switch", "--track", remote], None)?;
+        let local = remote.split_once('/').map_or(remote, |(_, branch)| branch);
+        return Ok(format!("On {local}, which follows {remote}."));
+    }
+    is_branch(target)?;
+    git(root, &["switch", target], None)?;
+    Ok(format!("On {target}."))
+}
+
+/// Makes the branch `name` at `hash` and switches to it.
+pub fn branch_at(root: &Path, name: &str, hash: &str) -> Result<String, String> {
+    is_branch(name)?;
+    is_hash(hash)?;
+    git(root, &["switch", "-c", name, hash], None)?;
+    Ok(format!("On the new branch {name}, at {hash}."))
+}
+
+pub fn tag(root: &Path, name: &str, hash: &str) -> Result<String, String> {
+    is_branch(name)?;
+    is_hash(hash)?;
+    git(root, &["tag", name, hash], None)?;
+    Ok(format!("Tagged {hash} as {name}."))
+}
+
+/// Adds a commit that undoes `hash`. A merge is undone against its first parent.
+pub fn revert(root: &Path, hash: &str, merge: bool) -> Result<String, String> {
+    is_hash(hash)?;
+    let args: &[&str] = match merge {
+        true => &["revert", "--no-edit", "-m", "1", hash],
+        false => &["revert", "--no-edit", hash],
+    };
+    match git(root, args, None) {
+        Ok(_) => Ok(format!("Reverted {hash}.")),
+        Err(_) if git(root, &["rev-parse", "-q", "--verify", "REVERT_HEAD"], None).is_ok() => {
+            Err(format!(
+                "Reverting {hash} conflicts. Fix the files marked UU, then run git revert --continue (or --abort) in a terminal tab."
+            ))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Moves the current branch to `hash`. `mode` is `soft` (the changes since stay staged),
+/// `mixed` (they stay in the files) or `hard` (they and every uncommitted change are lost).
+pub fn reset(root: &Path, hash: &str, mode: &str) -> Result<String, String> {
+    is_hash(hash)?;
+    let flag = match mode {
+        "soft" => "--soft",
+        "mixed" => "--mixed",
+        "hard" => "--hard",
+        _ => return Err(format!("Not a reset mode: {mode}")),
+    };
+    git(root, &["reset", "-q", flag, hash], None)?;
+    Ok(format!("Reset to {hash} ({mode})."))
 }
 
 /// A remote branch's name on its remote: `origin/dev` is `dev`. Local names stay.
@@ -709,5 +789,60 @@ mod tests {
         assert_eq!(on_remote("feat/x", &remotes), "feat/x");
         assert!(review_prompt(&strings(&["a b.rs"]), None).contains("git diff HEAD -- 'a b.rs'"));
         assert!(review_prompt(&[], Some(("dev", "feat"))).contains("git diff dev...feat"));
+    }
+
+    #[test]
+    fn history_actions_tag_revert_reset_branch_and_switch() {
+        let dir = repo("history-actions");
+        let commit = |text: &str| {
+            fs::write(dir.join("a.txt"), text).unwrap();
+            sh(&dir, &["commit", "-qam", text]);
+            sh(&dir, &["rev-parse", "--short", "HEAD"])
+                .trim()
+                .to_owned()
+        };
+        fs::write(dir.join("a.txt"), "").unwrap();
+        sh(&dir, &["add", "."]);
+        let one = commit("one");
+        let two = commit("two");
+        let read = || fs::read_to_string(dir.join("a.txt")).unwrap();
+        let head = || {
+            sh(&dir, &["rev-parse", "--short", "HEAD"])
+                .trim()
+                .to_owned()
+        };
+
+        tag(&dir, "v1", &one).unwrap();
+        assert_eq!(
+            sh(&dir, &["rev-parse", "--short", "v1^{commit}"]).trim(),
+            one
+        );
+        revert(&dir, &two, false).unwrap();
+        assert_eq!(read(), "one");
+        reset(&dir, &two, "soft").unwrap();
+        assert_eq!(
+            (head(), read()),
+            (two.clone(), "one".to_owned()),
+            "soft keeps the files"
+        );
+        reset(&dir, &two, "hard").unwrap();
+        assert_eq!(read(), "two");
+
+        branch_at(&dir, "side", &one).unwrap();
+        assert_eq!(sh(&dir, &["branch", "--show-current"]).trim(), "side");
+        assert_eq!(read(), "one");
+        switch(&dir, "main").unwrap();
+        assert_eq!(read(), "two");
+        switch(&dir, &format!("{one} (detached)")).unwrap();
+        assert_eq!(sh(&dir, &["branch", "--show-current"]).trim(), "");
+        assert_eq!(head(), one);
+
+        assert!(branch_at(&dir, "-x", &one).is_err());
+        assert!(tag(&dir, "a b", &one).is_err());
+        assert!(reset(&dir, "HEAD~1", "hard").is_err(), "only hashes");
+        assert!(reset(&dir, &one, "--keep").is_err());
+        assert!(switch(&dir, "--orphan").is_err());
+        assert!(switch(&dir, "HEAD@{1} (detached)").is_err());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

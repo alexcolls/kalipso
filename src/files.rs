@@ -14,11 +14,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::git::Change;
 
-pub const HINTS: &str = "Enter open  Ctrl+P find  Alt+F search  ←→ fold  n file  N folder  r rename  d delete  . hidden  R refresh  Tab tabs";
-pub const CHANGES_HINTS: &str = "Enter diff  o open  Space pick  a all  c commit  b compare  P pull request  r review  Tab tabs";
 pub const COMPARE_HINTS: &str =
     "Enter show  o open  p cherry-pick  g take file  P pull request  r review  R reload  Esc back";
-pub const HISTORY_HINTS: &str = "Enter show commit  p cherry-pick  R reload  Alt+Z zoom  Tab tabs";
 
 const MAX_LISTED_FILES: usize = 100_000;
 
@@ -173,6 +170,144 @@ fn fit(text: &str, width: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// `left`, then `right` against the right edge of `width` columns. When they don't fit, the
+/// first of `left`'s spans that overflows is cut and those after it dropped, so the earlier
+/// spans are worth more. A width of 0 means no limit.
+pub fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    let right_width: usize = right.iter().map(Span::width).sum();
+    let mut room = match width {
+        0 => usize::MAX,
+        _ => width.saturating_sub(right_width + 1),
+    };
+    let mut spans = Vec::new();
+    for span in left {
+        if span.width() > room {
+            let cut = fit(&span.content, room);
+            if !cut.is_empty() && cut != "…" {
+                spans.push(Span::styled(cut, span.style));
+            }
+            break;
+        }
+        room -= span.width();
+        spans.push(span);
+    }
+    let used: usize = spans.iter().map(Span::width).sum();
+    let gap = match width {
+        0 => 1,
+        _ => width.saturating_sub(used + right_width).max(1),
+    };
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.extend(right);
+    Line::from(spans)
+}
+
+/// `+added -removed` in green and red, or nothing when there are no counts.
+pub fn counts(counts: Option<(usize, usize)>) -> Vec<Span<'static>> {
+    let Some((added, removed)) = counts else {
+        return Vec::new();
+    };
+    let mut spans = Vec::new();
+    if added > 0 {
+        spans.push(Span::styled(
+            format!("+{added}"),
+            Style::new().fg(Color::Green),
+        ));
+    }
+    if removed > 0 {
+        if added > 0 {
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(
+            format!("-{removed}"),
+            Style::new().fg(Color::Red),
+        ));
+    }
+    spans
+}
+
+/// A changed file in the Changes tab: whether it's chosen (if files can be chosen there), its
+/// icon, name and folder, then its line counts and status letter at the right edge.
+pub fn change_line(
+    path: &str,
+    letter: char,
+    lines: Option<(usize, usize)>,
+    chosen: Option<bool>,
+    width: usize,
+) -> Line<'static> {
+    let dim = Style::new().fg(Color::DarkGray);
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let mut left = Vec::new();
+    match chosen {
+        Some(true) => left.push(Span::styled("● ", Style::new().fg(crate::theme::accent()))),
+        Some(false) => left.push(Span::styled("○ ", dim)),
+        None => {}
+    }
+    if nerd_font() {
+        let (icon, color) = icon(name, false, false);
+        left.push(Span::styled(format!("{icon} "), Style::new().fg(color)));
+    }
+    let color = letter_color(letter);
+    let name_style = match letter {
+        'D' => dim.add_modifier(Modifier::CROSSED_OUT),
+        _ => Style::new(),
+    };
+    left.push(Span::styled(name.to_owned(), name_style));
+    if !folder.is_empty() {
+        left.push(Span::styled(format!(" {folder}"), dim));
+    }
+    let mut right = counts(lines);
+    if !right.is_empty() {
+        right.push(Span::raw(" "));
+    }
+    right.push(Span::styled(letter.to_string(), Style::new().fg(color)));
+    spread(left, right, width)
+}
+
+/// The color of a status letter: new is green, gone is red, a conflict magenta.
+pub fn letter_color(letter: char) -> Color {
+    match letter {
+        'A' | 'U' | 'C' => Color::Green,
+        'D' => Color::Red,
+        'R' => Color::Cyan,
+        '!' => Color::Magenta,
+        _ => Color::Yellow,
+    }
+}
+
+/// A section's title and its count, then a rule to the right edge.
+pub fn section_line(title: &str, count: usize, width: usize) -> Line<'static> {
+    let dim = Style::new().fg(Color::DarkGray);
+    let head = format!("{title} {count} ");
+    let rule = "─".repeat(width.saturating_sub(head.width()));
+    Line::from(vec![
+        Span::styled(
+            title.to_owned(),
+            Style::new().fg(Color::Gray).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!(" {count} "), dim),
+        Span::styled(rule, dim),
+    ])
+}
+
+/// git's relative date, such as "3 hours ago" or "1 year, 2 months ago", as "3h" or "1y".
+pub fn short_age(age: &str) -> String {
+    let mut words = age.split_whitespace();
+    let (Some(number), Some(unit)) = (words.next(), words.next()) else {
+        return age.to_owned();
+    };
+    let unit = match unit.trim_end_matches(',') {
+        u if u.starts_with("second") => "s",
+        u if u.starts_with("minute") => "m",
+        u if u.starts_with("hour") => "h",
+        u if u.starts_with("day") => "d",
+        u if u.starts_with("week") => "w",
+        u if u.starts_with("month") => "mo",
+        u if u.starts_with("year") => "y",
+        _ => return age.to_owned(),
+    };
+    format!("{number}{unit}")
 }
 
 /// A scrollbar thumb over the pane's right border, which is the column just right of `area`,
@@ -574,6 +709,23 @@ impl List {
             .and_then(|key| self.rows.iter().position(|(_, row)| *row == key))
             .unwrap_or(self.selected)
             .min(self.rows.len().saturating_sub(1));
+        self.settle(true);
+    }
+
+    /// Moves the selection off a row that can't be opened, such as a section's title: to the
+    /// nearest one that can, `forward` first.
+    fn settle(&mut self, forward: bool) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let can_open = |index: &usize| !self.rows[*index].1.is_empty();
+        let ahead = (self.selected..self.rows.len()).find(can_open);
+        let behind = (0..=self.selected).rev().find(can_open);
+        let nearest = match forward {
+            true => ahead.or(behind),
+            false => behind.or(ahead),
+        };
+        self.selected = nearest.unwrap_or(self.selected);
     }
 
     pub fn selected_key(&self) -> Option<&str> {
@@ -585,15 +737,17 @@ impl List {
     pub fn on_key(&mut self, key: KeyEvent) -> bool {
         let last = self.rows.len().saturating_sub(1);
         let page = (self.area.height as usize).max(1);
-        self.selected = match key.code {
-            KeyCode::Up => self.selected.saturating_sub(1),
-            KeyCode::Down => (self.selected + 1).min(last),
-            KeyCode::PageUp => self.selected.saturating_sub(page),
-            KeyCode::PageDown => (self.selected + page).min(last),
-            KeyCode::Home => 0,
-            KeyCode::End => last,
+        let (selected, forward) = match key.code {
+            KeyCode::Up => (self.selected.saturating_sub(1), false),
+            KeyCode::Down => ((self.selected + 1).min(last), true),
+            KeyCode::PageUp => (self.selected.saturating_sub(page), false),
+            KeyCode::PageDown => ((self.selected + page).min(last), true),
+            KeyCode::Home => (0, true),
+            KeyCode::End => (last, false),
             _ => return false,
         };
+        self.selected = selected;
+        self.settle(forward);
         true
     }
 
@@ -601,11 +755,17 @@ impl List {
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> bool {
         let last = self.rows.len().saturating_sub(1);
         match mouse.kind {
-            MouseEventKind::ScrollUp => self.selected = self.selected.saturating_sub(3),
-            MouseEventKind::ScrollDown => self.selected = (self.selected + 3).min(last),
+            MouseEventKind::ScrollUp => {
+                self.selected = self.selected.saturating_sub(3);
+                self.settle(false);
+            }
+            MouseEventKind::ScrollDown => {
+                self.selected = (self.selected + 3).min(last);
+                self.settle(true);
+            }
             MouseEventKind::Down(MouseButton::Left) if mouse.row >= self.area.y => {
                 let index = self.top + (mouse.row - self.area.y) as usize;
-                if index < self.rows.len() {
+                if index < self.rows.len() && !self.rows[index].1.is_empty() {
                     self.selected = index;
                     return true;
                 }

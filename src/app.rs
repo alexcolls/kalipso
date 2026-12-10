@@ -1,8 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
@@ -13,7 +14,7 @@ use ratatui::buffer::Buffer as ScreenBuffer;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
@@ -24,12 +25,14 @@ use crate::editor::{
     self, Buffer, Doc, Editor, EditorCmd, Proposal, SELECTED, col_to_display, render_line,
 };
 use crate::files::{self, FileTree, FilesCmd, safe_join};
-use crate::git;
+use crate::git::{self, Ref};
+use crate::graph;
 use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
+use crate::market;
 use crate::search;
 use crate::stats;
-use crate::term::{Kind, Terminals};
+use crate::term::{self, Kind, Terminals};
 use crate::theme;
 use crate::update;
 
@@ -40,6 +43,8 @@ const GIT_CHECK_EVERY: u32 = 2;
 const LEFT_TABS: [&str; 3] = ["Files", "Changes", "History"];
 pub const CHANGES: usize = 1;
 pub const HISTORY: usize = 2;
+/// Commits the History tab reads at a time.
+const HISTORY_PAGE: usize = 1000;
 /// The first choice of the Changes tab's `b`, back to what isn't committed yet.
 const UNCOMMITTED: &str = "Uncommitted changes";
 /// Seconds without input before an update is offered, so a popup doesn't catch keys meant for a pane.
@@ -55,10 +60,17 @@ const EFFORT: &str = "Effort: ";
 const SHOW_HIDDEN: &str = "Show dotfiles and ignored files";
 const AUTO_UPDATE: &str = "Check for updates every hour";
 const RESET_PANES: &str = "Reset the pane sizes";
+const SHOW_QUOTES: &str = "Show market quotes in the footer";
 /// Followed by a release's tag.
 const UPDATE_TO: &str = "Update and reopen: ";
 /// Rows the tallest popover shows before it scrolls.
 const POPOVER_ROWS: usize = 18;
+/// Seconds before the footer's quotes move on by one, when they don't all fit.
+const QUOTE_TURN: u32 = 3;
+/// The most of the branch's name the footer shows.
+const BRANCH_CHARS: usize = 24;
+/// How old quotes are when the footer grays them out, as the requests keep failing.
+const QUOTES_STALE: Duration = Duration::from_secs(3 * 60);
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -75,7 +87,7 @@ pub enum Event {
     /// The checked-out branch, for the footer, and how many commits it is ahead of its
     /// upstream and behind it.
     Branch(Option<String>, Option<(usize, usize)>),
-    History(Option<Vec<git::LogLine>>),
+    History(Option<Vec<git::Commit>>),
     Lsp {
         server: usize,
         message: serde_json::Value,
@@ -109,6 +121,8 @@ pub enum Event {
     Stats(Vec<String>),
     /// A git action from the Changes or History tab finished, with what to tell the user.
     GitDone(Result<String, String>),
+    /// The footer's market quotes from `market::watch`, or `None` when the request failed.
+    Quotes(Option<Vec<market::Quote>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -125,7 +139,7 @@ impl Focus {
         match self {
             Focus::Files => " 1 Files ",
             Focus::Editor => " 2 Editor ",
-            Focus::Claude => " 3 Claude ",
+            Focus::Claude => " 3 Terminal ",
         }
     }
 }
@@ -161,7 +175,7 @@ impl Areas {
     /// `files` and `claude` are those panes' shares of the width, from 0 to 1.
     pub fn compute(area: Rect, zoomed: Option<Focus>, files: f32, claude: f32) -> Areas {
         let [main, status] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(area);
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
         let mut areas = Areas {
             status,
             ..Areas::default()
@@ -277,7 +291,11 @@ fn button_rows<'a>(
     titles: impl Iterator<Item = &'a str>,
     area: Rect,
 ) -> (Vec<Line<'static>>, TabHits) {
-    let style = Style::new().fg(Color::Black).bg(Color::DarkGray);
+    let key_style = Style::new()
+        .fg(Color::Black)
+        .bg(Color::Gray)
+        .add_modifier(Modifier::BOLD);
+    let label_style = Style::new().fg(Color::Gray);
     let (mut rows, mut hits) = (vec![Line::default()], Vec::new());
     let mut x = 0;
     for (index, title) in titles.enumerate() {
@@ -289,8 +307,10 @@ fn button_rows<'a>(
         let row = rows.len() as u16 - 1;
         hits.push((index, Rect::new(area.x + x, area.y + row, width, 1)));
         let line = rows.last_mut().expect("a row");
-        line.spans.push(Span::styled(format!(" {title} "), style));
-        line.spans.push(Span::raw(" "));
+        let (key, label) = title.split_once(' ').unwrap_or((title, ""));
+        line.spans.push(Span::styled(format!(" {key} "), key_style));
+        line.spans
+            .push(Span::styled(format!(" {label} "), label_style));
         x += width + 1;
     }
     (rows, TabHits(hits))
@@ -321,6 +341,19 @@ pub enum Then {
     Commit(changes::Plan),
     OpenPr(changes::PrDraft),
     CherryPick(String),
+    /// The History tab's `c`: the picked branch, or the commit on no branch.
+    Checkout,
+    /// A new branch, then a tag, at this commit.
+    Branch(String),
+    Tag(String),
+    Revert {
+        hash: String,
+        merge: bool,
+    },
+    /// How to reset the current branch to this commit. Hard asks again, with `HardReset`.
+    ResetMode(String),
+    HardReset(String),
+    FindCommit,
     TakeFile {
         branch: String,
         path: String,
@@ -576,9 +609,26 @@ pub struct App {
     picked: BTreeSet<String>,
     /// The last `git status`, to redraw the Changes tab without asking git again.
     status: Vec<(String, PathBuf)>,
-    /// The Changes tab's buttons from the last draw.
+    /// Lines added and removed in each changed file, from the same check.
+    counts: HashMap<PathBuf, (usize, usize)>,
+    /// The width the Changes tab's rows were laid out for.
+    changes_width: usize,
+    /// The Changes or History tab's buttons from the last draw.
     actions: TabHits,
     pub history: files::List,
+    /// The commits the History tab shows, in its order.
+    history_commits: Vec<git::Commit>,
+    /// Whether the History tab shows every branch, or only the checked-out one.
+    history_all: bool,
+    /// How many commits the History tab reads. Reaching the last one reads more.
+    history_limit: usize,
+    /// What `/` in the History tab last looked for, for `n`.
+    history_find: String,
+    /// Whether to read the history again when the read under way ends.
+    history_again: bool,
+    /// The columns the History tab's graph was cut to, a third of the tab, when its rows were
+    /// made.
+    history_graph: usize,
     pub editor: Editor,
     pub claude: Terminals,
     pub servers: Servers,
@@ -627,6 +677,15 @@ pub struct App {
     stats: Vec<String>,
     /// Whether to look for updates.
     auto_update: bool,
+    /// The footer's market quotes, the last ones `market::watch` got, and when.
+    quotes: Vec<market::Quote>,
+    quotes_at: Option<Instant>,
+    /// Whether the last request for quotes failed.
+    quotes_failed: bool,
+    /// Whether the footer shows the quotes, and they are fetched.
+    show_quotes: bool,
+    /// Where the mouse is over a footer item, to light it up.
+    hover: Option<(u16, u16)>,
 }
 
 impl App {
@@ -641,8 +700,16 @@ impl App {
             compare: None,
             picked: BTreeSet::new(),
             status: Vec::new(),
+            counts: HashMap::new(),
+            changes_width: 0,
             actions: TabHits::default(),
             history: files::List::default(),
+            history_commits: Vec::new(),
+            history_all: true,
+            history_limit: HISTORY_PAGE,
+            history_find: String::new(),
+            history_again: false,
+            history_graph: 0,
             editor: Editor::default(),
             claude: Terminals::new(root.clone(), tx.clone()),
             servers,
@@ -687,6 +754,11 @@ impl App {
             previewing: false,
             stats: Vec::new(),
             auto_update: true,
+            quotes: Vec::new(),
+            quotes_at: None,
+            quotes_failed: false,
+            show_quotes: true,
+            hover: None,
         }
         .with_saved_settings()
     }
@@ -710,8 +782,10 @@ impl App {
             self.files.refresh();
         }
         let auto_update = config["auto_update"].as_bool().unwrap_or(true);
+        let show_quotes = config["market_quotes"].as_bool().unwrap_or(true);
         let theme = config["theme"].as_str().map(str::to_owned);
         self.set_auto_update(auto_update);
+        self.set_show_quotes(show_quotes);
         if let Some(name) = theme {
             self.set_theme(&name);
         }
@@ -723,6 +797,11 @@ impl App {
             self.to_terminal += &sequence;
             self.themed = name != theme::OWN;
         }
+    }
+
+    fn set_show_quotes(&mut self, on: bool) {
+        self.show_quotes = on;
+        market::ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn set_auto_update(&mut self, on: bool) {
@@ -792,7 +871,7 @@ impl App {
                     .filter_map(commands::named)
                     .map(Command::item)
                     .collect();
-                items.extend([RESET_PANES, SHOW_HIDDEN].map(str::to_owned));
+                items.extend([RESET_PANES, SHOW_HIDDEN, SHOW_QUOTES].map(str::to_owned));
                 ("Layout".to_owned(), items)
             }
             Popover::Theme => {
@@ -805,6 +884,7 @@ impl App {
                 self.count_stats();
                 (format!("Stats: {}", self.project_name()), self.stats_rows())
             }
+            Popover::Markets => (self.markets_title(), self.markets_rows()),
             Popover::Kalipso => {
                 let mut items = vec![AUTO_UPDATE.to_owned()];
                 items.extend(self.update.iter().map(|tag| format!("{UPDATE_TO}{tag}")));
@@ -888,6 +968,8 @@ impl App {
             Some(self.files.show_hidden)
         } else if item == AUTO_UPDATE {
             Some(self.auto_update)
+        } else if item == SHOW_QUOTES {
+            Some(self.show_quotes)
         } else {
             None
         }
@@ -914,6 +996,13 @@ impl App {
         } else if item == AUTO_UPDATE {
             self.set_auto_update(!self.auto_update);
             ("auto_update", json!(self.auto_update))
+        } else if item == SHOW_QUOTES {
+            self.set_show_quotes(!self.show_quotes);
+            ("market_quotes", json!(self.show_quotes))
+        } else if let Some(quote) = self.quote_in(item) {
+            let url = quote.url();
+            self.modal = None;
+            return self.open_url(url);
         } else if item == RESET_PANES {
             (self.files_width, self.claude_width) = saved_widths(&Value::Null);
             self.resized = true; // Saved on the next tick.
@@ -1418,6 +1507,7 @@ impl App {
         let Some(snapshot) = snapshot else {
             self.needs_draw |= self.files.set_changes(Default::default());
             self.status.clear();
+            self.counts.clear();
             self.compare = None;
             self.refresh_changes();
             return;
@@ -1426,6 +1516,7 @@ impl App {
         self.editor.apply_bases(&snapshot.head, &snapshot.bases);
         self.needs_draw |= self.files.set_changes(snapshot.changes);
         self.status = snapshot.status;
+        self.counts = snapshot.counts;
         if self.compare.is_some() && self.head != snapshot.head {
             self.recompare();
         } else {
@@ -1438,24 +1529,44 @@ impl App {
         }
     }
 
-    /// Reads the commit history on a worker thread, one read at a time.
+    /// Reads the commit history on a worker thread, one read at a time. Asked during a read, it
+    /// reads again after it.
     fn load_history(&mut self) {
         if self.history_running {
+            self.history_again = true;
             return;
         }
         self.history_running = true;
         self.history_head = self.head.clone();
         let (tx, root) = (self.tx.clone(), self.root.clone());
+        let (all, limit) = (self.history_all, self.history_limit);
         thread::spawn(move || {
-            let _ = tx.send(Event::History(git::log(&root)));
+            let _ = tx.send(Event::History(git::history(&root, all, limit)));
         });
     }
 
-    fn on_history(&mut self, log: Option<Vec<git::LogLine>>) {
+    fn on_history(&mut self, commits: Option<Vec<git::Commit>>) {
         self.history_running = false;
         self.needs_draw = true;
-        self.history
-            .set_rows(log.as_deref().map_or_else(Vec::new, history_rows));
+        self.history_commits = commits.unwrap_or_default();
+        let rows = history_rows(&self.history_commits, self.history_graph);
+        self.history.set_rows(rows);
+        if std::mem::take(&mut self.history_again) {
+            self.load_history();
+        }
+    }
+
+    /// Reads older commits once the selection reaches the last one read, if there may be more.
+    fn history_more(&mut self) {
+        let read = self.history_commits.len();
+        if read == self.history_limit && self.history.selected + 1 >= read {
+            self.history_limit += HISTORY_PAGE;
+            self.load_history();
+        }
+    }
+
+    fn selected_commit(&self) -> Option<&git::Commit> {
+        self.history_commits.get(self.history.selected)
     }
 
     fn set_left(&mut self, tab: usize) {
@@ -1522,9 +1633,11 @@ impl App {
     }
 
     fn on_left_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Tab => return self.cycle_tab(1),
-            KeyCode::BackTab => return self.cycle_tab(-1),
+        match (key.modifiers, key.code) {
+            (KeyModifiers::SHIFT, KeyCode::Right) | (_, KeyCode::Tab) => return self.cycle_tab(1),
+            (KeyModifiers::SHIFT, KeyCode::Left) | (_, KeyCode::BackTab) => {
+                return self.cycle_tab(-1);
+            }
             _ => {}
         }
         if self.left == 0 {
@@ -1543,8 +1656,13 @@ impl App {
         if key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            || list.on_key(key)
         {
+            return;
+        }
+        if list.on_key(key) {
+            if self.left == HISTORY {
+                self.history_more();
+            }
             return;
         }
         let comparing = self.compare.is_some();
@@ -1589,20 +1707,101 @@ impl App {
             (CHANGES, KeyCode::Char('g')) => self.take_file_prompt(),
             (HISTORY, KeyCode::Enter) => self.open_commit(),
             (HISTORY, KeyCode::Char('R')) => self.load_history(),
-            (HISTORY, KeyCode::Char('p')) => {
-                if let Some(hash) = self.history.selected_key().map(str::to_owned) {
-                    self.cherry_pick_prompt(hash);
-                }
+            (HISTORY, KeyCode::Char('a')) => {
+                self.history_all = !self.history_all;
+                self.load_history();
             }
+            (HISTORY, KeyCode::Char('/')) => {
+                let query = &self.history_find;
+                self.modal = Some(Modal::input("Find a commit", query, Then::FindCommit));
+            }
+            (HISTORY, KeyCode::Char('n')) => self.find_commit(),
+            (HISTORY, code) => self.history_action(code),
             _ => {}
+        }
+    }
+
+    /// The History tab's actions on the selected commit.
+    fn history_action(&mut self, code: KeyCode) {
+        let Some(commit) = self.selected_commit().cloned() else {
+            return;
+        };
+        let short = commit.short.clone();
+        let onto = self.branch.clone().unwrap_or_else(|| "HEAD".into());
+        self.modal = Some(match code {
+            KeyCode::Char('p') => return self.cherry_pick_prompt(short),
+            KeyCode::Char('r') => {
+                let prompt = changes::review_prompt(&[], Some((&format!("{short}^"), &short)));
+                return self.ask_claude(&prompt);
+            }
+            KeyCode::Char('y') => {
+                self.message = Some(format!("Copied {}.", commit.hash));
+                return self.copy(commit.hash);
+            }
+            KeyCode::Char('c') => {
+                let mut items: Vec<String> = (commit.refs.iter())
+                    .filter_map(|name| match name {
+                        Ref::Head(Some(branch)) | Ref::Branch(branch) => Some(branch.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                items.extend(commit.refs.iter().filter_map(|name| match name {
+                    Ref::Remote(remote) => Some(format!("{remote} (track)")),
+                    _ => None,
+                }));
+                items.push(format!("{short} (detached)"));
+                Modal::pick(format!("Check out {short}"), items, Then::Checkout)
+            }
+            KeyCode::Char('b') => {
+                Modal::input(format!("New branch at {short}"), "", Then::Branch(short))
+            }
+            KeyCode::Char('t') => Modal::input(format!("Tag {short} as"), "", Then::Tag(short)),
+            KeyCode::Char('v') => Modal::Confirm {
+                title: format!("Revert {short} on {onto}? A new commit undoes it."),
+                then: Then::Revert {
+                    hash: short,
+                    merge: commit.parents.len() > 1,
+                },
+            },
+            KeyCode::Char('x') => Modal::pick(
+                format!("Reset {onto} to {short}"),
+                RESETS.map(str::to_owned).to_vec(),
+                Then::ResetMode(short),
+            ),
+            _ => return,
+        });
+    }
+
+    /// Selects the next commit, after the selected one and around, whose hash, refs, subject,
+    /// message or author has what `/` looked for, ignoring case.
+    fn find_commit(&mut self) {
+        let query = self.history_find.to_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        let count = self.history_commits.len();
+        let start = self.history.selected;
+        let found = (1..=count).map(|step| (start + step) % count).find(|&i| {
+            let commit = &self.history_commits[i];
+            let refs = commit.refs.iter().map(Ref::label);
+            [&commit.hash, &commit.subject, &commit.body, &commit.author]
+                .into_iter()
+                .cloned()
+                .chain(refs)
+                .any(|text| text.to_lowercase().contains(&query))
+        });
+        match found {
+            Some(index) => self.history.selected = index,
+            None => self.message = Some(format!("No commit has {}.", self.history_find)),
         }
     }
 
     /// Rebuilds the Changes tab's rows from the last status or comparison.
     fn refresh_changes(&mut self) {
+        let width = self.changes_width;
         let rows = match &self.compare {
-            Some(comparison) => compare_rows(comparison),
-            None => change_rows(&self.root, &self.status, &self.picked),
+            Some(comparison) => compare_rows(comparison, width),
+            None => change_rows(&self.root, &self.status, &self.counts, &self.picked, width),
         };
         if self.compare.is_none() {
             self.picked
@@ -1684,7 +1883,9 @@ impl App {
         self.stop_waiting();
         self.message = Some(result.unwrap_or_else(|err| err));
         self.recompare();
-        self.check_git(); // Which reloads the history if HEAD moved.
+        // Which reloads the history, as it has new commits or names.
+        self.history_head = None;
+        self.check_git();
         self.needs_draw = true;
     }
 
@@ -1843,30 +2044,99 @@ impl App {
             Some(c) => changes::review_prompt(&[], Some((&c.base, &c.head))),
             None => changes::review_prompt(&picked, None),
         };
-        match self.claude.new_tab(Kind::Claude, Some(&prompt)) {
+        self.ask_claude(&prompt);
+    }
+
+    /// Opens a Claude tab that starts on `prompt`.
+    fn ask_claude(&mut self, prompt: &str) {
+        match self.claude.new_tab(Kind::Claude, Some(prompt)) {
             Ok(()) => self.set_focus(Focus::Claude),
             Err(err) => self.message = Some(format!("Can't start Claude Code: {err}")),
         }
     }
 
-    /// The Changes tab's buttons, each with the key it presses.
-    fn change_actions(&self) -> &'static [(&'static str, KeyCode)] {
+    /// The Changes tab's first row: what's changed, or the compared branches, and how many
+    /// lines `c` or `P` would take.
+    fn changes_summary(&self, width: usize) -> Line<'static> {
+        let dim = Style::new().fg(Color::DarkGray);
+        let (left, counts) = match &self.compare {
+            Some(c) => (
+                vec![
+                    Span::styled(
+                        c.head.clone(),
+                        Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(" → ", dim),
+                    Span::styled(c.base.clone(), Style::new().fg(Color::Gray)),
+                ],
+                c.counts.values().copied().collect::<Vec<_>>(),
+            ),
+            None => {
+                let relative = |path: &PathBuf| {
+                    let path = path.strip_prefix(&self.root).ok()?;
+                    Some(path.display().to_string())
+                };
+                let taken = (self.status.iter())
+                    .filter(|(_, path)| {
+                        self.picked.is_empty()
+                            || relative(path).is_some_and(|file| self.picked.contains(&file))
+                    })
+                    .filter_map(|(_, path)| self.counts.get(path).copied())
+                    .collect();
+                let (text, style) = match (self.status.len(), self.picked.len()) {
+                    (0, _) => (
+                        "✓ Working tree clean".to_owned(),
+                        Style::new().fg(Color::Green),
+                    ),
+                    (all, 0) => (format!("{all} changed"), Style::new().fg(Color::Gray)),
+                    (all, chosen) => (
+                        format!("{chosen} of {all} chosen"),
+                        Style::new().fg(theme::accent()),
+                    ),
+                };
+                (
+                    vec![Span::styled(text, style.add_modifier(Modifier::BOLD))],
+                    taken,
+                )
+            }
+        };
+        let total = counts
+            .iter()
+            .fold((0, 0), |(a, d), (added, removed)| (a + added, d + removed));
+        let total = (total != (0, 0)).then_some(total);
+        files::spread(left, files::counts(total), width)
+    }
+
+    /// The Changes or History tab's buttons, each with the key it presses.
+    fn left_actions(&self) -> &'static [(&'static str, KeyCode)] {
         use KeyCode::Char;
-        if self.compare.is_some() {
+        if self.left == HISTORY {
             &[
-                ("b Compare", Char('b')),
+                ("c Checkout", Char('c')),
+                ("b Branch", Char('b')),
+                ("t Tag", Char('t')),
+                ("p Pick", Char('p')),
+                ("v Revert", Char('v')),
+                ("x Reset", Char('x')),
+                ("r Review", Char('r')),
+                ("/ Find", Char('/')),
+                ("a All", Char('a')),
+            ]
+        } else if self.compare.is_some() {
+            &[
                 ("p Cherry-pick", Char('p')),
                 ("g Take file", Char('g')),
                 ("P PR", Char('P')),
                 ("r Review", Char('r')),
+                ("b Compare", Char('b')),
                 ("Esc Back", KeyCode::Esc),
             ]
         } else {
             &[
-                ("b Compare", Char('b')),
                 ("c Commit", Char('c')),
                 ("P PR", Char('P')),
                 ("r Review", Char('r')),
+                ("b Compare", Char('b')),
             ]
         }
     }
@@ -1878,16 +2148,21 @@ impl App {
             return self.set_left(tab);
         }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && self.left == CHANGES
+            && matches!(self.left, CHANGES | HISTORY)
             && let Some(index) = self.actions.at(mouse.column, mouse.row)
         {
-            let code = self.change_actions()[index].1;
+            let code = self.left_actions()[index].1;
             return self.on_left_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
         match self.left {
             CHANGES if self.changes.on_mouse(mouse) => self.open_change(true),
-            HISTORY if self.history.on_mouse(mouse) => self.open_commit(),
-            CHANGES | HISTORY => {}
+            HISTORY => {
+                if self.history.on_mouse(mouse) {
+                    self.open_commit();
+                }
+                self.history_more();
+            }
+            CHANGES => {}
             _ => {
                 let cmd = self.files.on_mouse(mouse);
                 self.run_files_cmd(cmd);
@@ -1909,13 +2184,26 @@ impl App {
             ..area
         };
         self.actions = TabHits::default();
-        if self.left == CHANGES && self.repo {
-            let titles = self.change_actions().iter().map(|(title, _)| *title);
-            let (mut rows, hits) = button_rows(titles, body);
+        if matches!(self.left, CHANGES | HISTORY) && self.repo {
+            let mut rows = Vec::new();
+            if self.left == CHANGES {
+                rows.push(self.changes_summary(body.width as usize));
+            }
+            let titles = self.left_actions().iter().map(|(title, _)| *title);
+            let below = Rect {
+                y: body.y + rows.len() as u16,
+                ..body
+            };
+            let (buttons, hits) = button_rows(titles, below);
             self.actions = hits;
-            if let Some(c) = &self.compare {
+            rows.extend(buttons);
+            if self.left == HISTORY && !self.history_all {
+                let branch = self.branch.as_deref().unwrap_or("HEAD");
                 let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
-                rows.push(Line::styled(format!(" {} vs {}", c.head, c.base), style));
+                rows.push(Line::styled(
+                    format!(" Only {branch}  (a shows all)"),
+                    style,
+                ));
             }
             for line in rows {
                 if body.height == 0 {
@@ -1925,16 +2213,39 @@ impl App {
                 body.y += 1;
                 body.height -= 1;
             }
+            if self.left == CHANGES && body.width as usize != self.changes_width {
+                self.changes_width = body.width as usize;
+                self.refresh_changes();
+            }
         }
         let empty = match (self.repo, self.left) {
             (false, _) => "Not a git repository.",
-            (true, CHANGES) => "No changes.",
+            (true, CHANGES) => "b compares branches.",
             (true, _) if self.history_running => "Reading history...",
             (true, _) => "No commits yet.",
         };
         match self.left {
             CHANGES => self.changes.draw(frame, body, focused, empty),
-            HISTORY => self.history.draw(frame, body, focused, empty),
+            HISTORY => {
+                let graph = (body.width as usize / 3).max(6);
+                if graph != self.history_graph {
+                    self.history_graph = graph;
+                    let rows = history_rows(&self.history_commits, graph);
+                    self.history.set_rows(rows);
+                }
+                // The selected commit's details under the list, when there's room.
+                if body.height >= 18
+                    && let Some(commit) = self.selected_commit()
+                {
+                    let height = (body.height / 3).min(12);
+                    let [list, panel] =
+                        Layout::vertical([Constraint::Min(0), Constraint::Length(height)])
+                            .areas(body);
+                    frame.render_widget(commit_details(commit), panel);
+                    body = list;
+                }
+                self.history.draw(frame, body, focused, empty)
+            }
             _ => self.files.draw(frame, body, focused),
         }
     }
@@ -2016,6 +2327,32 @@ impl App {
                 }
                 self.idle = self.idle.saturating_add(1);
                 self.offer_update();
+                // The quotes that don't fit take turns.
+                self.needs_draw |= !self.quotes.is_empty() && self.ticks.is_multiple_of(QUOTE_TURN);
+            }
+            Event::Quotes(quotes) => {
+                self.quotes_failed = quotes.is_none();
+                if let Some(quotes) = quotes {
+                    self.quotes = quotes;
+                    self.quotes_at = Some(Instant::now());
+                }
+                let (title, rows) = (self.markets_title(), self.markets_rows());
+                if let Some(Modal::Pick {
+                    then: Then::Popover(Popover::Markets),
+                    title: open_title,
+                    items,
+                    filter,
+                    shown,
+                    selected,
+                    ..
+                }) = &mut self.modal
+                {
+                    *open_title = title;
+                    *shown = rank(&rows, filter);
+                    *items = rows;
+                    *selected = (*selected).min(shown.len().saturating_sub(1));
+                }
+                self.needs_draw = true;
             }
             Event::Git(snapshot) => self.on_git(snapshot),
             Event::Branch(branch, upstream) => {
@@ -2506,6 +2843,20 @@ impl App {
         }
     }
 
+    /// Lights up the footer item under the mouse, and redraws when that's another one.
+    fn hover_footer(&mut self, column: u16, row: u16) {
+        let item = |at: Option<(u16, u16)>| {
+            at.and_then(|(x, y)| self.footer_at(x, y))
+                .map(|(_, rect)| rect)
+        };
+        let hover = self
+            .footer_at(column, row)
+            .is_some()
+            .then_some((column, row));
+        self.needs_draw |= item(hover) != item(self.hover);
+        self.hover = hover;
+    }
+
     /// What the footer runs where it was clicked, and where that is.
     fn footer_at(&self, column: u16, row: u16) -> Option<(&'static Command, Rect)> {
         let pos = Position::new(column, row);
@@ -2564,6 +2915,48 @@ impl App {
             Then::CherryPick(hash) => self.in_background("Cherry-picking...", move |root| {
                 changes::cherry_pick(root, &hash)
             }),
+            Then::Checkout => {
+                let target = value.to_owned();
+                self.in_background("Checking out...", move |root| {
+                    changes::switch(root, &target)
+                })
+            }
+            Then::Branch(hash) => {
+                let name = value.trim().to_owned();
+                self.in_background("Making the branch...", move |root| {
+                    changes::branch_at(root, &name, &hash)
+                })
+            }
+            Then::Tag(hash) => {
+                let name = value.trim().to_owned();
+                self.in_background("Tagging...", move |root| changes::tag(root, &name, &hash))
+            }
+            Then::Revert { hash, merge } => self.in_background("Reverting...", move |root| {
+                changes::revert(root, &hash, merge)
+            }),
+            Then::ResetMode(hash) => {
+                let mode = value.split(':').next().unwrap_or_default().to_lowercase();
+                if mode == "hard" {
+                    let onto = self.branch.clone().unwrap_or_else(|| "HEAD".into());
+                    self.modal = Some(Modal::Confirm {
+                        title: format!(
+                            "Discard every uncommitted change and reset {onto} to {hash}?"
+                        ),
+                        then: Then::HardReset(hash),
+                    });
+                } else {
+                    self.in_background("Resetting...", move |root| {
+                        changes::reset(root, &hash, &mode)
+                    });
+                }
+            }
+            Then::HardReset(hash) => self.in_background("Resetting...", move |root| {
+                changes::reset(root, &hash, "hard")
+            }),
+            Then::FindCommit => {
+                self.history_find = value.to_owned();
+                self.find_commit();
+            }
             Then::TakeFile {
                 branch,
                 path,
@@ -2710,6 +3103,9 @@ impl App {
     }
 
     fn on_mouse(&mut self, mouse: MouseEvent) {
+        if mouse.kind == MouseEventKind::Moved {
+            self.hover_footer(mouse.column, mouse.row);
+        }
         if self.modal.is_some() {
             return self.on_modal_mouse(mouse);
         }
@@ -2824,11 +3220,29 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) => match &mut self.selection {
                 Some(selection) if selection.start != selection.end => selection.copy = true,
-                _ => self.selection = None,
+                Some(_) => {
+                    self.selection = None;
+                    self.open_url_at(position);
+                }
+                None => {}
             },
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.selection = None,
             _ => {}
         }
+    }
+
+    /// A click on a URL in the Claude pane opens it, as the window can't see the click.
+    fn open_url_at(&mut self, (column, row): (u16, u16)) {
+        if let Some(url) = self.claude.url_at(column, row) {
+            self.open_url(url);
+        }
+    }
+
+    fn open_url(&mut self, url: String) {
+        self.message = Some(match term::open_url(&url) {
+            Ok(()) => format!("Opening {url}"),
+            Err(err) => format!("Can't open {url}: {err}"),
+        });
     }
 
     fn draw_selection(&mut self, frame: &mut Frame) {
@@ -2884,26 +3298,16 @@ impl App {
             }
         }
         self.draw_selection(frame);
-        let status = self.areas.status;
-        let hints = Rect {
-            height: status.height.min(1),
-            ..status
-        };
-        frame.render_widget(Paragraph::new(self.status_line()), hints);
-        let footer = Rect {
-            y: status.y + hints.height,
-            height: status.height - hints.height,
-            ..status
-        };
-        self.draw_footer(frame, footer);
+        self.draw_footer(frame, self.areas.status);
         if let Some(modal) = &self.modal {
             (self.modal_area, self.modal_hits) =
                 draw_modal(frame, modal, &|item| self.is_set(item));
         }
     }
 
-    /// The bottom row: buttons, then the branch and its state, and the version. A ▴ marks those
-    /// that open a popover, and the branch and version open one too.
+    /// The bottom row: the focused pane, the buttons, market quotes (or instead a message, or
+    /// a mode's keys), then the branch and its state, and the version. A ▴ marks the buttons
+    /// that open a popover; the quotes, the branch and the version open one too.
     fn draw_footer(&mut self, frame: &mut Frame, area: Rect) {
         self.footer.clear();
         if area.is_empty() {
@@ -2916,49 +3320,82 @@ impl App {
             }) => Some(*kind),
             _ => None,
         };
+        let hovered =
+            |rect: Rect| (self.hover).is_some_and(|(x, y)| rect.contains(Position::new(x, y)));
         let info = self.project_info();
         let info_width = info.iter().map(|(span, _)| span.width()).sum::<usize>() as u16;
-        let [buttons, info_area] = Layout::horizontal([
+        let [left, info_area] = Layout::horizontal([
             Constraint::Min(0),
             Constraint::Length(info_width.min(area.width)),
         ])
         .areas(area);
-        let mut spans = Vec::new();
-        let mut x = buttons.x;
+        let chip = Style::new().fg(Color::Black).bg(theme::accent());
+        // Not bold: terminals brighten bold black, which then fades into the accent.
+        let title = Span::styled(self.focus.title(), chip);
+        let mut x = left.x + title.width() as u16;
+        let mut spans = vec![title];
+        // A message or a mode's keys hide the buttons it needs the room of, until it goes.
+        let notice = self.notice();
+        let room = notice
+            .as_ref()
+            .map_or(0, |notice| notice.width() as u16 + 1);
         for (label, name) in commands::FOOTER {
             let command = commands::named(name).expect("a footer button's command");
             let kind = match command.action {
                 Action::Popover(kind) => Some(kind),
                 Action::Keys(_) => None,
             };
-            let text = match kind {
-                Some(_) => format!(" {label} ▴ "),
-                None => format!(" {label} "),
-            };
-            let width = text.width() as u16;
-            if x + width > buttons.right() {
+            let mark = if kind.is_some() { " ▴ " } else { " " };
+            let width = (label.width() + 1 + mark.width()) as u16;
+            if x + width + room > left.right() {
                 break; // Only the buttons that fit.
             }
-            let background = match kind {
-                Some(_) if kind == open => theme::accent(),
-                _ => Color::DarkGray,
+            let rect = Rect::new(x, area.y, width, 1);
+            let accent = Style::new().fg(theme::accent());
+            let (style, mark_style) = if kind.is_some() && kind == open {
+                (chip, chip)
+            } else if hovered(rect) {
+                (accent.add_modifier(Modifier::BOLD), accent)
+            } else {
+                (Style::new(), Style::new().fg(theme::MUTED))
             };
-            spans.push(Span::styled(
-                text,
-                Style::new().fg(Color::Black).bg(background),
-            ));
-            spans.push(Span::raw(" "));
-            self.footer.push((command, Rect::new(x, area.y, width, 1)));
-            x += width + 1;
+            spans.push(Span::styled(format!(" {label}"), style));
+            spans.push(Span::styled(mark, mark_style));
+            self.footer.push((command, rect));
+            x += width;
         }
-        frame.render_widget(Paragraph::new(Line::from(spans)), buttons);
+        frame.render_widget(Paragraph::new(Line::from(spans)), left);
+        let middle = Rect::new(x, area.y, left.right().saturating_sub(x), 1);
+        let line = match notice {
+            Some(mut notice) => {
+                notice.spans.insert(0, Span::raw(" ")); // Keeps the line's color.
+                notice
+            }
+            None => {
+                let line = self.quotes_line(middle.width as usize);
+                let rect = Rect::new(x, area.y, line.width() as u16, 1);
+                if !rect.is_empty() {
+                    let markets = commands::popover_command(Popover::Markets);
+                    self.footer.push((markets, rect));
+                }
+                if hovered(rect) {
+                    line.patch_style(Modifier::UNDERLINED)
+                } else {
+                    line
+                }
+            }
+        };
+        frame.render_widget(Paragraph::new(line), middle);
         let mut x = info_area.x;
         let mut line = Vec::new();
-        for (span, kind) in info {
+        for (mut span, kind) in info {
             let width = (span.width() as u16).min(info_area.right().saturating_sub(x));
+            let rect = Rect::new(x, area.y, width, 1);
             if width > 0 {
-                let command = commands::popover_command(kind);
-                self.footer.push((command, Rect::new(x, area.y, width, 1)));
+                self.footer.push((commands::popover_command(kind), rect));
+            }
+            if hovered(rect) {
+                span = span.patch_style(Modifier::UNDERLINED);
             }
             x += width;
             line.push(span);
@@ -2973,61 +3410,171 @@ impl App {
         )
     }
 
-    /// The branch and its state, which open the Git popover, then the version, which opens
-    /// Kalipso's.
+    /// The branch and its state, which open the Git popover, then the version, or the update
+    /// waiting, which opens Kalipso's.
     fn project_info(&self) -> Vec<(Span<'static>, Popover)> {
         let mut spans = Vec::new();
-        let magenta = Style::new().fg(Color::Magenta);
-        if let Some(branch) = &self.branch {
-            spans.push(Span::styled(format!(" ⎇ {branch}"), magenta));
+        let branch = Style::new().fg(theme::BRANCH);
+        if let Some(name) = &self.branch {
+            // Long names leave room for the rest. The Git popover has it whole.
+            let name = match name.chars().nth(BRANCH_CHARS) {
+                Some(_) => name.chars().take(BRANCH_CHARS - 1).collect::<String>() + "…",
+                None => name.clone(),
+            };
+            spans.push(Span::styled(format!(" ⎇ {name}"), branch));
             if let Some((ahead, behind)) = self.upstream
                 && (ahead, behind) != (0, 0)
             {
-                spans.push(Span::styled(format!(" ↑{ahead} ↓{behind}"), magenta));
+                spans.push(Span::styled(format!(" ↑{ahead} ↓{behind}"), branch));
             }
         }
         if self.repo {
             spans.push(match self.status.len() {
-                0 => Span::styled("  ✓ clean", Style::new().fg(Color::Green)),
-                count => Span::styled(
-                    format!("  ● {count} changed"),
-                    Style::new().fg(Color::Yellow),
-                ),
+                0 => Span::styled("  ✓ clean", Style::new().fg(theme::RISE)),
+                count => Span::styled(format!("  ● {count} changed"), Style::new().fg(theme::NOTE)),
             });
         }
         let mut spans: Vec<_> = (spans.into_iter())
             .map(|span| (span, Popover::Git))
             .collect();
-        let version = format!("  v{} ▴ ", env!("CARGO_PKG_VERSION"));
-        let version = Span::styled(version, Style::new().fg(Color::DarkGray));
+        let version = match &self.update {
+            Some(tag) => Span::styled(
+                format!("  update {tag} ▴ "),
+                Style::new().fg(theme::NOTE).add_modifier(Modifier::BOLD),
+            ),
+            None => Span::styled(
+                format!("  v{} ▴ ", env!("CARGO_PKG_VERSION")),
+                Style::new().fg(theme::MUTED),
+            ),
+        };
         spans.push((version, Popover::Kalipso));
         spans
     }
 
-    fn status_line(&self) -> Line<'static> {
-        let (text, style) = match &self.message {
-            Some(message) => (message.clone(), Style::new().fg(Color::Yellow)),
-            None => {
-                let hints = match self.focus {
-                    Focus::Files => match self.left {
-                        CHANGES if self.compare.is_some() => files::COMPARE_HINTS,
-                        CHANGES => files::CHANGES_HINTS,
-                        HISTORY => files::HISTORY_HINTS,
-                        _ => files::HINTS,
-                    },
-                    Focus::Editor => self.editor.hints(),
-                    Focus::Claude => self.claude.hints(),
-                };
-                (hints.to_owned(), Style::new().fg(Color::DarkGray))
-            }
+    /// A message, or the keys of a mode the focused pane is in, for the footer to show
+    /// instead of the quotes. A pane's usual keys are in the Keys popover.
+    fn notice(&self) -> Option<Line<'static>> {
+        if let Some(message) = &self.message {
+            return Some(Line::styled(message.clone(), Style::new().fg(theme::NOTE)));
+        }
+        let hints = match self.focus {
+            Focus::Files if self.left == CHANGES && self.compare.is_some() => files::COMPARE_HINTS,
+            Focus::Files => return None,
+            Focus::Editor => self.editor.hints(),
+            Focus::Claude => self.claude.hints(),
         };
-        Line::from(vec![
-            Span::styled(
-                self.focus.title(),
-                Style::new().fg(Color::Black).bg(theme::accent()),
-            ),
-            Span::styled(format!(" {text}"), style),
-        ])
+        let modes = [
+            files::COMPARE_HINTS,
+            editor::PROPOSAL_HINTS,
+            term::MENU_HINTS,
+            term::SCROLL_HINTS,
+        ];
+        (modes.contains(&hints)).then(|| Line::styled(hints, Style::new().fg(theme::MUTED)))
+    }
+
+    /// The market quotes that fit in `width`: a gray label, the price, and today's change in
+    /// green or red. Closed markets' prices are gray, and so is everything when the quotes are
+    /// old. Quotes that don't all fit take turns, moving on by one every [`QUOTE_TURN`]
+    /// seconds.
+    fn quotes_line(&self, width: usize) -> Line<'static> {
+        let muted = Style::new().fg(theme::MUTED);
+        if !self.show_quotes {
+            return Line::default();
+        }
+        if self.quotes.is_empty() {
+            return match self.quotes_failed {
+                true if width >= 16 => Line::styled(" markets offline", muted),
+                _ => Line::default(),
+            };
+        }
+        let stale = (self.quotes_at).is_some_and(|at| at.elapsed() > QUOTES_STALE);
+        let quotes: Vec<[Span<'static>; 3]> = (self.quotes.iter())
+            .map(|quote| {
+                let price = if stale || !quote.open {
+                    muted
+                } else {
+                    Style::new()
+                };
+                let change = match quote.direction() {
+                    _ if stale => muted,
+                    1 => Style::new().fg(theme::RISE),
+                    -1 => Style::new().fg(theme::FALL),
+                    _ => muted,
+                };
+                [
+                    Span::styled(format!(" {} ", quote.label), muted),
+                    Span::styled(quote.price_text(), price),
+                    Span::styled(format!(" {} ", quote.change_text()), change),
+                ]
+            })
+            .collect();
+        let total: usize = quotes.iter().flatten().map(Span::width).sum();
+        let first = if total <= width {
+            0
+        } else {
+            (self.ticks / QUOTE_TURN) as usize % quotes.len()
+        };
+        let mut used = 0;
+        let mut line = Vec::new();
+        let count = quotes.len();
+        for quote in quotes.into_iter().cycle().skip(first).take(count) {
+            used += quote.iter().map(Span::width).sum::<usize>();
+            if used > width {
+                break;
+            }
+            line.extend(quote);
+        }
+        Line::from(line)
+    }
+
+    /// The Markets popover's title: how old the quotes are.
+    fn markets_title(&self) -> String {
+        let age = |at: Instant| match at.elapsed().as_secs() {
+            secs @ 0..60 => format!("{secs} s"),
+            secs @ 60..3600 => format!("{} min", secs / 60),
+            secs => format!("{} h", secs / 3600),
+        };
+        match (self.quotes_at, self.quotes_failed) {
+            (Some(at), false) => format!("Markets · updated {} ago", age(at)),
+            (Some(at), true) => format!("Markets · offline, from {} ago", age(at)),
+            (None, true) => "Markets · offline".to_owned(),
+            (None, false) => "Markets".to_owned(),
+        }
+    }
+
+    /// A row per quote, which opens its page on Yahoo Finance, then the setting.
+    fn markets_rows(&self) -> Vec<String> {
+        let price_width = (self.quotes.iter())
+            .map(|quote| quote.price_text().len())
+            .max()
+            .unwrap_or(0);
+        let mut rows: Vec<String> = (self.quotes.iter())
+            .map(|quote| {
+                format!(
+                    "{:<7}{:>price_width$}  {:<7} {}{}",
+                    quote.label,
+                    quote.price_text(),
+                    quote.change_text(),
+                    quote.name,
+                    if quote.open { "" } else { " · closed" },
+                )
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(match (self.show_quotes, self.quotes_failed) {
+                (false, _) => "Quotes are off".to_owned(),
+                (true, true) => "Can't reach Yahoo Finance".to_owned(),
+                (true, false) => "Loading quotes...".to_owned(),
+            });
+        }
+        rows.push(SHOW_QUOTES.to_owned());
+        rows
+    }
+
+    /// The quote a Markets popover row is for.
+    fn quote_in(&self, row: &str) -> Option<&market::Quote> {
+        let label = row.split(' ').next()?;
+        self.quotes.iter().find(|quote| quote.label == label)
     }
 }
 
@@ -3042,100 +3589,171 @@ fn saved_widths(config: &Value) -> (f32, f32) {
     (share("files", 0.18), share("claude", 0.4))
 }
 
-/// The Changes tab: each changed file in the project with its two status letters, keyed by
-/// its path relative to `root`. Files chosen with Space have a dot.
+/// Where a file's `git status --short` letters put it in the Changes tab, as VS Code does:
+/// 0 for a merge conflict, 1 for staged, 2 for changed in the working tree. With its letter.
+fn change_kind(code: &str) -> (usize, char) {
+    let mut letters = code.chars();
+    let (staged, unstaged) = (letters.next().unwrap_or(' '), letters.next().unwrap_or(' '));
+    match (staged, unstaged) {
+        ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D') => (0, '!'),
+        ('?', _) => (2, 'U'),
+        (staged, ' ') => (1, staged),
+        (_, unstaged) => (2, unstaged),
+    }
+}
+
+/// The Changes tab: the changed files in sections (conflicts, staged, changed), each keyed by
+/// its path relative to `root`, laid out for `width` columns. Files chosen with Space have a
+/// filled dot.
 fn change_rows(
     root: &Path,
     status: &[(String, PathBuf)],
+    counts: &HashMap<PathBuf, (usize, usize)>,
     picked: &BTreeSet<String>,
+    width: usize,
 ) -> Vec<(Line<'static>, String)> {
-    status
-        .iter()
-        .filter_map(|(code, path)| {
-            let relative = path.strip_prefix(root).ok()?.display().to_string();
-            let mark = if picked.contains(&relative) {
-                "● "
-            } else {
-                "  "
-            };
-            let line = Line::from(vec![
-                Span::styled(mark, Style::new().fg(theme::accent())),
-                Span::styled(code.clone(), Style::new().fg(status_color(code))),
-                Span::raw(format!(" {relative}")),
-            ]);
-            Some((line, relative))
-        })
-        .collect()
-}
-
-fn status_color(code: &str) -> Color {
-    if code.contains('D') {
-        Color::Red
-    } else if code == "??" || code.contains('A') {
-        Color::Green
-    } else {
-        Color::Yellow
+    let mut sections: [Vec<(Line<'static>, String)>; 3] = Default::default();
+    for (code, path) in status {
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.display().to_string();
+        let (section, letter) = change_kind(code);
+        let chosen = Some(picked.contains(&relative));
+        let line = files::change_line(&relative, letter, counts.get(path).copied(), chosen, width);
+        sections[section].push((line, relative));
     }
+    let titles = ["Merge conflicts", "Staged", "Changes"];
+    let mut rows = Vec::new();
+    for (title, section) in titles.into_iter().zip(sections) {
+        if !section.is_empty() {
+            rows.push((
+                files::section_line(title, section.len(), width),
+                String::new(),
+            ));
+            rows.extend(section);
+        }
+    }
+    rows
 }
 
 /// The Changes tab while comparing branches: the commits, keyed `c:<hash>`, then the files,
-/// keyed `f:<path>`.
-fn compare_rows(comparison: &git::Comparison) -> Vec<(Line<'static>, String)> {
-    let header = |text: String| {
-        let style = Style::new().fg(Color::Gray).add_modifier(Modifier::BOLD);
-        (Line::styled(text, style), String::new())
-    };
-    let mut rows = vec![header(format!("Commits ({})", comparison.commits.len()))];
+/// keyed `f:<path>`, laid out for `width` columns.
+fn compare_rows(comparison: &git::Comparison, width: usize) -> Vec<(Line<'static>, String)> {
+    let dim = Style::new().fg(Color::DarkGray);
+    let count = comparison.commits.len();
+    let mut rows = vec![(files::section_line("Commits", count, width), String::new())];
     for commit in &comparison.commits {
-        let line = Line::from(vec![
+        let left = vec![
             Span::styled(format!("{} ", commit.hash), Style::new().fg(Color::Yellow)),
             Span::raw(commit.subject.clone()),
-            Span::styled(
-                format!("  {}, {}", commit.author, commit.date),
-                Style::new().fg(Color::DarkGray),
-            ),
-        ]);
+        ];
+        let right = vec![Span::styled(files::short_age(&commit.date), dim)];
+        let line = files::spread(left, right, width);
         rows.push((line, format!("c:{}", commit.hash)));
     }
-    rows.push(header(format!("Files ({})", comparison.files.len())));
+    let count = comparison.files.len();
+    rows.push((files::section_line("Files", count, width), String::new()));
     for (code, path) in &comparison.files {
-        let line = Line::from(vec![
-            Span::styled(code.clone(), Style::new().fg(status_color(code))),
-            Span::raw(format!(" {path}")),
-        ]);
+        let letter = code.chars().next().unwrap_or('M');
+        let counts = comparison.counts.get(path).copied();
+        let line = files::change_line(path, letter, counts, None, width);
         rows.push((line, format!("f:{path}")));
     }
     rows
 }
 
-/// The History tab: git's graph, then each commit's hash, refs, subject, author and age.
-fn history_rows(log: &[git::LogLine]) -> Vec<(Line<'static>, String)> {
-    log.iter()
-        .map(|row| {
-            let mut spans = vec![Span::styled(
-                row.graph.clone(),
+/// The History tab's reset modes. The word before the colon is git's.
+const RESETS: [&str; 3] = [
+    "Soft: keep the changes since in the index",
+    "Mixed: keep the changes since in the files",
+    "Hard: discard them and every uncommitted change",
+];
+
+/// The History tab: the branch graph, at most `graph` columns of it, then each commit's hash,
+/// refs, subject, author and age, keyed by its short hash.
+fn history_rows(commits: &[git::Commit], graph: usize) -> Vec<(Line<'static>, String)> {
+    let graphs = graph::rows(commits, graph);
+    (commits.iter().zip(graphs))
+        .map(|(commit, mut spans)| {
+            spans.push(Span::styled(
+                format!("{} ", commit.short),
+                Style::new().fg(Color::Yellow),
+            ));
+            spans.extend(ref_spans(&commit.refs));
+            spans.push(Span::raw(commit.subject.clone()));
+            spans.push(Span::styled(
+                format!("  {}, {}", commit.author, commit.age),
                 Style::new().fg(Color::DarkGray),
-            )];
-            if !row.hash.is_empty() {
-                spans.push(Span::styled(
-                    format!("{} ", row.hash),
-                    Style::new().fg(Color::Yellow),
-                ));
-                if !row.refs.is_empty() {
-                    spans.push(Span::styled(
-                        format!("({}) ", row.refs),
-                        Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
-                    ));
-                }
-                spans.push(Span::raw(row.subject.clone()));
-                spans.push(Span::styled(
-                    format!("  {}, {}", row.author, row.date),
-                    Style::new().fg(Color::DarkGray),
-                ));
-            }
-            (Line::from(spans), row.hash.clone())
+            ));
+            (Line::from(spans), commit.short.clone())
         })
         .collect()
+}
+
+/// A commit's names as git shows them, each coloured by kind: `(HEAD -> main, origin/main) `.
+fn ref_spans(refs: &[Ref]) -> Vec<Span<'static>> {
+    if refs.is_empty() {
+        return Vec::new();
+    }
+    let gray = Style::new().fg(Color::DarkGray);
+    let mut spans = vec![Span::styled("(", gray)];
+    for (index, name) in refs.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(", ", gray));
+        }
+        let color = match name {
+            Ref::Head(_) => theme::accent(),
+            Ref::Branch(_) => Color::Green,
+            Ref::Remote(_) => Color::Red,
+            Ref::Tag(_) => Color::Yellow,
+        };
+        let style = Style::new().fg(color).add_modifier(Modifier::BOLD);
+        spans.push(Span::styled(name.label(), style));
+    }
+    spans.push(Span::styled(") ", gray));
+    spans
+}
+
+/// The History tab's panel about the selected commit: who made it and when, its parents and
+/// names, and its whole message.
+fn commit_details(commit: &git::Commit) -> Paragraph<'static> {
+    let gray = Style::new().fg(Color::DarkGray);
+    let mut lines = vec![
+        Line::styled(commit.hash.clone(), Style::new().fg(Color::Yellow)),
+        Line::from(vec![
+            Span::raw(commit.author.clone()),
+            Span::styled(format!(" <{}>", commit.email), gray),
+        ]),
+        Line::styled(format!("{} ({})", commit.date, commit.age), gray),
+    ];
+    if !commit.parents.is_empty() {
+        let short = commit.short.len();
+        let parents: Vec<&str> = (commit.parents.iter())
+            .map(|parent| &parent[..short.min(parent.len())])
+            .collect();
+        let label = if parents.len() > 1 {
+            "Merges"
+        } else {
+            "Parent"
+        };
+        lines.push(Line::styled(
+            format!("{label} {}", parents.join(", ")),
+            gray,
+        ));
+    }
+    if !commit.refs.is_empty() {
+        lines.push(Line::from(ref_spans(&commit.refs)));
+    }
+    lines.push(Line::styled(
+        commit.subject.clone(),
+        Style::new().add_modifier(Modifier::BOLD),
+    ));
+    lines.extend(commit.body.lines().map(|line| Line::raw(line.to_owned())));
+    let block = Block::new().borders(Borders::TOP).border_style(gray);
+    Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .block(block)
 }
 
 /// The bordered frame around a pane, highlighted when focused.
@@ -3213,17 +3831,11 @@ fn draw_popover(
             Rect::new(x, screen.y + (screen.height - height) / 3, width, height)
         }
     };
-    let mut block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme::accent()))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
+    let mut block = popup_block(title);
     if !filter.is_empty() {
         let typed = Line::styled(
             format!(" filter: {filter} "),
-            Style::new().fg(Color::DarkGray),
+            Style::new().add_modifier(Modifier::DIM),
         );
         block = block.title_bottom(typed);
     }
@@ -3235,7 +3847,8 @@ fn draw_popover(
         return (area, TabHits(hits));
     }
     if shown.is_empty() {
-        let none = Paragraph::new("  nothing matches").style(Style::new().fg(Color::DarkGray));
+        let none =
+            Paragraph::new("  nothing matches").style(Style::new().add_modifier(Modifier::DIM));
         frame.render_widget(none, inner);
     }
     let visible = inner.height as usize;
@@ -3258,11 +3871,40 @@ fn draw_popover(
         } else {
             "  "
         };
-        let line = Line::from(vec![Span::styled(check, mark), Span::raw(item.clone())]);
-        frame.render_widget(Paragraph::new(line).style(style), rect);
+        let mut line = vec![Span::styled(check, mark)];
+        if row == *selected {
+            line.push(Span::raw(item.clone()));
+        } else {
+            line.extend(item_spans(item));
+        }
+        frame.render_widget(Paragraph::new(Line::from(line)).style(style), rect);
         hits.push((row, rect));
     }
     (area, TabHits(hits))
+}
+
+/// A popover row's words, with those that start with ▲ or ▼ in green or red.
+fn item_spans(item: &str) -> Vec<Span<'static>> {
+    (item.split_inclusive(' '))
+        .map(|word| match word.chars().next() {
+            Some('▲') => Span::styled(word.to_owned(), Style::new().fg(theme::RISE)),
+            Some('▼') => Span::styled(word.to_owned(), Style::new().fg(theme::FALL)),
+            _ => Span::raw(word.to_owned()),
+        })
+        .collect()
+}
+
+/// The frame of every popup and popover: the accent border, a bold title and a solid
+/// background, so it stands out from the panes behind it even in a see-through terminal.
+fn popup_block(title: &str) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(Color::Black))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::new().add_modifier(Modifier::BOLD),
+        ))
 }
 
 /// Draws the popup. Returns where it is and, for a list, where each row is.
@@ -3279,6 +3921,10 @@ fn draw_modal(
         return draw_popover(frame, modal, is_set);
     }
     let screen = frame.area();
+    // Fade what's behind, so the eye goes to the popup. Popovers are small menus and don't.
+    frame
+        .buffer_mut()
+        .set_style(screen, Style::new().add_modifier(Modifier::DIM));
     let (title, list_rows) = match modal {
         Modal::Input { title, .. } | Modal::Confirm { title, .. } | Modal::Wait(title) => {
             (title, 0)
@@ -3306,13 +3952,21 @@ fn draw_modal(
         width,
         height,
     };
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(Color::Yellow))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::new().fg(Color::Yellow),
-        ));
+    // The keys it takes, on the bottom border. A question and a wait say theirs inside.
+    let keys: &[(&str, &str)] = match modal {
+        Modal::Input { .. } => &[("Enter", "ok"), ("Esc", "cancel")],
+        Modal::Pick { .. } => &[("↑↓", "move"), ("Enter", "choose"), ("Esc", "close")],
+        _ => &[],
+    };
+    let mut hints = vec![Span::raw(" ")];
+    for (key, what) in keys {
+        let style = Style::new()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD);
+        hints.push(Span::styled(*key, style));
+        hints.push(Span::raw(format!(" {what}  ")));
+    }
+    let block = popup_block(title).title_bottom(Line::from(hints).right_aligned());
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
@@ -3351,18 +4005,18 @@ fn draw_modal(
             let rows = inner.height.saturating_sub(1) as usize;
             let top = (*selected + 1).saturating_sub(rows);
             let mut lines = vec![Line::from(vec![
-                Span::styled("filter: ", Style::new().fg(Color::DarkGray)),
+                Span::styled("filter: ", Style::new().add_modifier(Modifier::DIM)),
                 Span::raw(filter.clone()),
             ])];
             if shown.is_empty() {
                 lines.push(Line::from(Span::styled(
                     "(no matches)",
-                    Style::new().fg(Color::DarkGray),
+                    Style::new().add_modifier(Modifier::DIM),
                 )));
             }
             for (row, &index) in shown.iter().enumerate().skip(top).take(rows) {
                 let style = if row == *selected {
-                    Style::new().fg(Color::Black).bg(Color::Yellow)
+                    Style::new().fg(Color::Black).bg(theme::accent())
                 } else {
                     Style::new()
                 };
@@ -3700,7 +4354,7 @@ mod tests {
         ] {
             assert!(screen.contains(text), "{text}");
         }
-        assert!(app.status_line().to_string().contains("Enter or 1-3"));
+        assert!(app.notice().unwrap().to_string().contains("Enter or 1-3"));
         press(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
         assert!(
             matches!(app.claude.tabs[1], Tab::Run(_)),
@@ -3763,6 +4417,282 @@ mod tests {
         );
     }
 
+    fn render(app: &mut App, width: u16, height: u16) -> ScreenBuffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn row_text(buffer: &ScreenBuffer, row: u16) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, row)].symbol())
+            .collect()
+    }
+
+    /// The footer's text, and the style of the cell where `text` starts in it.
+    fn footer_cell(app: &mut App, width: u16, text: &str) -> (String, Style) {
+        let buffer = render(app, width, 30);
+        let footer = row_text(&buffer, 29);
+        let column = footer[..footer
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {footer}"))]
+            .chars()
+            .count() as u16;
+        (footer, buffer[(column, 29)].style())
+    }
+
+    fn some_quotes() -> Vec<market::Quote> {
+        let mut eur = market::quote("EUR", 1.085, 0.1);
+        eur.decimals = 4;
+        let mut sp500 = market::quote("SP500", 7258.07, 0.001);
+        sp500.open = false;
+        vec![market::quote("BTC", 48111.61, -2.986), eur, sp500]
+    }
+
+    #[test]
+    fn footer_quotes_point_their_way_and_gray_out_when_closed_or_old() {
+        let mut app = test_app();
+        app.handle(Event::Quotes(Some(some_quotes())));
+        let (footer, fall) = footer_cell(&mut app, 220, "▼2.99%");
+        assert!(
+            footer.contains(" BTC 48,111.61 ▼2.99%  EUR 1.0850 ▲0.10%  SP500 7,258.07 0.00% "),
+            "{footer}"
+        );
+        assert_eq!(fall.fg, Some(theme::FALL));
+        assert_eq!(footer_cell(&mut app, 220, "▲0.10%").1.fg, Some(theme::RISE));
+        assert_eq!(
+            footer_cell(&mut app, 220, "0.00%").1.fg,
+            Some(theme::MUTED),
+            "flat"
+        );
+        assert_eq!(
+            footer_cell(&mut app, 220, "BTC").1.fg,
+            Some(theme::MUTED),
+            "labels"
+        );
+        assert_eq!(
+            footer_cell(&mut app, 220, "48,111").1.fg,
+            Some(Color::Reset)
+        );
+        assert_eq!(
+            footer_cell(&mut app, 220, "7,258").1.fg,
+            Some(theme::MUTED),
+            "SP500's market is closed"
+        );
+
+        app.handle(Event::Quotes(None));
+        assert_eq!(
+            footer_cell(&mut app, 220, "▼2.99%").1.fg,
+            Some(theme::FALL),
+            "one failed request keeps the quotes as they are"
+        );
+        app.quotes_at = Instant::now().checked_sub(QUOTES_STALE * 2);
+        assert_eq!(
+            footer_cell(&mut app, 220, "▼2.99%").1.fg,
+            Some(theme::MUTED),
+            "old"
+        );
+
+        app.message = Some("Saved.".into());
+        let (footer, message) = footer_cell(&mut app, 220, "Saved.");
+        assert!(!footer.contains("BTC"), "a message takes their place");
+        assert_eq!(message.fg, Some(theme::NOTE));
+        app.focus = Focus::Claude;
+        app.claude.scroll_mode = true;
+        app.message = None;
+        let (_, keys) = footer_cell(&mut app, 220, "SCROLL MODE");
+        assert_eq!(keys.fg, Some(theme::MUTED), "a mode's keys");
+        app.claude.scroll_mode = false;
+        app.focus = Focus::Files;
+        app.message = None;
+
+        app.quotes.clear();
+        assert!(
+            footer_cell(&mut app, 220, "markets offline")
+                .0
+                .contains("Keys ▴")
+        );
+        app.quotes_failed = false;
+        app.handle(Event::Quotes(Some(some_quotes())));
+        app.set_show_quotes(false);
+        let footer = row_text(&render(&mut app, 220, 30), 29);
+        assert!(!footer.contains("BTC"), "{footer}");
+        app.set_show_quotes(true);
+    }
+
+    #[test]
+    fn the_ticker_opens_markets_where_a_quote_opens_its_page_and_quotes_turn_off() {
+        let mut app = test_app();
+        app.handle(Event::Quotes(Some(some_quotes())));
+        screen_text(&mut app);
+        let ticker = find_on_screen(&mut app, "BTC 48,111.61");
+        click(&mut app, ticker);
+        let Some(Modal::Pick {
+            items,
+            title,
+            then: Then::Popover(Popover::Markets),
+            ..
+        }) = &app.modal
+        else {
+            panic!("the Markets popover")
+        };
+        assert!(title.starts_with("Markets · updated"), "{title}");
+        assert_eq!(
+            items[..3],
+            [
+                "BTC    48,111.61  ▼2.99%  Bitcoin in US dollars",
+                "EUR       1.0850  ▲0.10%  EUR/USD",
+                "SP500   7,258.07  0.00%   S&P 500 · closed",
+            ]
+        );
+        let screen = screen_text(&mut app);
+        assert!(screen.contains(&format!("✓ {SHOW_QUOTES}")), "{screen}");
+        let (column, row) = find_on_screen(&mut app, "▲0.10%  EUR/USD");
+        assert_eq!(
+            render(&mut app, 140, 40)[(column, row)].fg,
+            theme::RISE,
+            "the rows' changes are colored too, but for the selected one's"
+        );
+
+        // News while it's open shows in it.
+        let mut moved = some_quotes();
+        moved[0].change = 1.5;
+        app.handle(Event::Quotes(Some(moved)));
+        assert!(screen_text(&mut app).contains("▲1.50%  Bitcoin"));
+        app.handle(Event::Quotes(None));
+        assert!(screen_text(&mut app).contains("Markets · offline, from"));
+
+        type_text(&mut app, "bitcoin");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.message.as_deref(),
+            Some("Opening https://finance.yahoo.com/quote/BTC-USD")
+        );
+
+        let markets = commands::popover_command(Popover::Markets);
+        app.run_command(markets);
+        let toggle = find_on_screen(&mut app, SHOW_QUOTES);
+        click(&mut app, toggle);
+        assert!(!app.show_quotes);
+        assert_eq!(app.servers.config["market_quotes"], false);
+        assert!(app.modal.is_some(), "a setting keeps it open");
+        assert!(screen_text(&mut app).contains(&format!("  {SHOW_QUOTES}")));
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        let footer = row_text(&render(&mut app, 140, 40), 39);
+        assert!(!footer.contains("BTC"), "{footer}");
+        app.set_show_quotes(true);
+    }
+
+    #[test]
+    fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
+        let (mut app, dir) = app_in("footer-widths");
+        app.branch = Some("feature/a-rather-long-branch-name-for-the-footer".into());
+        app.upstream = Some((12, 3));
+        app.repo = true;
+        app.status = vec![(" M".into(), dir.join("a.txt"))];
+        app.update = Some("v9.9.9".into());
+        let mut quotes = Vec::new();
+        for (i, &(label, ..)) in market::SYMBOLS.iter().enumerate() {
+            quotes.push(market::quote(
+                label,
+                10f64.powi(i as i32 % 7),
+                i as f64 - 5.5,
+            ));
+        }
+        app.handle(Event::Quotes(Some(quotes)));
+        let long = "a message far longer than any footer could ever hope to show ".repeat(6);
+        for message in [None, Some("Saved."), Some(long.as_str())] {
+            app.message = message.map(str::to_owned);
+            for height in [1, 2, 3, 12] {
+                for width in 0..=260 {
+                    let buffer = render(&mut app, width, height);
+                    let mut right = 0;
+                    for (command, rect) in &app.footer {
+                        assert_eq!(rect.y, height - 1, "on the last row");
+                        assert!(rect.x >= right, "{width}: {} overlaps", command.name);
+                        assert!(rect.right() <= width, "{width}: {} is cut", command.name);
+                        right = rect.right();
+                        let text: String = (rect.x..rect.right())
+                            .map(|x| buffer[(x, rect.y)].symbol())
+                            .collect();
+                        // What it runs is what it shows: a button, the branch info or the
+                        // version, cut short at most. The ticker is checked below.
+                        let buttons = (commands::FOOTER.iter())
+                            .filter(|(_, name)| *name == command.name)
+                            .flat_map(|(label, _)| [format!(" {label} ▴ "), format!(" {label} ")]);
+                        let info = (app.project_info().into_iter())
+                            .filter(|&(_, kind)| {
+                                commands::popover_command(kind).name == command.name
+                            })
+                            .map(|(span, _)| span.content.into_owned());
+                        let mut shown = buttons.chain(info);
+                        assert!(
+                            command.name == commands::popover_command(Popover::Markets).name
+                                || shown.any(|item| item.starts_with(&text)),
+                            "{width}: {} shows {text:?}",
+                            command.name
+                        );
+                    }
+                }
+            }
+        }
+        // At any width, every quote has its turn.
+        app.message = None;
+        let footer = row_text(&render(&mut app, 260, 10), 9);
+        assert!(
+            footer.contains(" ⎇ feature/a-rather-long-b… ↑12 ↓3"),
+            "{footer}"
+        );
+        for width in [170, 200] {
+            let mut seen = BTreeSet::new();
+            for tick in 0..(QUOTE_TURN * market::SYMBOLS.len() as u32) {
+                app.ticks = tick;
+                let footer = row_text(&render(&mut app, width, 10), 9);
+                for (label, ..) in market::SYMBOLS {
+                    if footer.contains(&format!(" {label} ")) {
+                        seen.insert(label);
+                    }
+                }
+            }
+            assert_eq!(seen.len(), market::SYMBOLS.len(), "{width}: {seen:?}");
+        }
+        let footer = row_text(&render(&mut app, 260, 10), 9);
+        assert!(footer.ends_with("  update v9.9.9 ▴ "), "{footer}");
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_mouse_lights_up_the_footer_item_under_it() {
+        let mut app = test_app();
+        screen_text(&mut app);
+        let theme_button = find_on_screen(&mut app, " Theme ▴");
+        let mouse = |(column, row): (u16, u16)| {
+            Event::Input(TermEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }))
+        };
+        let style =
+            |app: &mut App| render(app, 140, 40)[(theme_button.0 + 1, theme_button.1)].style();
+        assert_eq!(style(&mut app).fg, Some(Color::Reset));
+        app.needs_draw = false;
+        app.handle(mouse((theme_button.0 + 2, theme_button.1)));
+        assert!(app.needs_draw);
+        let lit = style(&mut app);
+        assert_eq!(lit.fg, Some(theme::accent()));
+        assert!(lit.add_modifier.contains(Modifier::BOLD));
+        app.needs_draw = false;
+        app.handle(mouse((theme_button.0 + 3, theme_button.1)));
+        assert!(!app.needs_draw, "the same button");
+        app.handle(mouse((theme_button.0, 2)));
+        assert!(app.needs_draw && app.hover.is_none());
+        assert_eq!(style(&mut app).fg, Some(Color::Reset));
+    }
+
     #[test]
     fn the_footer_shows_the_project_and_the_theme_popover_tries_colors_out() {
         let (mut app, dir) = app_in("footer");
@@ -3781,6 +4711,7 @@ mod tests {
         ] {
             assert!(screen.contains(text), "{text}");
         }
+
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         let (column, row) = find_on_screen(&mut app, &format!(" {name} "));
         assert_eq!(row, 0, "the name is on the top border");
@@ -3990,10 +4921,10 @@ mod tests {
     }
 
     #[test]
-    fn zoom_gives_focused_pane_everything_except_the_status_line_and_footer() {
+    fn zoom_gives_focused_pane_everything_except_the_footer() {
         let area = Rect::new(0, 0, 100, 40);
         let areas = Areas::compute(area, Some(Focus::Claude), 0.18, 0.4);
-        assert_eq!(areas.claude, Rect::new(0, 0, 100, 38));
+        assert_eq!(areas.claude, Rect::new(0, 0, 100, 39));
         assert!(areas.files.is_empty() && areas.editor.is_empty());
     }
 
@@ -4009,7 +4940,7 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect::<String>();
-        for title in ["1 Files", "2 Editor", "3 Claude"] {
+        for title in ["1 Files", "2 Editor", "3 Terminal"] {
             assert!(text.contains(title), "missing {title}");
         }
     }
@@ -4085,6 +5016,7 @@ mod tests {
             changes,
             bases: vec![(dir.join("sub/a.txt"), Some("one\ntwo\nthree\n".to_owned()))],
             status: Vec::new(),
+            counts: Default::default(),
         };
         app.handle(Event::Git(Some(snapshot)));
         assert!(!app.git_running);
@@ -4147,6 +5079,42 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn popups_are_solid_so_the_panes_behind_do_not_show_through() {
+        let (mut app, dir) = app_in("solid");
+        app.modal = Some(Modal::input("Search project", "", Then::SearchProject));
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let area = app.modal_area;
+        assert!(!area.is_empty());
+        for position in area.positions() {
+            assert_eq!(buffer[position].bg, Color::Black, "{position:?}");
+        }
+        assert_eq!(buffer[(area.x, area.y)].fg, theme::accent());
+        let bottom: String = (area.x..area.right())
+            .map(|x| buffer[(x, area.bottom() - 1)].symbol())
+            .collect();
+        assert!(bottom.contains("Enter ok  Esc cancel"), "{bottom}");
+        let behind = buffer[(0, 0)].modifier;
+        assert!(behind.contains(Modifier::DIM), "the panes behind fade");
+        assert!(!buffer[(area.x, area.y)].modifier.contains(Modifier::DIM));
+
+        // A footer popover is a small menu, so it leaves the panes as they are.
+        let anchor = Some(Rect::new(10, 39, 8, 1));
+        let items = vec!["one".to_owned()];
+        app.modal = Some(Modal::popover(
+            Popover::Theme,
+            "Theme".into(),
+            items,
+            anchor,
+        ));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(!buffer[(0, 0)].modifier.contains(Modifier::DIM));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn screen_text(app: &mut App) -> String {
         let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
         terminal.draw(|frame| app.draw(frame)).unwrap();
@@ -4188,7 +5156,11 @@ mod tests {
 
         press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
         assert_eq!(app.picked, BTreeSet::from(["a.txt".to_owned()]));
-        assert!(screen_text(&mut app).contains("●  M a.txt"));
+        let screen = screen_text(&mut app);
+        assert!(
+            screen.contains("● a.txt") && screen.contains("1 of 2 chosen"),
+            "{screen}"
+        );
         press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
         assert!(app.picked.is_empty(), "a clears a choice");
         press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
@@ -4196,7 +5168,7 @@ mod tests {
         press(&mut app, KeyCode::Char('p'), KeyModifiers::NONE);
         assert!(app.modal.is_none(), "nothing to cherry-pick here");
 
-        let button = find_on_screen(&mut app, "b Compare");
+        let button = find_on_screen(&mut app, "b  Compare");
         click(&mut app, button);
         let Some(Modal::Pick { items, .. }) = &app.modal else {
             panic!("expected the branches")
@@ -4211,14 +5183,14 @@ mod tests {
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         let screen = screen_text(&mut app);
         for text in [
-            "side vs main",
-            "Commits (1)",
+            "side → main",
+            "Commits 1 ─",
             "add b",
-            "Files (1)",
-            "A b.txt",
-            "p Cherry-pick",
+            "Files 1 ─",
+            "b.txt",
+            "p  Cherry-pick",
         ] {
-            assert!(screen.contains(text), "{text}");
+            assert!(screen.contains(text), "{text}: {screen}");
         }
 
         app.changes.selected = 3;
@@ -4298,6 +5270,173 @@ mod tests {
     }
 
     #[test]
+    fn the_history_tab_finds_tags_resets_and_branches_once_confirmed() {
+        let (mut app, dir) = app_in("historyactions");
+        let (tx, rx) = mpsc::sync_channel(64);
+        app.tx = tx;
+        let git_in = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git_in(&["init", "-q", "-b", "main"]);
+        git_in(&["config", "user.name", "t"]);
+        git_in(&["config", "user.email", "t@example.com"]);
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git_in(&["add", "."]);
+        git_in(&["commit", "-qm", "first"]);
+        git_in(&["checkout", "-qb", "side"]);
+        git_in(&["commit", "-q", "--allow-empty", "-m", "on side"]);
+        git_in(&["checkout", "-q", "main"]);
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git_in(&["commit", "-qam", "second"]);
+        app.handle(Event::Git(git::snapshot(&dir, &[])));
+        app.branch = Some("main".into());
+        app.set_left(HISTORY);
+        pump(&mut app, &rx, |app| !app.history_running);
+        assert_eq!(app.history_commits.len(), 3);
+        let selected = |app: &App| app.selected_commit().unwrap().clone();
+
+        press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        type_text(&mut app, "ON SIDE");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let side = selected(&app);
+        assert_eq!(side.subject, "on side");
+        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+        assert_eq!(app.clipboard, side.hash);
+        press(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("checking out asks where")
+        };
+        assert_eq!(
+            items,
+            &["side".to_owned(), format!("{} (detached)", side.short)]
+        );
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+        type_text(&mut app, "v1");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| {
+            app.history_commits
+                .iter()
+                .any(|c| c.refs.contains(&Ref::Tag("v1".into())))
+        });
+        assert_eq!(
+            git_in(&["rev-parse", "v1"]),
+            side.hash,
+            "the history reloads"
+        );
+
+        press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        type_text(&mut app, "first");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let first = selected(&app);
+        fs::write(dir.join("a.txt"), "edited\n").unwrap();
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        type_text(&mut app, "hard");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let Some(Modal::Confirm { title, .. }) = &app.modal else {
+            panic!("a hard reset asks again")
+        };
+        assert!(
+            title.starts_with("Discard every uncommitted change and reset main"),
+            "{title}"
+        );
+        press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "edited\n");
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        type_text(&mut app, "soft");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| app.modal.is_none());
+        assert_eq!(git_in(&["rev-parse", "HEAD"]), first.hash);
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "edited\n");
+
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        type_text(&mut app, "feature");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| app.modal.is_none());
+        assert_eq!(git_in(&["branch", "--show-current"]), "feature");
+
+        pump(&mut app, &rx, |app| !app.history_running);
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| !app.history_running);
+        assert_eq!(app.history_commits.len(), 1, "only the current branch");
+        assert!(screen_text(&mut app).contains("Only "));
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn changed_files_sort_into_sections_and_fit_their_width() {
+        let root = Path::new("/r");
+        let status: Vec<(String, PathBuf)> = [
+            ("UU", "conflict.rs"),
+            ("M ", "src/staged.rs"),
+            ("MM", "src/both.rs"),
+            ("??", "a/very/long/folder/name/new_file_with_a_long_name.rs"),
+            (" D", "gone.rs"),
+        ]
+        .iter()
+        .map(|(code, path)| (code.to_string(), root.join(path)))
+        .collect();
+        let counts = HashMap::from([(root.join("src/both.rs"), (12, 3))]);
+        let picked = BTreeSet::from(["gone.rs".to_owned()]);
+        let rows = change_rows(root, &status, &counts, &picked, 30);
+        let text = |line: &Line| {
+            line.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        let keys: Vec<&str> = rows.iter().map(|(_, key)| key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "",
+                "conflict.rs",
+                "",
+                "src/staged.rs",
+                "",
+                "src/both.rs",
+                "a/very/long/folder/name/new_file_with_a_long_name.rs",
+                "gone.rs"
+            ]
+        );
+        for (line, _) in &rows {
+            assert_eq!(line.width(), 30, "{:?}", text(line));
+        }
+        assert!(text(&rows[0].0).starts_with("Merge conflicts 1 ─"));
+        assert!(text(&rows[1].0).ends_with(" !"));
+        assert!(
+            text(&rows[3].0).ends_with(" M"),
+            "staged shows its staged letter"
+        );
+        assert!(text(&rows[5].0).starts_with("○ both.rs src"));
+        assert!(text(&rows[5].0).ends_with("+12 -3 M"));
+        assert!(
+            text(&rows[6].0).starts_with("○ new_file_with_a_lo"),
+            "names cut last"
+        );
+        assert!(text(&rows[6].0).contains("…") && text(&rows[6].0).ends_with(" U"));
+        assert!(text(&rows[7].0).starts_with("● gone.rs") && text(&rows[7].0).ends_with(" D"));
+
+        for (age, short) in [
+            ("5 seconds ago", "5s"),
+            ("3 hours ago", "3h"),
+            ("1 year, 2 months ago", "1y"),
+            ("4 months ago", "4mo"),
+            ("now", "now"),
+        ] {
+            assert_eq!(files::short_age(age), short);
+        }
+    }
+
+    #[test]
     fn changes_and_history_tabs_open_read_only_diffs() {
         let (mut app, dir) = app_in("gittabs");
         let run = |args: &[&str]| {
@@ -4325,12 +5464,23 @@ mod tests {
         assert_eq!(app.left, 0);
         press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
         assert_eq!(app.left, CHANGES);
+        press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
+        assert_eq!(app.left, HISTORY, "so do Shift+←/→");
+        press(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
+        assert_eq!(app.left, CHANGES);
         let screen = screen_text(&mut app);
-        assert!(screen.contains(" M a.txt"), "{screen}");
-        assert!(screen.contains("?? new.txt"), "{screen}");
-        assert!(
-            screen.contains("Enter diff"),
-            "the status line has this tab's keys"
+        for text in [
+            "2 changed",
+            "Changes 2 ─",
+            "○ a.txt",
+            "+1 -1 M",
+            "○ new.txt",
+        ] {
+            assert!(screen.contains(text), "{text}: {screen}");
+        }
+        assert_eq!(
+            app.changes.selected, 1,
+            "a section's title can't be selected"
         );
 
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -4358,13 +5508,17 @@ mod tests {
         press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
         assert_eq!(app.left, HISTORY);
         assert!(app.history_running, "opening the tab reads the history");
-        app.handle(Event::History(git::log(&dir)));
+        app.handle(Event::History(git::history(&dir, true, HISTORY_PAGE)));
         press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
         let screen = screen_text(&mut app);
         press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
-        assert!(screen.contains("* "), "{screen}");
+        assert!(screen.contains("◉ "), "{screen}");
         assert!(screen.contains("(HEAD -> "), "{screen}");
         assert!(screen.contains("first commit  t, "), "{screen}");
+        assert!(
+            screen.contains("t <t@example.com>"),
+            "the details: {screen}"
+        );
 
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.focus, Focus::Editor);
@@ -5043,18 +6197,23 @@ mod tests {
             changes: Default::default(),
             bases: Vec::new(),
             status,
+            counts: Default::default(),
         })));
         let commit = git::LogLine {
-            graph: "* ".to_owned(),
             hash: "abc1234".to_owned(),
-            refs: "HEAD -> main".to_owned(),
             subject: "日本語 subject".to_owned(),
-            author: "a".to_owned(),
             date: "now".to_owned(),
         };
-        app.handle(Event::History(Some(
-            std::iter::repeat_with(|| commit.clone()).take(30).collect(),
-        )));
+        let commits = (0..30).map(|i| git::Commit {
+            hash: format!("{i:040x}"),
+            short: format!("{i:07x}"),
+            parents: vec![format!("{:040x}", i + 1), format!("{:040x}", i + 7)],
+            refs: vec![Ref::Head(Some("日本語".into())), Ref::Tag("v1".into())],
+            subject: "日本語 subject".to_owned(),
+            body: "日本語 ".repeat(40),
+            ..git::Commit::default()
+        });
+        app.handle(Event::History(Some(commits.collect())));
         for tab in [CHANGES, HISTORY, 0] {
             app.left = tab;
             draw_all(&mut app);
@@ -5065,6 +6224,7 @@ mod tests {
             head: "日本語-branch".to_owned(),
             commits: vec![commit.clone(); 5],
             files: vec![("M".to_owned(), "a.txt".to_owned())],
+            counts: Default::default(),
         });
         app.left = CHANGES;
         app.claude.new_menu();

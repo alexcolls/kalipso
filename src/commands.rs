@@ -31,6 +31,8 @@ pub enum Popover {
     Layout,
     Theme,
     Stats,
+    /// The footer's market quotes.
+    Markets,
     Kalipso,
 }
 
@@ -87,6 +89,7 @@ pub const COMMANDS: &[Command] = &[
     popover("Layout: panes, zoom and hidden files", Popover::Layout),
     popover("Change the theme or the accent color", Popover::Theme),
     popover("Show the project's stats", Popover::Stats),
+    popover("Markets: prices and today's change", Popover::Markets),
     popover("Kalipso: version and updates", Popover::Kalipso),
     keys("Go to the Files pane", "Alt+1", Here, &[(Char('1'), ALT)]),
     keys("Go to the editor", "Alt+2", Here, &[(Char('2'), ALT)]),
@@ -238,6 +241,12 @@ pub const COMMANDS: &[Command] = &[
     ),
     keys("Files: refresh", "R", Left(0), &[(Char('R'), NONE)]),
     keys(
+        "Files pane: next tab",
+        "Shift+→",
+        Pane(Focus::Files),
+        &[(KeyCode::Right, SHIFT)],
+    ),
+    keys(
         "Changes: commit, with messages Claude writes",
         "c",
         Left(CHANGES),
@@ -269,10 +278,70 @@ pub const COMMANDS: &[Command] = &[
     ),
     keys("Changes: reload", "R", Left(CHANGES), &[(Char('R'), NONE)]),
     keys(
+        "History: check out the selected commit or a branch on it",
+        "c",
+        Left(HISTORY),
+        &[(Char('c'), NONE)],
+    ),
+    keys(
+        "History: new branch at the selected commit",
+        "b",
+        Left(HISTORY),
+        &[(Char('b'), NONE)],
+    ),
+    keys(
+        "History: tag the selected commit",
+        "t",
+        Left(HISTORY),
+        &[(Char('t'), NONE)],
+    ),
+    keys(
         "History: cherry-pick the selected commit",
         "p",
         Left(HISTORY),
         &[(Char('p'), NONE)],
+    ),
+    keys(
+        "History: revert the selected commit",
+        "v",
+        Left(HISTORY),
+        &[(Char('v'), NONE)],
+    ),
+    keys(
+        "History: reset the branch to the selected commit",
+        "x",
+        Left(HISTORY),
+        &[(Char('x'), NONE)],
+    ),
+    keys(
+        "History: copy the selected commit's hash",
+        "y",
+        Left(HISTORY),
+        &[(Char('y'), NONE)],
+    ),
+    keys(
+        "History: find a commit",
+        "/",
+        Left(HISTORY),
+        &[(Char('/'), NONE)],
+    ),
+    keys(
+        "History: next commit found",
+        "n",
+        Left(HISTORY),
+        &[(Char('n'), NONE)],
+    ),
+    keys(
+        "History: all branches, or only the current one",
+        "a",
+        Left(HISTORY),
+        &[(Char('a'), NONE)],
+    ),
+    keys(
+        "History: review the selected commit with Claude",
+        "r",
+        Left(HISTORY),
+        &[(Char('r'), NONE)],
     ),
     keys("History: reload", "R", Left(HISTORY), &[(Char('R'), NONE)]),
 ];

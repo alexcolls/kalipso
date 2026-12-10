@@ -17,13 +17,14 @@ your Claude plan or an API key. Kalipso never sees those credentials.
 
 ## Layout
 
-Three panes: **1 Files**, **2 Editor**, **3 Claude**. Each has tabs: Files, Changes and History on
+Three panes: **1 Files**, **2 Editor**, **3 Terminal**. Each has tabs: Files, Changes and History on
 the left, open files in the editor, and Claude sessions, terminals and Codex on the right.
 A click also focuses a pane, and dragging the border between two panes resizes them. Kalipso
-remembers the sizes. The status line always lists the focused pane's keys.
+remembers the sizes.
 
-The project's name sits in the middle of the editor's top border. Below the panes, the footer has
-buttons: **Find** and **Search** run their command, and those with a ▴ open a popover above them
+The project's name sits in the middle of the editor's top border. Below the panes is a one-row
+footer. It starts with the focused pane's name, then buttons: **Find** and **Search** run their
+command, and those with a ▴ open a popover above them
 with that button's commands and settings. Arrows, Enter or a click pick a row, and Esc or a click
 outside closes it. A setting stays open so you can try another; a ✓ marks the current one.
 
@@ -31,15 +32,26 @@ outside closes it. A setting stays open so you can try another; a ✓ marks the 
 - **Claude**: new terminal, Claude Code or Codex tabs, and the model and effort new Claude tabs
   start with (Opus 5.5 at xhigh until you pick others).
 - **Git**: commit, compare branches, open a pull request, review, cherry-pick.
-- **Layout**: go to a pane, zoom, hide the Files pane, reset the pane sizes, and whether the Files
-  pane shows dotfiles and ignored files.
+- **Layout**: go to a pane, zoom, hide the Files pane, reset the pane sizes, whether the Files
+  pane shows dotfiles and ignored files, and whether the footer shows market quotes.
 - **Theme**: themes and accent colors, tried out as you move over them.
 - **Stats**: files, lines by language, TODOs, problems in open files, commits, the latest tag,
   contributors, branches, stashes and the remote.
 
+Next come market quotes: the VIX, S&P 500, Nasdaq, gold, oil, bitcoin, ether, Solana, and the
+pound, euro, Australian dollar and yen against the US dollar. Each has its last price and today's
+change with ▲ or ▼, in green or red. A market outside its session has a gray price, and all of
+them turn gray when Yahoo Finance hasn't answered for a few minutes. Quotes that don't fit take
+turns. A click opens the **Markets** popover with all of them; Enter on one opens its page on
+Yahoo Finance, and the last row turns the quotes off, which also stops the requests (one a
+minute). A message, or the keys of a mode such as Alt+S scroll mode, shows in their place.
+
 On the right are the git branch with how many commits it is ahead of and behind its upstream
 (↑ ↓) and how many files have changed, which open the Git popover, and Kalipso's version, which
-opens a popover to turn the hourly update check off. Kalipso remembers every setting.
+opens a popover to turn the hourly update check off. When an update is ready, the version reads
+"update" and its tag. Kalipso remembers every setting.
+
+A click on a link in the Claude pane's tabs opens it in your browser.
 
 **F1** lists every command with its keys. Type to filter it, and Enter runs the command, wherever
 its keys belong.
@@ -98,12 +110,19 @@ the pane's right edge.
 In the Kalipso window, WezTerm and Ghostty, which all have Nerd Font symbols, files and folders get
 icons.
 
-The pane has three tabs: **Files**, **Changes** and **History**. Switch with Tab / Shift+Tab,
-Alt+PgUp / Alt+PgDn or a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
+The pane has three tabs: **Files**, **Changes** and **History**. Switch with Shift+←/→, Tab /
+Shift+Tab, Alt+PgUp / Alt+PgDn or a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
 
-- **Changes** lists every changed file with its `git status --short` letters, or compares two
-  branches.
-- **History** shows the commits on every branch, remote branch and tag, with git's branch graph.
+- **Changes** lists the changed files in sections, as VS Code does: merge conflicts (`!`), staged
+  and changed. Each row shows the file's name, its folder dimmed, the lines added and removed, and
+  a status letter (`M`, `A`, `D`, `R`, `U` for untracked). The first row counts the files, or the
+  chosen ones, with their total lines. The tab can also compare two branches: their commits with
+  short ages, then their files.
+- **History** shows the commits on every branch, remote branch and tag as a coloured branch graph:
+  each branch keeps its own lane and colour, `◉` marks HEAD, and names show as
+  `(HEAD -> main, origin/main, tag: v1)`. When the tab is tall enough, the selected commit's full
+  hash, author and email, date, parents and whole message show under the list. Reaching the
+  bottom reads older commits.
 
 Diffs and commits open in one read-only editor tab, which each new one replaces.
 
@@ -118,10 +137,19 @@ Diffs and commits open in one read-only editor tab, which each new one replaces.
 | Changes | `r` | Have Claude review the changes |
 | Changes | `R` | Reload |
 | History | Enter or click | Show the commit and its diff |
+| History | `c` | Check out a branch on the commit, a remote one as a new local branch, or the commit on no branch |
+| History | `b` | Make a branch at the commit and switch to it |
+| History | `t` | Tag the commit |
 | History | `p` | Cherry-pick the commit onto the current branch |
+| History | `v` | Revert the commit: a new commit that undoes it |
+| History | `x` | Reset the current branch to the commit: soft, mixed or hard (hard asks again) |
+| History | `y` | Copy the commit's full hash |
+| History | `/` / `n` | Find a commit by hash, name, message or author / the next one |
+| History | `a` | Every branch, or only the current one |
+| History | `r` | Have Claude review the commit |
 | History | `R` | Reload |
 
-The Changes tab's buttons, under its title, do the same as these keys.
+The Changes and History tabs' buttons do the same as these keys.
 
 ### Commits and pull requests
 
