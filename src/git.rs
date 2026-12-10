@@ -108,6 +108,11 @@ fn text_line(bytes: Vec<u8>) -> Option<String> {
     Some(text.trim_end().to_owned())
 }
 
+/// What `git args` prints in `root`, or `None` if it fails.
+pub fn query(root: &Path, args: &[&str]) -> Option<String> {
+    text_line(output(git(root).args(args))?)
+}
+
 /// The state of the repository containing `root`, or `None` if there isn't one. `known` is
 /// each open file with the HEAD its base text came from. Stale or missing ones get reloaded.
 pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snapshot> {
@@ -487,7 +492,7 @@ fn hunks(a: &[String], b: &[String]) -> Vec<(usize, usize, usize, usize)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::fs;
 
@@ -540,7 +545,7 @@ mod tests {
         assert!(started.elapsed().as_secs() < 2);
     }
 
-    fn run(dir: &Path, args: &[&str]) {
+    pub fn run(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
             .current_dir(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
@@ -552,7 +557,7 @@ mod tests {
         assert!(status.success(), "git {args:?}");
     }
 
-    fn repo(name: &str) -> PathBuf {
+    pub fn repo(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("kalipso-git-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

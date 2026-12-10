@@ -8,6 +8,7 @@ mod git;
 mod ide;
 mod lsp;
 mod search;
+mod stats;
 mod term;
 mod theme;
 mod update;
