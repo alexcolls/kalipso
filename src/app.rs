@@ -200,7 +200,7 @@ impl Areas {
 
 /// Clickable tab positions from the last draw.
 #[derive(Default)]
-pub struct TabHits(Vec<(usize, Rect)>);
+pub struct TabHits(pub Vec<(usize, Rect)>);
 
 impl TabHits {
     pub fn at(&self, column: u16, row: u16) -> Option<usize> {
@@ -258,8 +258,6 @@ pub enum Then {
     OpenMatch(String),
     StartServer(usize),
     Update(String),
-    /// Alt+T's menu in the Claude pane: start the picked kind of tab.
-    NewTab,
 }
 
 pub enum Modal {
@@ -834,8 +832,10 @@ impl App {
         };
         let mention = mention(&self.display_path(path), doc.buf.selection());
         self.set_focus(Focus::Claude);
-        if self.claude.tabs.is_empty() {
-            self.start_tab(Kind::Claude);
+        if self.claude.tabs.is_empty()
+            && let Err(err) = self.claude.new_tab(Kind::Claude, None)
+        {
+            self.message = Some(format!("Can't start Claude Code: {err}"));
         }
         self.claude.paste(&format!("{mention} "));
     }
@@ -1279,7 +1279,11 @@ impl App {
                     let cmd = self.editor.on_key(key, &self.clipboard);
                     self.run_editor_cmd(cmd);
                 }
-                Focus::Claude => self.claude.on_key(key),
+                Focus::Claude => {
+                    if let Err(err) = self.claude.on_key(key) {
+                        self.message = Some(err);
+                    }
+                }
             }
         }
     }
@@ -1384,19 +1388,8 @@ impl App {
     fn new_tab(&mut self) {
         match self.focus {
             Focus::Editor => self.editor.new_untitled(),
-            Focus::Claude => {
-                let items = (Kind::ALL.iter().enumerate())
-                    .map(|(index, kind)| format!("{} {}", index + 1, kind.label()))
-                    .collect();
-                self.modal = Some(Modal::pick("New tab", items, Then::NewTab));
-            }
+            Focus::Claude => self.claude.new_menu(),
             Focus::Files => {}
-        }
-    }
-
-    fn start_tab(&mut self, kind: Kind) {
-        if let Err(err) = self.claude.new_tab(kind) {
-            self.message = Some(format!("Can't start {}: {err}", kind.label()));
         }
     }
 
@@ -1569,7 +1562,6 @@ impl App {
                 filter,
                 shown,
                 selected,
-                then,
                 ..
             } => {
                 let last = shown.len().saturating_sub(1);
@@ -1583,15 +1575,6 @@ impl App {
                         filter.pop();
                         *shown = rank(items, filter);
                         *selected = 0;
-                    }
-                    // A digit picks that line of Alt+T's numbered menu.
-                    KeyCode::Char(c @ '1'..='9') if matches!(then, Then::NewTab) => {
-                        let choice = items.get(c as usize - '1' as usize).cloned();
-                        if let Some(choice) = choice
-                            && let Some(Modal::Pick { then, .. }) = self.modal.take()
-                        {
-                            self.finish(then, choice);
-                        }
                     }
                     KeyCode::Char(c)
                         if !key
@@ -1630,14 +1613,6 @@ impl App {
             Then::Update(tag) => {
                 self.modal = Some(Modal::Wait(format!("Updating Kalipso to {tag}...")));
                 update::install(self.tx.clone());
-            }
-            Then::NewTab => {
-                if let Some(kind) = Kind::ALL
-                    .into_iter()
-                    .find(|kind| value.ends_with(kind.label()))
-                {
-                    self.start_tab(kind);
-                }
             }
             Then::StartServer(index) => {
                 self.servers
@@ -1800,7 +1775,11 @@ impl App {
         match target {
             Some(Focus::Files) => self.on_left_mouse(mouse),
             Some(Focus::Editor) => self.editor.on_mouse(mouse),
-            Some(Focus::Claude) => self.claude.on_mouse(mouse),
+            Some(Focus::Claude) => {
+                if let Err(err) = self.claude.on_mouse(mouse) {
+                    self.message = Some(err);
+                }
+            }
             None => {}
         }
     }
@@ -2409,7 +2388,7 @@ mod tests {
     #[test]
     fn ctrl_q_asks_while_claude_is_open_and_alt_w_closes_it() {
         let mut app = test_app();
-        app.claude.new_tab(Kind::Claude).unwrap();
+        app.claude.new_tab(Kind::Claude, None).unwrap();
         app.set_focus(Focus::Claude);
         press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
         assert!(
@@ -2425,19 +2404,57 @@ mod tests {
         assert!(app.should_quit, "nothing is left to stop");
     }
 
+    /// Where `text` starts on a 140×40 screen, as `screen_text` draws it.
+    fn find_on_screen(app: &mut App, text: &str) -> (u16, u16) {
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        for row in 0..40 {
+            let line: String = (0..140).map(|col| buffer[(col, row)].symbol()).collect();
+            if let Some(col) = line.find(text) {
+                return (line[..col].chars().count() as u16, row);
+            }
+        }
+        let all: Vec<String> = (0..40)
+            .map(|row| (0..140).map(|col| buffer[(col, row)].symbol()).collect())
+            .collect();
+        panic!("{text} isn't on the screen:\n{}", all.join("\n"));
+    }
+
+    fn click(app: &mut App, (column, row): (u16, u16)) {
+        app.handle(Event::Input(TermEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })));
+    }
+
     #[test]
-    fn alt_t_in_the_claude_pane_asks_what_to_run_and_shift_arrows_switch_tabs() {
+    fn alt_t_opens_a_tab_that_asks_what_to_run_in_it_and_shift_arrows_switch_tabs() {
+        use crate::term::Tab;
         let mut app = test_app();
         screen_text(&mut app);
         assert_eq!(app.claude.tabs.len(), 1, "the pane starts with Claude");
         press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
         press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
-        let Some(Modal::Pick { items, .. }) = &app.modal else {
-            panic!("expected the menu")
-        };
-        assert_eq!(items, &["1 Terminal", "2 Claude Code", "3 Codex"]);
+        assert!(app.modal.is_none(), "the new tab asks, not a popup");
+        assert_eq!((app.claude.tabs.len(), app.claude.active), (2, 1));
+        let screen = screen_text(&mut app);
+        for text in [
+            "2 new",
+            "What should this tab run?",
+            "1 Terminal",
+            "3 Codex",
+        ] {
+            assert!(screen.contains(text), "{text}");
+        }
+        assert!(app.status_line().to_string().contains("Enter or 1-3"));
         press(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
-        assert!(app.modal.is_none(), "a digit picks straight away");
+        assert!(
+            matches!(app.claude.tabs[1], Tab::Run(_)),
+            "a digit starts it in that tab"
+        );
         assert_eq!((app.claude.tabs.len(), app.claude.active), (2, 1));
 
         press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
@@ -2450,8 +2467,17 @@ mod tests {
             assert!(screen.contains(title), "{title}");
         }
 
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
+        let terminal = find_on_screen(&mut app, "1 Terminal");
+        click(&mut app, terminal);
+        assert!(matches!(app.claude.tabs[3], Tab::Run(_)), "a click picks");
+        assert!(screen_text(&mut app).contains("4 terminal"));
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.claude.tabs.len(), 4, "Esc closes the menu's tab");
+
         press(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
-        assert_eq!(app.claude.active, 1);
+        assert_eq!(app.claude.active, 2);
         press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
         press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
         assert_eq!(app.claude.active, 0, "wraps around");

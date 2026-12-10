@@ -254,7 +254,8 @@ key -l 'sleep 30'; key Enter
 key C-c
 key -l 'echo after=$((1+1))'; key Enter
 expect "Ctrl+C reaches the program" "after=2"
-key M-t; expect "Alt+T asks what the new tab runs" "3 Codex"
+key M-t; expect "Alt+T opens a tab that asks what it runs" "3 Codex"
+expect "the question is in the new tab" "2 new"
 key 2; expect "2 opens a second, numbered Claude session" "2 claude"
 key -l 'echo second=$((2*2))'; key Enter
 expect "second session works" "second=4"

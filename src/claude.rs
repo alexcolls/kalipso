@@ -45,12 +45,20 @@ printf "\n%s didn't install. Press Enter to close this tab.\n" "$name"
 read -r _"#;
 
 /// The command for a Claude tab in `root`, with `env` added to what it inherits. With `resume`,
-/// it continues the last conversation there.
-pub fn launch(root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
+/// it continues the last conversation there. A `prompt` is sent as the first message.
+pub fn launch(
+    root: &Path,
+    env: &[(String, String)],
+    resume: bool,
+    prompt: Option<&str>,
+) -> CommandBuilder {
     let mut command = command("claude", "Claude Code", INSTALL, root, env);
     command.args(ARGS);
     if resume {
         command.arg("--continue");
+    }
+    if let Some(prompt) = prompt {
+        command.arg(prompt);
     }
     command
 }
@@ -151,7 +159,7 @@ mod tests {
     }
 
     fn run_claude(home: &Path, shell: &str, path: &str) -> (Term, mpsc::Receiver<Event>) {
-        start(launch(home, &env(home, shell, path), false))
+        start(launch(home, &env(home, shell, path), false, None))
     }
 
     /// Types `text` and presses Enter.
@@ -314,9 +322,17 @@ mod tests {
         fs::write(saved.join("4f1c.jsonl"), "{}\n").unwrap();
         assert!(has_conversation(&claude, root));
 
-        let argv = |resume| launch(root, &[], resume).get_argv().clone();
+        let argv = |resume| launch(root, &[], resume, None).get_argv().clone();
         assert_eq!(argv(true).last().unwrap(), "--continue");
         assert!(!argv(false).iter().any(|arg| arg == "--continue"));
+        let asked = launch(root, &[], false, Some("Review it"))
+            .get_argv()
+            .clone();
+        assert_eq!(
+            asked.last().unwrap(),
+            "Review it",
+            "the prompt is the first message"
+        );
         fs::remove_dir_all(&claude).unwrap();
     }
 }
