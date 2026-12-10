@@ -2,7 +2,7 @@
 
 # >_ Kalipso
 
-**Agentic open-source IDE built with the WezTerm terminal. An alternative to Cursor and VS Code, with Claude Code, Codex and Gravity CLI.**
+**Agentic open-source IDE for the terminal, built with WezTerm and Ratatui. Alternative to Cursor and VS Code, with Claude Code, Codex and Gravity CLI.**
 
 [![CI](https://github.com/alexcolls/kalipso/actions/workflows/ci.yml/badge.svg)](https://github.com/alexcolls/kalipso/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/alexcolls/kalipso)](https://github.com/alexcolls/kalipso/releases)
