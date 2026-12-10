@@ -62,14 +62,19 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    // ratatui's own hook restores raw mode and the alternate screen, then calls this one.
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let _ = release_terminal();
-        hook(info);
-    }));
-
     let result = ratatui::run(|terminal| {
+        // Wraps ratatui's hook, which leaves raw mode and the alternate screen. Only the main
+        // thread's panic ends the app: another thread's would leave it running on a torn-down
+        // screen. ponytail: that thread dies without a word; log it to a file if one ever needs
+        // debugging. And this runs first, while still on the alternate screen, whose keyboard
+        // flags are its own.
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if thread::current().name() == Some("main") {
+                let _ = release_terminal();
+                hook(info);
+            }
+        }));
         execute!(
             stdout(),
             EnableMouseCapture,
