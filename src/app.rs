@@ -18,7 +18,8 @@ use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
 use crate::changes;
-use crate::commands::{self, Action, Place};
+use crate::claude;
+use crate::commands::{self, Action, Command, Place, Popover};
 use crate::editor::{
     self, Buffer, Doc, Editor, EditorCmd, Proposal, SELECTED, col_to_display, render_line,
 };
@@ -27,6 +28,7 @@ use crate::git;
 use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
 use crate::search;
+use crate::stats;
 use crate::term::{Kind, Terminals};
 use crate::theme;
 use crate::update;
@@ -44,6 +46,19 @@ const UNCOMMITTED: &str = "Uncommitted changes";
 const OFFER_UPDATE_WHEN_IDLE: u32 = 10;
 /// Columns a pane keeps when the border beside it is dragged.
 const MIN_PANE_WIDTH: u16 = 10;
+
+// The popovers' settings, as their rows read. A row's text says what choosing it does.
+const THEME: &str = "Theme: ";
+const ACCENT: &str = "Accent: ";
+const MODEL: &str = "Model: ";
+const EFFORT: &str = "Effort: ";
+const SHOW_HIDDEN: &str = "Show dotfiles and ignored files";
+const AUTO_UPDATE: &str = "Check for updates every hour";
+const RESET_PANES: &str = "Reset the pane sizes";
+/// Followed by a release's tag.
+const UPDATE_TO: &str = "Update and reopen: ";
+/// Rows the tallest popover shows before it scrolls.
+const POPOVER_ROWS: usize = 18;
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -90,6 +105,8 @@ pub enum Event {
     CommitPlan(Result<changes::Plan, String>),
     /// The pull request Claude wrote.
     PrDraft(Result<changes::PrDraft, String>),
+    /// The Stats popover's rows from `stats::collect`.
+    Stats(Vec<String>),
     /// A git action from the Changes or History tab finished, with what to tell the user.
     GitDone(Result<String, String>),
 }
@@ -311,8 +328,8 @@ pub enum Then {
     },
     /// F1's list: run the picked command.
     Command,
-    /// A theme or an accent color.
-    Appearance,
+    /// A footer popover: run the picked command, or change the picked setting and stay open.
+    Popover(Popover),
 }
 
 pub enum Modal {
@@ -335,6 +352,8 @@ pub enum Modal {
         shown: Vec<usize>,
         selected: usize,
         then: Then,
+        /// For a popover, the footer button it opens above. `None` centers it.
+        anchor: Option<Rect>,
     },
 }
 
@@ -363,7 +382,16 @@ impl Modal {
             shown,
             selected: 0,
             then,
+            anchor: None,
         }
+    }
+
+    fn popover(kind: Popover, title: String, items: Vec<String>, anchor: Option<Rect>) -> Modal {
+        let mut modal = Modal::pick(title, items, Then::Popover(kind));
+        if let Modal::Pick { anchor: at, .. } = &mut modal {
+            *at = anchor;
+        }
+        modal
     }
 }
 
@@ -586,8 +614,19 @@ pub struct App {
     pub themed: bool,
     /// Commits ahead of the upstream branch and behind it.
     upstream: Option<(usize, usize)>,
-    /// The footer's buttons from the last draw.
-    footer: TabHits,
+    /// What the footer's buttons and project info run when clicked, from the last draw.
+    footer: Vec<(&'static Command, Rect)>,
+    /// Where the open popup is and its rows (positions in `shown`), from the last draw.
+    modal_area: Rect,
+    modal_hits: TabHits,
+    /// The footer item just clicked, for the popover it opens to sit above.
+    anchor: Option<Rect>,
+    /// Whether a theme or accent is showing on trial, to put the saved one back.
+    previewing: bool,
+    /// The Stats popover's last rows from `stats::collect`.
+    stats: Vec<String>,
+    /// Whether to look for updates.
+    auto_update: bool,
 }
 
 impl App {
@@ -641,17 +680,39 @@ impl App {
             to_terminal: String::new(),
             themed: false,
             upstream: None,
-            footer: TabHits::default(),
+            footer: Vec::new(),
+            modal_area: Rect::default(),
+            modal_hits: TabHits::default(),
+            anchor: None,
+            previewing: false,
+            stats: Vec::new(),
+            auto_update: true,
         }
-        .with_saved_colors()
+        .with_saved_settings()
     }
 
-    /// Applies the theme and accent chosen in an earlier session.
-    fn with_saved_colors(mut self) -> App {
-        if let Some(accent) = self.servers.config["accent"].as_str() {
+    /// Applies the settings chosen in an earlier session.
+    fn with_saved_settings(mut self) -> App {
+        let config = &self.servers.config;
+        if let Some(accent) = config["accent"].as_str() {
             theme::set_accent(accent);
         }
-        if let Some(name) = self.servers.config["theme"].as_str().map(str::to_owned) {
+        if let Some(model) = config["claude_model"].as_str() {
+            self.claude.model = model.to_owned();
+        }
+        if let Some(effort) = config["claude_effort"].as_str() {
+            self.claude.effort = effort.to_owned();
+        }
+        if let Some(show) = config["show_hidden"].as_bool()
+            && show != self.files.show_hidden
+        {
+            self.files.show_hidden = show;
+            self.files.refresh();
+        }
+        let auto_update = config["auto_update"].as_bool().unwrap_or(true);
+        let theme = config["theme"].as_str().map(str::to_owned);
+        self.set_auto_update(auto_update);
+        if let Some(name) = theme {
             self.set_theme(&name);
         }
         self
@@ -664,19 +725,240 @@ impl App {
         }
     }
 
-    fn appearance_menu(&mut self) {
-        let themes = (theme::THEMES.iter().map(|theme| theme.0)).chain([theme::OWN]);
-        let mut items: Vec<String> = themes.map(|name| format!("Theme: {name}")).collect();
-        items.extend(
-            theme::ACCENTS
-                .iter()
-                .map(|(name, _)| format!("Accent: {name}")),
-        );
-        self.modal = Some(Modal::pick(
-            "Theme and accent color",
-            items,
-            Then::Appearance,
+    fn set_auto_update(&mut self, on: bool) {
+        self.auto_update = on;
+        update::ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+        if !on {
+            self.update = None;
+        }
+    }
+
+    /// Saves a setting, saying so in the status line if it can't.
+    fn save_setting(&mut self, key: &str, value: Value) {
+        self.servers.config[key] = value;
+        if let Err(err) = self.servers.save_config() {
+            self.message = Some(format!("Can't save the setting: {err}"));
+        }
+    }
+
+    /// Opens `kind`'s popover above the footer item just clicked, or else above its button.
+    fn open_popover(&mut self, kind: Popover) {
+        let anchor = self.anchor.take().or_else(|| {
+            (self.footer.iter())
+                .find(|(command, _)| matches!(command.action, Action::Popover(k) if k == kind))
+                .map(|&(_, rect)| rect)
+        });
+        let commands_where = |wanted: &dyn Fn(&Command) -> bool| -> Vec<String> {
+            (commands::COMMANDS.iter())
+                .filter(|command| wanted(command))
+                .map(Command::item)
+                .collect()
+        };
+        let (title, items) = match kind {
+            Popover::Keys => {
+                let (focus, left) = (self.focus, self.left);
+                let items = commands_where(&|command| match command.place {
+                    Place::Here => !command.keys.is_empty(),
+                    Place::Pane(pane) => pane == focus,
+                    Place::Left(tab) => focus == Focus::Files && tab == left,
+                });
+                (format!("Keys in {}", focus.title().trim()), items)
+            }
+            Popover::Git => {
+                let items = commands_where(
+                    &|command| matches!(command.place, Place::Left(tab) if tab != 0),
+                );
+                (self.git_summary(), items)
+            }
+            Popover::Claude => {
+                let mut items =
+                    commands_where(&|command| matches!(command.place, Place::Pane(Focus::Claude)));
+                items.extend(claude::MODELS.map(|model| format!("{MODEL}{model}")));
+                items.extend(claude::EFFORTS.map(|effort| format!("{EFFORT}{effort}")));
+                (
+                    "Claude pane: model and effort are for new tabs".to_owned(),
+                    items,
+                )
+            }
+            Popover::Layout => {
+                let panes = [
+                    "Go to the Files pane",
+                    "Go to the editor",
+                    "Go to the Claude pane",
+                    "Zoom the focused pane",
+                    "Hide or show the Files pane",
+                ];
+                let mut items: Vec<String> = (panes.into_iter())
+                    .filter_map(commands::named)
+                    .map(Command::item)
+                    .collect();
+                items.extend([RESET_PANES, SHOW_HIDDEN].map(str::to_owned));
+                ("Layout".to_owned(), items)
+            }
+            Popover::Theme => {
+                let themes = (theme::THEMES.iter().map(|theme| theme.0)).chain([theme::OWN]);
+                let mut items: Vec<String> = themes.map(|name| format!("{THEME}{name}")).collect();
+                items.extend((theme::ACCENTS.iter()).map(|(name, _)| format!("{ACCENT}{name}")));
+                ("Theme and accent color".to_owned(), items)
+            }
+            Popover::Stats => {
+                self.count_stats();
+                (format!("Stats: {}", self.project_name()), self.stats_rows())
+            }
+            Popover::Kalipso => {
+                let mut items = vec![AUTO_UPDATE.to_owned()];
+                items.extend(self.update.iter().map(|tag| format!("{UPDATE_TO}{tag}")));
+                (format!("Kalipso v{}", env!("CARGO_PKG_VERSION")), items)
+            }
+        };
+        let mut modal = Modal::popover(kind, title, items, anchor);
+        if kind == Popover::Theme
+            && let Modal::Pick {
+                items, selected, ..
+            } = &mut modal
+        {
+            // Starts on the saved theme.
+            *selected = (items.iter())
+                .position(|item| self.is_set(item) == Some(true))
+                .unwrap_or(0);
+        }
+        self.modal = Some(modal);
+    }
+
+    /// The branch and its state, for the Git popover's title.
+    fn git_summary(&self) -> String {
+        if !self.repo {
+            return "Not a git repository".to_owned();
+        }
+        let mut summary = format!("⎇ {}", self.branch.as_deref().unwrap_or("detached HEAD"));
+        if let Some((ahead, behind)) = self.upstream
+            && (ahead, behind) != (0, 0)
+        {
+            summary += &format!(" ↑{ahead} ↓{behind}");
+        }
+        summary + &format!(" · {} changed", self.status.len())
+    }
+
+    /// Counts the project's code and reads its history in the background, for the Stats popover.
+    fn count_stats(&self) {
+        let (tx, root) = (self.tx.clone(), self.root.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Event::Stats(stats::collect(&root)));
+        });
+    }
+
+    /// The Stats popover's rows: what's known now, then the last count.
+    fn stats_rows(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        if self.repo {
+            rows.push(stats::row(
+                "Changed",
+                format!("{} files", self.status.len()),
+            ));
+        }
+        let problems = self.editor.diagnostics.values().flatten();
+        let errors = problems
+            .clone()
+            .filter(|problem| problem.severity == 1)
+            .count();
+        let warnings = problems.filter(|problem| problem.severity == 2).count();
+        rows.push(stats::row(
+            "Problems",
+            format!("{errors} errors, {warnings} warnings in open files"),
         ));
+        if self.stats.is_empty() {
+            rows.push("Counting...".to_owned());
+        }
+        rows.extend(self.stats.iter().cloned());
+        rows
+    }
+
+    /// Whether a popover row's setting is on or chosen, or `None` if the row isn't a setting.
+    fn is_set(&self, item: &str) -> Option<bool> {
+        let saved = |key: &str| self.servers.config[key].as_str();
+        if let Some(name) = item.strip_prefix(THEME) {
+            Some(name == saved("theme").unwrap_or(theme::OWN))
+        } else if let Some(name) = item.strip_prefix(ACCENT) {
+            Some(name == saved("accent").unwrap_or(theme::ACCENTS[0].0))
+        } else if let Some(model) = item.strip_prefix(MODEL) {
+            Some(model == self.claude.model)
+        } else if let Some(effort) = item.strip_prefix(EFFORT) {
+            Some(effort == self.claude.effort)
+        } else if item == SHOW_HIDDEN {
+            Some(self.files.show_hidden)
+        } else if item == AUTO_UPDATE {
+            Some(self.auto_update)
+        } else {
+            None
+        }
+    }
+
+    /// Changes the setting a popover row names, and saves it. Other rows do nothing.
+    fn apply_setting(&mut self, item: &str) {
+        let (key, value) = if let Some(name) = item.strip_prefix(THEME) {
+            self.set_theme(name);
+            ("theme", json!(name))
+        } else if let Some(name) = item.strip_prefix(ACCENT) {
+            theme::set_accent(name);
+            ("accent", json!(name))
+        } else if let Some(model) = item.strip_prefix(MODEL) {
+            self.claude.model = model.to_owned();
+            ("claude_model", json!(model))
+        } else if let Some(effort) = item.strip_prefix(EFFORT) {
+            self.claude.effort = effort.to_owned();
+            ("claude_effort", json!(effort))
+        } else if item == SHOW_HIDDEN {
+            self.files.show_hidden = !self.files.show_hidden;
+            self.files.refresh();
+            ("show_hidden", json!(self.files.show_hidden))
+        } else if item == AUTO_UPDATE {
+            self.set_auto_update(!self.auto_update);
+            ("auto_update", json!(self.auto_update))
+        } else if item == RESET_PANES {
+            (self.files_width, self.claude_width) = saved_widths(&Value::Null);
+            self.resized = true; // Saved on the next tick.
+            return;
+        } else if let Some(tag) = item.strip_prefix(UPDATE_TO) {
+            self.update = None;
+            return self.confirm_update(tag.to_owned());
+        } else {
+            return;
+        };
+        self.save_setting(key, value);
+    }
+
+    /// Shows the theme or accent under the Theme popover's selection, until one is chosen.
+    fn preview(&mut self) {
+        let Some(Modal::Pick {
+            items,
+            shown,
+            selected,
+            then: Then::Popover(Popover::Theme),
+            ..
+        }) = &self.modal
+        else {
+            return;
+        };
+        let Some(item) = shown.get(*selected).map(|&index| items[index].clone()) else {
+            return;
+        };
+        if let Some(name) = item.strip_prefix(THEME) {
+            self.set_theme(name);
+        } else if let Some(name) = item.strip_prefix(ACCENT) {
+            theme::set_accent(name);
+        }
+        self.previewing = true;
+    }
+
+    /// Closes the popup, putting back the saved colors if others were on trial.
+    fn close_modal(&mut self) {
+        self.modal = None;
+        if std::mem::take(&mut self.previewing) {
+            let config = &self.servers.config;
+            theme::set_accent(config["accent"].as_str().unwrap_or(theme::ACCENTS[0].0));
+            let name = config["theme"].as_str().unwrap_or(theme::OWN).to_owned();
+            self.set_theme(&name);
+        }
     }
 
     fn command_menu(&mut self) {
@@ -704,8 +986,9 @@ impl App {
                     self.on_key(KeyEvent::new(code, modifiers));
                 }
             }
-            Action::Appearance => self.appearance_menu(),
+            Action::Popover(kind) => self.open_popover(kind),
         }
+        self.anchor = None; // Only a popover sits above what was clicked.
     }
 
     /// Offers an update once the user pauses, with nothing unsaved for a restart to lose.
@@ -716,6 +999,11 @@ impl App {
         let Some(tag) = self.update.take() else {
             return;
         };
+        self.confirm_update(tag);
+        self.needs_draw = true;
+    }
+
+    fn confirm_update(&mut self, tag: String) {
         let stop = if self.claude.tabs.is_empty() {
             ""
         } else {
@@ -725,7 +1013,6 @@ impl App {
             title: format!("Kalipso {tag} is out.{stop} Update and reopen?"),
             then: Then::Update(tag),
         });
-        self.needs_draw = true;
     }
 
     fn on_installed(&mut self, result: Result<(), String>) {
@@ -1241,7 +1528,11 @@ impl App {
             _ => {}
         }
         if self.left == 0 {
+            let hidden = self.files.show_hidden;
             let cmd = self.files.on_key(key);
+            if self.files.show_hidden != hidden {
+                self.save_setting("show_hidden", json!(self.files.show_hidden));
+            }
             return self.run_files_cmd(cmd);
         }
         let list = if self.left == CHANGES {
@@ -1764,7 +2055,29 @@ impl App {
                 self.editor.take_proposals(|p| p.client == client);
                 self.needs_draw = true;
             }
-            Event::Update(tag) => self.update = Some(tag),
+            Event::Update(tag) => {
+                if self.auto_update {
+                    self.update = Some(tag)
+                }
+            }
+            Event::Stats(rows) => {
+                self.stats = rows;
+                let rows = self.stats_rows();
+                if let Some(Modal::Pick {
+                    then: Then::Popover(Popover::Stats),
+                    items,
+                    filter,
+                    shown,
+                    selected,
+                    ..
+                }) = &mut self.modal
+                {
+                    *shown = rank(&rows, filter);
+                    *items = rows;
+                    *selected = (*selected).min(shown.len().saturating_sub(1));
+                    self.needs_draw = true;
+                }
+            }
             Event::Installed(result) => self.on_installed(result),
             Event::CommitPlan(plan) => self.on_commit_plan(plan),
             Event::PrDraft(draft) => self.on_pr_draft(draft),
@@ -2086,7 +2399,8 @@ impl App {
             } => {
                 let last = shown.len().saturating_sub(1);
                 match key.code {
-                    KeyCode::Esc => self.modal = None,
+                    KeyCode::Esc => return self.close_modal(),
+                    KeyCode::Enter => return self.choose(),
                     KeyCode::Up => *selected = selected.saturating_sub(1),
                     KeyCode::Down => *selected = (*selected + 1).min(last),
                     KeyCode::PageUp => *selected = selected.saturating_sub(10),
@@ -2105,18 +2419,100 @@ impl App {
                         *shown = rank(items, filter);
                         *selected = 0;
                     }
-                    KeyCode::Enter => {
-                        let choice = shown.get(*selected).map(|&index| items[index].clone());
-                        if let Some(choice) = choice
-                            && let Some(Modal::Pick { then, .. }) = self.modal.take()
-                        {
-                            self.finish(then, choice);
-                        }
-                    }
                     _ => {}
                 }
+                self.preview();
             }
         }
+    }
+
+    /// Enter, or a click, on a list's row: runs it, or changes a popover's setting and stays.
+    fn choose(&mut self) {
+        let Some(Modal::Pick {
+            items,
+            shown,
+            selected,
+            then,
+            ..
+        }) = &self.modal
+        else {
+            return;
+        };
+        let Some(choice) = shown.get(*selected).map(|&index| items[index].clone()) else {
+            return;
+        };
+        if matches!(then, Then::Popover(_))
+            && !(commands::COMMANDS.iter()).any(|command| command.item() == choice)
+        {
+            return self.apply_setting(&choice);
+        }
+        if let Some(Modal::Pick { then, .. }) = self.modal.take() {
+            self.finish(then, choice);
+        }
+    }
+
+    /// The mouse over a popup. A list follows it and takes clicks. A click outside a popover
+    /// closes it, and if that was on the footer, runs what was clicked, unless it was the same
+    /// popover's button.
+    fn on_modal_mouse(&mut self, mouse: MouseEvent) {
+        let row = self.modal_hits.at(mouse.column, mouse.row);
+        let inside = (self.modal_area).contains(Position::new(mouse.column, mouse.row));
+        let Some(Modal::Pick {
+            shown,
+            selected,
+            then,
+            ..
+        }) = &mut self.modal
+        else {
+            return;
+        };
+        let open = match then {
+            Then::Popover(kind) => Some(*kind),
+            _ => None,
+        };
+        let (before, last) = (*selected, shown.len().saturating_sub(1));
+        match mouse.kind {
+            MouseEventKind::Moved => {
+                if let Some(row) = row {
+                    *selected = row;
+                }
+            }
+            MouseEventKind::ScrollUp if inside => *selected = selected.saturating_sub(1),
+            MouseEventKind::ScrollDown if inside => *selected = (*selected + 1).min(last),
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.needs_draw = true;
+                if let Some(row) = row {
+                    *selected = row;
+                    return self.choose();
+                }
+                // A list in the middle of the screen keeps what was typed into it.
+                let Some(open) = open.filter(|_| !inside) else {
+                    return;
+                };
+                self.close_modal();
+                if let Some((command, rect)) = self.footer_at(mouse.column, mouse.row)
+                    && !matches!(command.action, Action::Popover(kind) if kind == open)
+                {
+                    self.anchor = Some(rect);
+                    self.run_command(command);
+                }
+                return;
+            }
+            _ => return,
+        }
+        if *selected != before {
+            self.needs_draw = true;
+            self.preview();
+        }
+    }
+
+    /// What the footer runs where it was clicked, and where that is.
+    fn footer_at(&self, column: u16, row: u16) -> Option<(&'static Command, Rect)> {
+        let pos = Position::new(column, row);
+        self.footer
+            .iter()
+            .copied()
+            .find(|(_, rect)| rect.contains(pos))
     }
 
     /// Runs an answered popup. Failures keep the user's data and report in the status line.
@@ -2135,23 +2531,11 @@ impl App {
                 self.modal = Some(Modal::Wait(title));
                 update::install(self.tx.clone());
             }
-            Then::Command => {
+            Then::Command | Then::Popover(_) => {
                 let command = (commands::COMMANDS.iter())
                     .find(|command| command.item() == value)
                     .ok_or("No such command")?;
                 self.run_command(command);
-            }
-            Then::Appearance => {
-                if let Some(name) = value.strip_prefix("Theme: ") {
-                    self.set_theme(name);
-                    self.servers.config["theme"] = json!(name);
-                } else if let Some(name) = value.strip_prefix("Accent: ")
-                    && theme::set_accent(name)
-                {
-                    self.servers.config["accent"] = json!(name);
-                }
-                (self.servers.save_config())
-                    .map_err(|err| format!("Can't save the colors: {err}"))?;
             }
             Then::CompareHead if value == UNCOMMITTED => {
                 self.compare = None;
@@ -2326,14 +2710,17 @@ impl App {
     }
 
     fn on_mouse(&mut self, mouse: MouseEvent) {
-        if mouse.kind == MouseEventKind::Moved || self.modal.is_some() {
+        if self.modal.is_some() {
+            return self.on_modal_mouse(mouse);
+        }
+        if mouse.kind == MouseEventKind::Moved {
             return;
         }
         self.needs_draw = true;
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && let Some(index) = self.footer.at(mouse.column, mouse.row)
-            && let Some(command) = commands::named(commands::FOOTER[index].1)
+            && let Some((command, rect)) = self.footer_at(mouse.column, mouse.row)
         {
+            self.anchor = Some(rect);
             return self.run_command(command);
         }
         if self.drag_border(mouse) {
@@ -2479,7 +2866,11 @@ impl App {
                 continue;
             }
             let focused = self.focus == pane && self.modal.is_none();
-            let block = pane_block(pane, self.focus == pane);
+            let mut block = pane_block(pane, self.focus == pane);
+            // The project's name, on the middle pane or the one zoomed in.
+            if pane == (if self.zoom { self.focus } else { Focus::Editor }) {
+                block = with_name(block, pane, area.width, &self.project_name());
+            }
             let inner = block.inner(area);
             frame.render_widget(block, area);
             match pane {
@@ -2506,42 +2897,86 @@ impl App {
         };
         self.draw_footer(frame, footer);
         if let Some(modal) = &self.modal {
-            draw_modal(frame, modal);
+            (self.modal_area, self.modal_hits) =
+                draw_modal(frame, modal, &|item| self.is_set(item));
         }
     }
 
-    /// The bottom row: buttons for frequent commands, then the project, its branch and its state.
+    /// The bottom row: buttons, then the branch and its state, and the version. A ▴ marks those
+    /// that open a popover, and the branch and version open one too.
     fn draw_footer(&mut self, frame: &mut Frame, area: Rect) {
-        self.footer = TabHits::default();
+        self.footer.clear();
         if area.is_empty() {
             return;
         }
+        let open = match &self.modal {
+            Some(Modal::Pick {
+                then: Then::Popover(kind),
+                ..
+            }) => Some(*kind),
+            _ => None,
+        };
         let info = self.project_info();
-        let info_width = (info.width() as u16).min(area.width);
-        let [buttons, info_area] =
-            Layout::horizontal([Constraint::Min(0), Constraint::Length(info_width)]).areas(area);
-        let (rows, hits) = button_rows(commands::FOOTER.iter().map(|(label, _)| *label), buttons);
-        // Only the buttons that fit on the one row.
-        self.footer = TabHits(
-            (hits.0.into_iter())
-                .take_while(|(_, rect)| rect.y == area.y)
-                .map(|(index, rect)| (index, rect.intersection(buttons)))
-                .collect(),
-        );
-        let first = rows.into_iter().next().unwrap_or_default();
-        frame.render_widget(Paragraph::new(first), buttons);
-        frame.render_widget(Paragraph::new(info).right_aligned(), info_area);
+        let info_width = info.iter().map(|(span, _)| span.width()).sum::<usize>() as u16;
+        let [buttons, info_area] = Layout::horizontal([
+            Constraint::Min(0),
+            Constraint::Length(info_width.min(area.width)),
+        ])
+        .areas(area);
+        let mut spans = Vec::new();
+        let mut x = buttons.x;
+        for (label, name) in commands::FOOTER {
+            let command = commands::named(name).expect("a footer button's command");
+            let kind = match command.action {
+                Action::Popover(kind) => Some(kind),
+                Action::Keys(_) => None,
+            };
+            let text = match kind {
+                Some(_) => format!(" {label} ▴ "),
+                None => format!(" {label} "),
+            };
+            let width = text.width() as u16;
+            if x + width > buttons.right() {
+                break; // Only the buttons that fit.
+            }
+            let background = match kind {
+                Some(_) if kind == open => theme::accent(),
+                _ => Color::DarkGray,
+            };
+            spans.push(Span::styled(
+                text,
+                Style::new().fg(Color::Black).bg(background),
+            ));
+            spans.push(Span::raw(" "));
+            self.footer.push((command, Rect::new(x, area.y, width, 1)));
+            x += width + 1;
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), buttons);
+        let mut x = info_area.x;
+        let mut line = Vec::new();
+        for (span, kind) in info {
+            let width = (span.width() as u16).min(info_area.right().saturating_sub(x));
+            if width > 0 {
+                let command = commands::popover_command(kind);
+                self.footer.push((command, Rect::new(x, area.y, width, 1)));
+            }
+            x += width;
+            line.push(span);
+        }
+        frame.render_widget(Paragraph::new(Line::from(line)), info_area);
     }
 
-    fn project_info(&self) -> Line<'static> {
-        let name = (self.root.file_name()).map_or_else(
+    fn project_name(&self) -> String {
+        (self.root.file_name()).map_or_else(
             || self.root.display().to_string(),
             |name| name.to_string_lossy().into(),
-        );
-        let accent = Style::new()
-            .fg(theme::accent())
-            .add_modifier(Modifier::BOLD);
-        let mut spans = vec![Span::styled(format!(" {name} "), accent)];
+        )
+    }
+
+    /// The branch and its state, which open the Git popover, then the version, which opens
+    /// Kalipso's.
+    fn project_info(&self) -> Vec<(Span<'static>, Popover)> {
+        let mut spans = Vec::new();
         let magenta = Style::new().fg(Color::Magenta);
         if let Some(branch) = &self.branch {
             spans.push(Span::styled(format!(" ⎇ {branch}"), magenta));
@@ -2560,9 +2995,13 @@ impl App {
                 ),
             });
         }
-        let version = format!("  v{} ", env!("CARGO_PKG_VERSION"));
-        spans.push(Span::styled(version, Style::new().fg(Color::DarkGray)));
-        Line::from(spans)
+        let mut spans: Vec<_> = (spans.into_iter())
+            .map(|span| (span, Popover::Git))
+            .collect();
+        let version = format!("  v{} ▴ ", env!("CARGO_PKG_VERSION"));
+        let version = Span::styled(version, Style::new().fg(Color::DarkGray));
+        spans.push((version, Popover::Kalipso));
+        spans
     }
 
     fn status_line(&self) -> Line<'static> {
@@ -2720,7 +3159,125 @@ pub fn pane_block(pane: Focus, focused: bool) -> Block<'static> {
         .title(Span::styled(pane.title(), title))
 }
 
-fn draw_modal(frame: &mut Frame, modal: &Modal) {
+/// `block` with the project's name in the middle of its top border, if it fits beside the pane's
+/// own title, `width` columns wide.
+fn with_name(block: Block<'static>, pane: Focus, width: u16, name: &str) -> Block<'static> {
+    let name = format!(" {name} ");
+    let room = width.saturating_sub(name.width() as u16 + 2) / 2;
+    if room < pane.title().width() as u16 + 2 {
+        return block;
+    }
+    block.title(Line::styled(name, Style::new().fg(Color::DarkGray)).centered())
+}
+
+/// A footer popover: a list right above its button, or in the middle when F1 opened it. Its
+/// settings have a ✓ when `is_set`. Returns where it is and where each row is.
+fn draw_popover(
+    frame: &mut Frame,
+    modal: &Modal,
+    is_set: &dyn Fn(&str) -> Option<bool>,
+) -> (Rect, TabHits) {
+    let Modal::Pick {
+        title,
+        items,
+        filter,
+        shown,
+        selected,
+        anchor,
+        ..
+    } = modal
+    else {
+        return (Rect::default(), TabHits::default());
+    };
+    let screen = frame.area();
+    let rows = shown.len().clamp(1, POPOVER_ROWS) as u16;
+    let widest = (shown.iter().take(200))
+        .map(|&index| items[index].width())
+        .max()
+        .unwrap_or(0) as u16;
+    // Borders, the ✓ and a space on the right.
+    let width = (widest + 5)
+        .max(title.width() as u16 + 6)
+        .clamp(24, 76)
+        .min(screen.width);
+    let area = match anchor {
+        Some(anchor) => {
+            let bottom = anchor.y.clamp(screen.y, screen.bottom());
+            let height = (rows + 2).min(bottom - screen.y);
+            let x = (anchor.x.min(screen.right().saturating_sub(width))).max(screen.x);
+            Rect::new(x, bottom - height, width, height)
+        }
+        None => {
+            let height = (rows + 2).min(screen.height);
+            let x = screen.x + (screen.width - width) / 2;
+            Rect::new(x, screen.y + (screen.height - height) / 3, width, height)
+        }
+    };
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::accent()))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::new().add_modifier(Modifier::BOLD),
+        ));
+    if !filter.is_empty() {
+        let typed = Line::styled(
+            format!(" filter: {filter} "),
+            Style::new().fg(Color::DarkGray),
+        );
+        block = block.title_bottom(typed);
+    }
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let mut hits = Vec::new();
+    if inner.is_empty() {
+        return (area, TabHits(hits));
+    }
+    if shown.is_empty() {
+        let none = Paragraph::new("  nothing matches").style(Style::new().fg(Color::DarkGray));
+        frame.render_widget(none, inner);
+    }
+    let visible = inner.height as usize;
+    let top = (*selected + 1).saturating_sub(visible);
+    for (row, &index) in shown.iter().enumerate().skip(top).take(visible) {
+        let item = &items[index];
+        let rect = Rect {
+            y: inner.y + (row - top) as u16,
+            height: 1,
+            ..inner
+        };
+        let (style, mark) = if row == *selected {
+            let on = Style::new().fg(Color::Black).bg(theme::accent());
+            (on, on)
+        } else {
+            (Style::new(), Style::new().fg(theme::accent()))
+        };
+        let check = if is_set(item) == Some(true) {
+            "✓ "
+        } else {
+            "  "
+        };
+        let line = Line::from(vec![Span::styled(check, mark), Span::raw(item.clone())]);
+        frame.render_widget(Paragraph::new(line).style(style), rect);
+        hits.push((row, rect));
+    }
+    (area, TabHits(hits))
+}
+
+/// Draws the popup. Returns where it is and, for a list, where each row is.
+fn draw_modal(
+    frame: &mut Frame,
+    modal: &Modal,
+    is_set: &dyn Fn(&str) -> Option<bool>,
+) -> (Rect, TabHits) {
+    if let Modal::Pick {
+        then: Then::Popover(_),
+        ..
+    } = modal
+    {
+        return draw_popover(frame, modal, is_set);
+    }
     let screen = frame.area();
     let (title, list_rows) = match modal {
         Modal::Input { title, .. } | Modal::Confirm { title, .. } | Modal::Wait(title) => {
@@ -2759,8 +3316,9 @@ fn draw_modal(frame: &mut Frame, modal: &Modal) {
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
+    let mut hits = Vec::new();
     if inner.is_empty() {
-        return; // Too small to show anything inside the border.
+        return (area, TabHits(hits)); // Too small to show anything inside the border.
     }
     match modal {
         Modal::Confirm { .. } => {
@@ -2808,12 +3366,22 @@ fn draw_modal(frame: &mut Frame, modal: &Modal) {
                 } else {
                     Style::new()
                 };
+                let y = inner.y + (row - top) as u16 + 1;
+                hits.push((
+                    row,
+                    Rect {
+                        y,
+                        height: 1,
+                        ..inner
+                    },
+                ));
                 lines.push(Line::from(Span::styled(items[index].clone(), style)));
             }
             frame.render_widget(Paragraph::new(lines), inner);
             frame.set_cursor_position((inner.x + 8 + filter.width() as u16, inner.y));
         }
     }
+    (area, TabHits(hits))
 }
 
 #[cfg(test)]
@@ -3196,46 +3764,180 @@ mod tests {
     }
 
     #[test]
-    fn the_footer_shows_the_project_and_its_buttons_run_commands_and_pick_colors() {
+    fn the_footer_shows_the_project_and_the_theme_popover_tries_colors_out() {
         let (mut app, dir) = app_in("footer");
         app.branch = Some("feat/x".into());
         app.upstream = Some((2, 1));
         app.repo = true;
         app.status = vec![(" M".into(), dir.join("a.txt"))];
         let screen = screen_text(&mut app);
-        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let version = format!("v{} ▴", env!("CARGO_PKG_VERSION"));
         for text in [
-            name.as_str(),
             "⎇ feat/x ↑2 ↓1",
             "● 1 changed",
-            "F1 Commands",
-            "Theme",
+            "Keys ▴",
+            "Theme ▴",
+            &version,
         ] {
             assert!(screen.contains(text), "{text}");
         }
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let (column, row) = find_on_screen(&mut app, &format!(" {name} "));
+        assert_eq!(row, 0, "the name is on the top border");
+        assert!(
+            (app.areas.editor.x..app.areas.editor.right()).contains(&column),
+            "of the editor"
+        );
 
-        let theme = find_on_screen(&mut app, "Theme ");
+        let theme = find_on_screen(&mut app, "Theme ▴");
         click(&mut app, theme);
-        let Some(Modal::Pick { items, .. }) = &app.modal else {
-            panic!("expected the themes and accents")
+        let Some(Modal::Pick {
+            items,
+            anchor: Some(_),
+            then: Then::Popover(Popover::Theme),
+            ..
+        }) = &app.modal
+        else {
+            panic!("expected the themes and accents above the button")
         };
         assert!(items.contains(&"Theme: Netrunner".to_owned()));
         assert!(items.contains(&"Accent: Magenta".to_owned()));
+        screen_text(&mut app);
+        assert_eq!(app.modal_area.bottom(), theme.1, "right above its button");
+
+        // It starts on the terminal's own colors. Moving tries the next theme out, and Esc
+        // puts the saved colors back.
+        press(&mut app, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(app.to_terminal, theme::sequence("Neon Pastel").unwrap());
+        assert!(app.themed);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.modal.is_none());
+        assert!(app.to_terminal.ends_with(theme::RESET));
+        assert!(!app.themed);
+        assert!(app.servers.config["theme"].is_null(), "nothing was saved");
+
+        click(&mut app, theme);
         type_text(&mut app, "netrunner");
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(app.to_terminal, theme::sequence("Netrunner").unwrap());
+        let netrunner = theme::sequence("Netrunner").unwrap();
+        assert!(app.to_terminal.ends_with(&netrunner));
         assert!(app.themed, "the terminal's colors go back on quitting");
         assert_eq!(
             app.servers.config["theme"], "Netrunner",
             "and it's remembered"
         );
+        assert!(app.modal.is_some(), "a setting keeps the popover open");
+        assert!(screen_text(&mut app).contains("✓ Theme: Netrunner"));
+        click(&mut app, theme);
+        assert!(app.modal.is_none(), "its button closes it");
+        assert!(app.to_terminal.ends_with(&netrunner), "keeping the choice");
 
-        app.modal = None;
-        app.finish(Then::Appearance, format!("Theme: {}", theme::OWN));
+        app.apply_setting(&format!("{THEME}{}", theme::OWN));
         assert!(!app.themed);
         assert!(app.to_terminal.ends_with(theme::RESET));
         drop(app);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn popover_open(app: &App) -> Option<Popover> {
+        match &app.modal {
+            Some(Modal::Pick {
+                then: Then::Popover(kind),
+                ..
+            }) => Some(*kind),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn popovers_run_commands_change_settings_and_close_on_a_click_outside() {
+        let (mut app, dir) = app_in("popovers");
+        app.focus = Focus::Editor;
+        let claude = find_on_screen(&mut app, "Claude ▴");
+        click(&mut app, claude);
+        let effort = find_on_screen(&mut app, "Effort: high");
+        click(&mut app, effort);
+        assert_eq!(app.claude.effort, "high", "for the next Claude tab");
+        assert_eq!(app.servers.config["claude_effort"], "high");
+        assert!(screen_text(&mut app).contains("✓ Effort: high"));
+
+        let layout = find_on_screen(&mut app, "Layout ▴");
+        click(&mut app, layout);
+        assert_eq!(
+            popover_open(&app),
+            Some(Popover::Layout),
+            "another button switches"
+        );
+        let hidden = find_on_screen(&mut app, SHOW_HIDDEN);
+        click(&mut app, hidden);
+        assert!(!app.files.show_hidden);
+        assert_eq!(app.servers.config["show_hidden"], false);
+        click(&mut app, (70, 5));
+        assert!(app.modal.is_none(), "a click outside closes it");
+
+        let at = find_on_screen(&mut app, "Keys ▴");
+        click(&mut app, at);
+        let Some(Modal::Pick { items, title, .. }) = &app.modal else {
+            panic!("expected the keys")
+        };
+        assert_eq!(title, "Keys in 2 Editor");
+        let has = |name: &str| items.iter().any(|item| item.starts_with(name));
+        assert!(has("Editor: save") && has("Go to the Files pane"));
+        assert!(!has("Files: new file"), "only the focused pane's");
+        assert!(!has("Show the keys"), "and only commands with keys");
+
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        click(&mut app, layout);
+        type_text(&mut app, "zoom");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.zoom, "a command's row runs it");
+        assert!(app.modal.is_none());
+        press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
+
+        app.focus = Focus::Files;
+        type_text(&mut app, ".");
+        assert!(app.files.show_hidden);
+        assert_eq!(
+            app.servers.config["show_hidden"], true,
+            "the Files pane's . is remembered too"
+        );
+
+        let version = format!("v{} ▴", env!("CARGO_PKG_VERSION"));
+        let at = find_on_screen(&mut app, &version);
+        click(&mut app, at);
+        assert_eq!(popover_open(&app), Some(Popover::Kalipso));
+        let at = find_on_screen(&mut app, AUTO_UPDATE);
+        click(&mut app, at);
+        assert!(!app.auto_update);
+        assert_eq!(app.servers.config["auto_update"], false);
+        app.handle(Event::Update("v9.0.0".into()));
+        assert!(app.update.is_none(), "no update is offered");
+
+        let (tx, _rx) = mpsc::sync_channel(8);
+        let mut again = App::new(dir.clone(), tx);
+        again.servers.config = app.servers.config.clone();
+        let again = again.with_saved_settings();
+        assert_eq!(again.claude.effort, "high", "settings come back next time");
+        assert!(again.files.show_hidden && !again.auto_update);
+        app.apply_setting(AUTO_UPDATE);
+        assert!(update::ENABLED.load(std::sync::atomic::Ordering::Relaxed));
+        drop((app, again));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_stats_popover_fills_in_when_counted() {
+        let mut app = test_app();
+        app.open_popover(Popover::Stats);
+        let rows = |app: &App| match &app.modal {
+            Some(Modal::Pick { items, .. }) => items.clone(),
+            _ => Vec::new(),
+        };
+        assert!(rows(&app).iter().any(|row| row.starts_with("Problems")));
+        assert!(rows(&app).contains(&"Counting...".to_owned()));
+        app.handle(Event::Stats(vec![stats::row("Files", 3)]));
+        assert!(rows(&app).contains(&stats::row("Files", 3)));
+        assert!(!rows(&app).contains(&"Counting...".to_owned()));
     }
 
     #[test]
@@ -4390,6 +5092,20 @@ mod tests {
             then: Then::Quit,
         });
         draw_all(&mut app);
+        for kind in [
+            Popover::Keys,
+            Popover::Claude,
+            Popover::Git,
+            Popover::Layout,
+            Popover::Theme,
+            Popover::Stats,
+            Popover::Kalipso,
+        ] {
+            app.modal = None;
+            screen_text(&mut app); // Leaves the footer of a bigger screen to anchor to.
+            app.open_popover(kind);
+            draw_all(&mut app);
+        }
         drop(app);
         fs::remove_dir_all(&dir).unwrap();
     }
