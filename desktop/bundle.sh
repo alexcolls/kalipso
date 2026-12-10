@@ -103,7 +103,8 @@ x86_64-windows)
     cp "$launcher" "$out/kalipso.exe"
 
     fetch "$wezterm_url/WezTerm-windows-$wezterm.zip" 57e5d03b585303d81e8b8e96d1230362852eb39aca92b3b29c7a42cfb82f9ac4
-    unzip -q "$file" -d "$out"
+    # 7z, which also packs the zip below: Git for Windows dropped unzip in 2.56.
+    (cd "$out" && 7z x -bd "$file" >/dev/null)
     mv "$out/WezTerm-windows-$wezterm" "$out/wezterm"
     resources=$out
     cli=$out/wezterm/wezterm.exe
