@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -99,6 +100,16 @@ fn run(program: &str, root: &Path, args: &[&str], input: Option<&str>) -> Result
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Without a terminal, ssh's host-key and passphrase questions fail with an error, instead of
+    // drawing over the screen and taking keys from it. ponytail: pinentry-curses still finds
+    // the terminal through GPG_TTY, for a commit signed with a passphrase-protected key.
+    // SAFETY: setsid is async-signal-safe, and nothing else runs between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
     if program == "claude" {
         // Where its installer puts it, even before the shell config says so, as for its tabs.
         // ponytail: misses a claude only on an interactive shell's PATH (nvm). Run it through
