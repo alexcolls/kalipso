@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{
     Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
@@ -59,12 +60,17 @@ const EFFORT: &str = "Effort: ";
 const SHOW_HIDDEN: &str = "Show dotfiles and ignored files";
 const AUTO_UPDATE: &str = "Check for updates every hour";
 const RESET_PANES: &str = "Reset the pane sizes";
+const SHOW_QUOTES: &str = "Show market quotes in the footer";
 /// Followed by a release's tag.
 const UPDATE_TO: &str = "Update and reopen: ";
 /// Rows the tallest popover shows before it scrolls.
 const POPOVER_ROWS: usize = 18;
 /// Seconds before the footer's quotes move on by one, when they don't all fit.
 const QUOTE_TURN: u32 = 3;
+/// The most of the branch's name the footer shows.
+const BRANCH_CHARS: usize = 24;
+/// How old quotes are when the footer grays them out, as the requests keep failing.
+const QUOTES_STALE: Duration = Duration::from_secs(3 * 60);
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -115,8 +121,8 @@ pub enum Event {
     Stats(Vec<String>),
     /// A git action from the Changes or History tab finished, with what to tell the user.
     GitDone(Result<String, String>),
-    /// The footer's market quotes from `market::watch`.
-    Quotes(Vec<market::Quote>),
+    /// The footer's market quotes from `market::watch`, or `None` when the request failed.
+    Quotes(Option<Vec<market::Quote>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -671,8 +677,15 @@ pub struct App {
     stats: Vec<String>,
     /// Whether to look for updates.
     auto_update: bool,
-    /// The footer's market quotes, the last ones `market::watch` got.
+    /// The footer's market quotes, the last ones `market::watch` got, and when.
     quotes: Vec<market::Quote>,
+    quotes_at: Option<Instant>,
+    /// Whether the last request for quotes failed.
+    quotes_failed: bool,
+    /// Whether the footer shows the quotes, and they are fetched.
+    show_quotes: bool,
+    /// Where the mouse is over a footer item, to light it up.
+    hover: Option<(u16, u16)>,
 }
 
 impl App {
@@ -742,6 +755,10 @@ impl App {
             stats: Vec::new(),
             auto_update: true,
             quotes: Vec::new(),
+            quotes_at: None,
+            quotes_failed: false,
+            show_quotes: true,
+            hover: None,
         }
         .with_saved_settings()
     }
@@ -765,8 +782,10 @@ impl App {
             self.files.refresh();
         }
         let auto_update = config["auto_update"].as_bool().unwrap_or(true);
+        let show_quotes = config["market_quotes"].as_bool().unwrap_or(true);
         let theme = config["theme"].as_str().map(str::to_owned);
         self.set_auto_update(auto_update);
+        self.set_show_quotes(show_quotes);
         if let Some(name) = theme {
             self.set_theme(&name);
         }
@@ -778,6 +797,11 @@ impl App {
             self.to_terminal += &sequence;
             self.themed = name != theme::OWN;
         }
+    }
+
+    fn set_show_quotes(&mut self, on: bool) {
+        self.show_quotes = on;
+        market::ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn set_auto_update(&mut self, on: bool) {
@@ -847,7 +871,7 @@ impl App {
                     .filter_map(commands::named)
                     .map(Command::item)
                     .collect();
-                items.extend([RESET_PANES, SHOW_HIDDEN].map(str::to_owned));
+                items.extend([RESET_PANES, SHOW_HIDDEN, SHOW_QUOTES].map(str::to_owned));
                 ("Layout".to_owned(), items)
             }
             Popover::Theme => {
@@ -860,6 +884,7 @@ impl App {
                 self.count_stats();
                 (format!("Stats: {}", self.project_name()), self.stats_rows())
             }
+            Popover::Markets => (self.markets_title(), self.markets_rows()),
             Popover::Kalipso => {
                 let mut items = vec![AUTO_UPDATE.to_owned()];
                 items.extend(self.update.iter().map(|tag| format!("{UPDATE_TO}{tag}")));
@@ -943,6 +968,8 @@ impl App {
             Some(self.files.show_hidden)
         } else if item == AUTO_UPDATE {
             Some(self.auto_update)
+        } else if item == SHOW_QUOTES {
+            Some(self.show_quotes)
         } else {
             None
         }
@@ -969,6 +996,13 @@ impl App {
         } else if item == AUTO_UPDATE {
             self.set_auto_update(!self.auto_update);
             ("auto_update", json!(self.auto_update))
+        } else if item == SHOW_QUOTES {
+            self.set_show_quotes(!self.show_quotes);
+            ("market_quotes", json!(self.show_quotes))
+        } else if let Some(quote) = self.quote_in(item) {
+            let url = quote.url();
+            self.modal = None;
+            return self.open_url(url);
         } else if item == RESET_PANES {
             (self.files_width, self.claude_width) = saved_widths(&Value::Null);
             self.resized = true; // Saved on the next tick.
@@ -2297,7 +2331,27 @@ impl App {
                 self.needs_draw |= !self.quotes.is_empty() && self.ticks.is_multiple_of(QUOTE_TURN);
             }
             Event::Quotes(quotes) => {
-                self.quotes = quotes;
+                self.quotes_failed = quotes.is_none();
+                if let Some(quotes) = quotes {
+                    self.quotes = quotes;
+                    self.quotes_at = Some(Instant::now());
+                }
+                let (title, rows) = (self.markets_title(), self.markets_rows());
+                if let Some(Modal::Pick {
+                    then: Then::Popover(Popover::Markets),
+                    title: open_title,
+                    items,
+                    filter,
+                    shown,
+                    selected,
+                    ..
+                }) = &mut self.modal
+                {
+                    *open_title = title;
+                    *shown = rank(&rows, filter);
+                    *items = rows;
+                    *selected = (*selected).min(shown.len().saturating_sub(1));
+                }
                 self.needs_draw = true;
             }
             Event::Git(snapshot) => self.on_git(snapshot),
@@ -2789,6 +2843,20 @@ impl App {
         }
     }
 
+    /// Lights up the footer item under the mouse, and redraws when that's another one.
+    fn hover_footer(&mut self, column: u16, row: u16) {
+        let item = |at: Option<(u16, u16)>| {
+            at.and_then(|(x, y)| self.footer_at(x, y))
+                .map(|(_, rect)| rect)
+        };
+        let hover = self
+            .footer_at(column, row)
+            .is_some()
+            .then_some((column, row));
+        self.needs_draw |= item(hover) != item(self.hover);
+        self.hover = hover;
+    }
+
     /// What the footer runs where it was clicked, and where that is.
     fn footer_at(&self, column: u16, row: u16) -> Option<(&'static Command, Rect)> {
         let pos = Position::new(column, row);
@@ -3035,6 +3103,9 @@ impl App {
     }
 
     fn on_mouse(&mut self, mouse: MouseEvent) {
+        if mouse.kind == MouseEventKind::Moved {
+            self.hover_footer(mouse.column, mouse.row);
+        }
         if self.modal.is_some() {
             return self.on_modal_mouse(mouse);
         }
@@ -3162,9 +3233,12 @@ impl App {
 
     /// A click on a URL in the Claude pane opens it, as the window can't see the click.
     fn open_url_at(&mut self, (column, row): (u16, u16)) {
-        let Some(url) = self.claude.url_at(column, row) else {
-            return;
-        };
+        if let Some(url) = self.claude.url_at(column, row) {
+            self.open_url(url);
+        }
+    }
+
+    fn open_url(&mut self, url: String) {
         self.message = Some(match term::open_url(&url) {
             Ok(()) => format!("Opening {url}"),
             Err(err) => format!("Can't open {url}: {err}"),
@@ -3231,9 +3305,9 @@ impl App {
         }
     }
 
-    /// The bottom row: the focused pane, buttons, market quotes (or instead a message, or a
-    /// mode's keys), then the branch and its state, and the version. A ▴ marks the buttons that open a
-    /// popover, and the branch and version open one too.
+    /// The bottom row: the focused pane, the buttons, market quotes (or instead a message, or
+    /// a mode's keys), then the branch and its state, and the version. A ▴ marks the buttons
+    /// that open a popover; the quotes, the branch and the version open one too.
     fn draw_footer(&mut self, frame: &mut Frame, area: Rect) {
         self.footer.clear();
         if area.is_empty() {
@@ -3246,59 +3320,82 @@ impl App {
             }) => Some(*kind),
             _ => None,
         };
+        let hovered =
+            |rect: Rect| (self.hover).is_some_and(|(x, y)| rect.contains(Position::new(x, y)));
         let info = self.project_info();
         let info_width = info.iter().map(|(span, _)| span.width()).sum::<usize>() as u16;
-        let [buttons, info_area] = Layout::horizontal([
+        let [left, info_area] = Layout::horizontal([
             Constraint::Min(0),
             Constraint::Length(info_width.min(area.width)),
         ])
         .areas(area);
-        let title = Span::styled(
-            self.focus.title(),
-            Style::new().fg(Color::Black).bg(theme::accent()),
-        );
-        let mut x = buttons.x + title.width() as u16 + 1;
-        let mut spans = vec![title, Span::raw(" ")];
+        let chip = Style::new().fg(Color::Black).bg(theme::accent());
+        // Not bold: terminals brighten bold black, which then fades into the accent.
+        let title = Span::styled(self.focus.title(), chip);
+        let mut x = left.x + title.width() as u16;
+        let mut spans = vec![title];
         // A message or a mode's keys hide the buttons it needs the room of, until it goes.
         let notice = self.notice();
-        let room = notice.as_ref().map_or(0, |notice| notice.width() as u16);
+        let room = notice
+            .as_ref()
+            .map_or(0, |notice| notice.width() as u16 + 1);
         for (label, name) in commands::FOOTER {
             let command = commands::named(name).expect("a footer button's command");
             let kind = match command.action {
                 Action::Popover(kind) => Some(kind),
                 Action::Keys(_) => None,
             };
-            let text = match kind {
-                Some(_) => format!(" {label} ▴ "),
-                None => format!(" {label} "),
-            };
-            let width = text.width() as u16;
-            if x + width + room > buttons.right() {
+            let mark = if kind.is_some() { " ▴ " } else { " " };
+            let width = (label.width() + 1 + mark.width()) as u16;
+            if x + width + room > left.right() {
                 break; // Only the buttons that fit.
             }
-            let background = match kind {
-                Some(_) if kind == open => theme::accent(),
-                _ => Color::DarkGray,
+            let rect = Rect::new(x, area.y, width, 1);
+            let accent = Style::new().fg(theme::accent());
+            let (style, mark_style) = if kind.is_some() && kind == open {
+                (chip, chip)
+            } else if hovered(rect) {
+                (accent.add_modifier(Modifier::BOLD), accent)
+            } else {
+                (Style::new(), Style::new().fg(theme::MUTED))
             };
-            spans.push(Span::styled(
-                text,
-                Style::new().fg(Color::Black).bg(background),
-            ));
-            spans.push(Span::raw(" "));
-            self.footer.push((command, Rect::new(x, area.y, width, 1)));
-            x += width + 1;
+            spans.push(Span::styled(format!(" {label}"), style));
+            spans.push(Span::styled(mark, mark_style));
+            self.footer.push((command, rect));
+            x += width;
         }
-        frame.render_widget(Paragraph::new(Line::from(spans)), buttons);
-        let middle = Rect::new(x, area.y, buttons.right().saturating_sub(x), 1);
-        let middle_line = notice.unwrap_or_else(|| self.quotes_line(middle.width as usize));
-        frame.render_widget(Paragraph::new(middle_line), middle);
+        frame.render_widget(Paragraph::new(Line::from(spans)), left);
+        let middle = Rect::new(x, area.y, left.right().saturating_sub(x), 1);
+        let line = match notice {
+            Some(mut notice) => {
+                notice.spans.insert(0, Span::raw(" ")); // Keeps the line's color.
+                notice
+            }
+            None => {
+                let line = self.quotes_line(middle.width as usize);
+                let rect = Rect::new(x, area.y, line.width() as u16, 1);
+                if !rect.is_empty() {
+                    let markets = commands::popover_command(Popover::Markets);
+                    self.footer.push((markets, rect));
+                }
+                if hovered(rect) {
+                    line.patch_style(Modifier::UNDERLINED)
+                } else {
+                    line
+                }
+            }
+        };
+        frame.render_widget(Paragraph::new(line), middle);
         let mut x = info_area.x;
         let mut line = Vec::new();
-        for (span, kind) in info {
+        for (mut span, kind) in info {
             let width = (span.width() as u16).min(info_area.right().saturating_sub(x));
+            let rect = Rect::new(x, area.y, width, 1);
             if width > 0 {
-                let command = commands::popover_command(kind);
-                self.footer.push((command, Rect::new(x, area.y, width, 1)));
+                self.footer.push((commands::popover_command(kind), rect));
+            }
+            if hovered(rect) {
+                span = span.patch_style(Modifier::UNDERLINED);
             }
             x += width;
             line.push(span);
@@ -3313,33 +3410,43 @@ impl App {
         )
     }
 
-    /// The branch and its state, which open the Git popover, then the version, which opens
-    /// Kalipso's.
+    /// The branch and its state, which open the Git popover, then the version, or the update
+    /// waiting, which opens Kalipso's.
     fn project_info(&self) -> Vec<(Span<'static>, Popover)> {
         let mut spans = Vec::new();
-        let magenta = Style::new().fg(Color::Magenta);
-        if let Some(branch) = &self.branch {
-            spans.push(Span::styled(format!(" ⎇ {branch}"), magenta));
+        let branch = Style::new().fg(theme::BRANCH);
+        if let Some(name) = &self.branch {
+            // Long names leave room for the rest. The Git popover has it whole.
+            let name = match name.chars().nth(BRANCH_CHARS) {
+                Some(_) => name.chars().take(BRANCH_CHARS - 1).collect::<String>() + "…",
+                None => name.clone(),
+            };
+            spans.push(Span::styled(format!(" ⎇ {name}"), branch));
             if let Some((ahead, behind)) = self.upstream
                 && (ahead, behind) != (0, 0)
             {
-                spans.push(Span::styled(format!(" ↑{ahead} ↓{behind}"), magenta));
+                spans.push(Span::styled(format!(" ↑{ahead} ↓{behind}"), branch));
             }
         }
         if self.repo {
             spans.push(match self.status.len() {
-                0 => Span::styled("  ✓ clean", Style::new().fg(Color::Green)),
-                count => Span::styled(
-                    format!("  ● {count} changed"),
-                    Style::new().fg(Color::Yellow),
-                ),
+                0 => Span::styled("  ✓ clean", Style::new().fg(theme::RISE)),
+                count => Span::styled(format!("  ● {count} changed"), Style::new().fg(theme::NOTE)),
             });
         }
         let mut spans: Vec<_> = (spans.into_iter())
             .map(|span| (span, Popover::Git))
             .collect();
-        let version = format!("  v{} ▴ ", env!("CARGO_PKG_VERSION"));
-        let version = Span::styled(version, Style::new().fg(Color::DarkGray));
+        let version = match &self.update {
+            Some(tag) => Span::styled(
+                format!("  update {tag} ▴ "),
+                Style::new().fg(theme::NOTE).add_modifier(Modifier::BOLD),
+            ),
+            None => Span::styled(
+                format!("  v{} ▴ ", env!("CARGO_PKG_VERSION")),
+                Style::new().fg(theme::MUTED),
+            ),
+        };
         spans.push((version, Popover::Kalipso));
         spans
     }
@@ -3348,10 +3455,7 @@ impl App {
     /// instead of the quotes. A pane's usual keys are in the Keys popover.
     fn notice(&self) -> Option<Line<'static>> {
         if let Some(message) = &self.message {
-            return Some(Line::styled(
-                message.clone(),
-                Style::new().fg(Color::Yellow),
-            ));
+            return Some(Line::styled(message.clone(), Style::new().fg(theme::NOTE)));
         }
         let hints = match self.focus {
             Focus::Files if self.left == CHANGES && self.compare.is_some() => files::COMPARE_HINTS,
@@ -3365,26 +3469,42 @@ impl App {
             term::MENU_HINTS,
             term::SCROLL_HINTS,
         ];
-        (modes.contains(&hints)).then(|| Line::styled(hints, Style::new().fg(Color::DarkGray)))
+        (modes.contains(&hints)).then(|| Line::styled(hints, Style::new().fg(theme::MUTED)))
     }
 
-    /// The market quotes that fit in `width`, each with today's change in green or red. Those
-    /// that don't all fit take turns, moving on by one every [`QUOTE_TURN`] seconds.
+    /// The market quotes that fit in `width`: a gray label, the price, and today's change in
+    /// green or red. Closed markets' prices are gray, and so is everything when the quotes are
+    /// old. Quotes that don't all fit take turns, moving on by one every [`QUOTE_TURN`]
+    /// seconds.
     fn quotes_line(&self, width: usize) -> Line<'static> {
+        let muted = Style::new().fg(theme::MUTED);
+        if !self.show_quotes {
+            return Line::default();
+        }
+        if self.quotes.is_empty() {
+            return match self.quotes_failed {
+                true if width >= 16 => Line::styled(" markets offline", muted),
+                _ => Line::default(),
+            };
+        }
+        let stale = (self.quotes_at).is_some_and(|at| at.elapsed() > QUOTES_STALE);
         let quotes: Vec<[Span<'static>; 3]> = (self.quotes.iter())
             .map(|quote| {
-                let color = if quote.change < 0.0 {
-                    Color::Red
+                let price = if stale || !quote.open {
+                    muted
                 } else {
-                    Color::Green
+                    Style::new()
+                };
+                let change = match quote.direction() {
+                    _ if stale => muted,
+                    1 => Style::new().fg(theme::RISE),
+                    -1 => Style::new().fg(theme::FALL),
+                    _ => muted,
                 };
                 [
-                    Span::styled(
-                        format!(" {} ", quote.label),
-                        Style::new().fg(Color::DarkGray),
-                    ),
-                    Span::raw(quote.price.clone()),
-                    Span::styled(format!(" {:+.2}% ", quote.change), Style::new().fg(color)),
+                    Span::styled(format!(" {} ", quote.label), muted),
+                    Span::styled(quote.price_text(), price),
+                    Span::styled(format!(" {} ", quote.change_text()), change),
                 ]
             })
             .collect();
@@ -3396,12 +3516,8 @@ impl App {
         };
         let mut used = 0;
         let mut line = Vec::new();
-        for quote in quotes
-            .into_iter()
-            .cycle()
-            .skip(first)
-            .take(self.quotes.len())
-        {
+        let count = quotes.len();
+        for quote in quotes.into_iter().cycle().skip(first).take(count) {
             used += quote.iter().map(Span::width).sum::<usize>();
             if used > width {
                 break;
@@ -3409,6 +3525,56 @@ impl App {
             line.extend(quote);
         }
         Line::from(line)
+    }
+
+    /// The Markets popover's title: how old the quotes are.
+    fn markets_title(&self) -> String {
+        let age = |at: Instant| match at.elapsed().as_secs() {
+            secs @ 0..60 => format!("{secs} s"),
+            secs @ 60..3600 => format!("{} min", secs / 60),
+            secs => format!("{} h", secs / 3600),
+        };
+        match (self.quotes_at, self.quotes_failed) {
+            (Some(at), false) => format!("Markets · updated {} ago", age(at)),
+            (Some(at), true) => format!("Markets · offline, from {} ago", age(at)),
+            (None, true) => "Markets · offline".to_owned(),
+            (None, false) => "Markets".to_owned(),
+        }
+    }
+
+    /// A row per quote, which opens its page on Yahoo Finance, then the setting.
+    fn markets_rows(&self) -> Vec<String> {
+        let price_width = (self.quotes.iter())
+            .map(|quote| quote.price_text().len())
+            .max()
+            .unwrap_or(0);
+        let mut rows: Vec<String> = (self.quotes.iter())
+            .map(|quote| {
+                format!(
+                    "{:<7}{:>price_width$}  {:<7} {}{}",
+                    quote.label,
+                    quote.price_text(),
+                    quote.change_text(),
+                    quote.name,
+                    if quote.open { "" } else { " · closed" },
+                )
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(match (self.show_quotes, self.quotes_failed) {
+                (false, _) => "Quotes are off".to_owned(),
+                (true, true) => "Can't reach Yahoo Finance".to_owned(),
+                (true, false) => "Loading quotes...".to_owned(),
+            });
+        }
+        rows.push(SHOW_QUOTES.to_owned());
+        rows
+    }
+
+    /// The quote a Markets popover row is for.
+    fn quote_in(&self, row: &str) -> Option<&market::Quote> {
+        let label = row.split(' ').next()?;
+        self.quotes.iter().find(|quote| quote.label == label)
     }
 }
 
@@ -3705,11 +3871,27 @@ fn draw_popover(
         } else {
             "  "
         };
-        let line = Line::from(vec![Span::styled(check, mark), Span::raw(item.clone())]);
-        frame.render_widget(Paragraph::new(line).style(style), rect);
+        let mut line = vec![Span::styled(check, mark)];
+        if row == *selected {
+            line.push(Span::raw(item.clone()));
+        } else {
+            line.extend(item_spans(item));
+        }
+        frame.render_widget(Paragraph::new(Line::from(line)).style(style), rect);
         hits.push((row, rect));
     }
     (area, TabHits(hits))
+}
+
+/// A popover row's words, with those that start with ▲ or ▼ in green or red.
+fn item_spans(item: &str) -> Vec<Span<'static>> {
+    (item.split_inclusive(' '))
+        .map(|word| match word.chars().next() {
+            Some('▲') => Span::styled(word.to_owned(), Style::new().fg(theme::RISE)),
+            Some('▼') => Span::styled(word.to_owned(), Style::new().fg(theme::FALL)),
+            _ => Span::raw(word.to_owned()),
+        })
+        .collect()
 }
 
 /// The frame of every popup and popover: the accent border, a bold title and a solid
@@ -4235,6 +4417,282 @@ mod tests {
         );
     }
 
+    fn render(app: &mut App, width: u16, height: u16) -> ScreenBuffer {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn row_text(buffer: &ScreenBuffer, row: u16) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, row)].symbol())
+            .collect()
+    }
+
+    /// The footer's text, and the style of the cell where `text` starts in it.
+    fn footer_cell(app: &mut App, width: u16, text: &str) -> (String, Style) {
+        let buffer = render(app, width, 30);
+        let footer = row_text(&buffer, 29);
+        let column = footer[..footer
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {footer}"))]
+            .chars()
+            .count() as u16;
+        (footer, buffer[(column, 29)].style())
+    }
+
+    fn some_quotes() -> Vec<market::Quote> {
+        let mut eur = market::quote("EUR", 1.085, 0.1);
+        eur.decimals = 4;
+        let mut sp500 = market::quote("SP500", 7258.07, 0.001);
+        sp500.open = false;
+        vec![market::quote("BTC", 48111.61, -2.986), eur, sp500]
+    }
+
+    #[test]
+    fn footer_quotes_point_their_way_and_gray_out_when_closed_or_old() {
+        let mut app = test_app();
+        app.handle(Event::Quotes(Some(some_quotes())));
+        let (footer, fall) = footer_cell(&mut app, 220, "▼2.99%");
+        assert!(
+            footer.contains(" BTC 48,111.61 ▼2.99%  EUR 1.0850 ▲0.10%  SP500 7,258.07 0.00% "),
+            "{footer}"
+        );
+        assert_eq!(fall.fg, Some(theme::FALL));
+        assert_eq!(footer_cell(&mut app, 220, "▲0.10%").1.fg, Some(theme::RISE));
+        assert_eq!(
+            footer_cell(&mut app, 220, "0.00%").1.fg,
+            Some(theme::MUTED),
+            "flat"
+        );
+        assert_eq!(
+            footer_cell(&mut app, 220, "BTC").1.fg,
+            Some(theme::MUTED),
+            "labels"
+        );
+        assert_eq!(
+            footer_cell(&mut app, 220, "48,111").1.fg,
+            Some(Color::Reset)
+        );
+        assert_eq!(
+            footer_cell(&mut app, 220, "7,258").1.fg,
+            Some(theme::MUTED),
+            "SP500's market is closed"
+        );
+
+        app.handle(Event::Quotes(None));
+        assert_eq!(
+            footer_cell(&mut app, 220, "▼2.99%").1.fg,
+            Some(theme::FALL),
+            "one failed request keeps the quotes as they are"
+        );
+        app.quotes_at = Instant::now().checked_sub(QUOTES_STALE * 2);
+        assert_eq!(
+            footer_cell(&mut app, 220, "▼2.99%").1.fg,
+            Some(theme::MUTED),
+            "old"
+        );
+
+        app.message = Some("Saved.".into());
+        let (footer, message) = footer_cell(&mut app, 220, "Saved.");
+        assert!(!footer.contains("BTC"), "a message takes their place");
+        assert_eq!(message.fg, Some(theme::NOTE));
+        app.focus = Focus::Claude;
+        app.claude.scroll_mode = true;
+        app.message = None;
+        let (_, keys) = footer_cell(&mut app, 220, "SCROLL MODE");
+        assert_eq!(keys.fg, Some(theme::MUTED), "a mode's keys");
+        app.claude.scroll_mode = false;
+        app.focus = Focus::Files;
+        app.message = None;
+
+        app.quotes.clear();
+        assert!(
+            footer_cell(&mut app, 220, "markets offline")
+                .0
+                .contains("Keys ▴")
+        );
+        app.quotes_failed = false;
+        app.handle(Event::Quotes(Some(some_quotes())));
+        app.set_show_quotes(false);
+        let footer = row_text(&render(&mut app, 220, 30), 29);
+        assert!(!footer.contains("BTC"), "{footer}");
+        app.set_show_quotes(true);
+    }
+
+    #[test]
+    fn the_ticker_opens_markets_where_a_quote_opens_its_page_and_quotes_turn_off() {
+        let mut app = test_app();
+        app.handle(Event::Quotes(Some(some_quotes())));
+        screen_text(&mut app);
+        let ticker = find_on_screen(&mut app, "BTC 48,111.61");
+        click(&mut app, ticker);
+        let Some(Modal::Pick {
+            items,
+            title,
+            then: Then::Popover(Popover::Markets),
+            ..
+        }) = &app.modal
+        else {
+            panic!("the Markets popover")
+        };
+        assert!(title.starts_with("Markets · updated"), "{title}");
+        assert_eq!(
+            items[..3],
+            [
+                "BTC    48,111.61  ▼2.99%  Bitcoin in US dollars",
+                "EUR       1.0850  ▲0.10%  EUR/USD",
+                "SP500   7,258.07  0.00%   S&P 500 · closed",
+            ]
+        );
+        let screen = screen_text(&mut app);
+        assert!(screen.contains(&format!("✓ {SHOW_QUOTES}")), "{screen}");
+        let (column, row) = find_on_screen(&mut app, "▲0.10%  EUR/USD");
+        assert_eq!(
+            render(&mut app, 140, 40)[(column, row)].fg,
+            theme::RISE,
+            "the rows' changes are colored too, but for the selected one's"
+        );
+
+        // News while it's open shows in it.
+        let mut moved = some_quotes();
+        moved[0].change = 1.5;
+        app.handle(Event::Quotes(Some(moved)));
+        assert!(screen_text(&mut app).contains("▲1.50%  Bitcoin"));
+        app.handle(Event::Quotes(None));
+        assert!(screen_text(&mut app).contains("Markets · offline, from"));
+
+        type_text(&mut app, "bitcoin");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.message.as_deref(),
+            Some("Opening https://finance.yahoo.com/quote/BTC-USD")
+        );
+
+        let markets = commands::popover_command(Popover::Markets);
+        app.run_command(markets);
+        let toggle = find_on_screen(&mut app, SHOW_QUOTES);
+        click(&mut app, toggle);
+        assert!(!app.show_quotes);
+        assert_eq!(app.servers.config["market_quotes"], false);
+        assert!(app.modal.is_some(), "a setting keeps it open");
+        assert!(screen_text(&mut app).contains(&format!("  {SHOW_QUOTES}")));
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        let footer = row_text(&render(&mut app, 140, 40), 39);
+        assert!(!footer.contains("BTC"), "{footer}");
+        app.set_show_quotes(true);
+    }
+
+    #[test]
+    fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
+        let (mut app, dir) = app_in("footer-widths");
+        app.branch = Some("feature/a-rather-long-branch-name-for-the-footer".into());
+        app.upstream = Some((12, 3));
+        app.repo = true;
+        app.status = vec![(" M".into(), dir.join("a.txt"))];
+        app.update = Some("v9.9.9".into());
+        let mut quotes = Vec::new();
+        for (i, &(label, ..)) in market::SYMBOLS.iter().enumerate() {
+            quotes.push(market::quote(
+                label,
+                10f64.powi(i as i32 % 7),
+                i as f64 - 5.5,
+            ));
+        }
+        app.handle(Event::Quotes(Some(quotes)));
+        let long = "a message far longer than any footer could ever hope to show ".repeat(6);
+        for message in [None, Some("Saved."), Some(long.as_str())] {
+            app.message = message.map(str::to_owned);
+            for height in [1, 2, 3, 12] {
+                for width in 0..=260 {
+                    let buffer = render(&mut app, width, height);
+                    let mut right = 0;
+                    for (command, rect) in &app.footer {
+                        assert_eq!(rect.y, height - 1, "on the last row");
+                        assert!(rect.x >= right, "{width}: {} overlaps", command.name);
+                        assert!(rect.right() <= width, "{width}: {} is cut", command.name);
+                        right = rect.right();
+                        let text: String = (rect.x..rect.right())
+                            .map(|x| buffer[(x, rect.y)].symbol())
+                            .collect();
+                        // What it runs is what it shows: a button, the branch info or the
+                        // version, cut short at most. The ticker is checked below.
+                        let buttons = (commands::FOOTER.iter())
+                            .filter(|(_, name)| *name == command.name)
+                            .flat_map(|(label, _)| [format!(" {label} ▴ "), format!(" {label} ")]);
+                        let info = (app.project_info().into_iter())
+                            .filter(|&(_, kind)| {
+                                commands::popover_command(kind).name == command.name
+                            })
+                            .map(|(span, _)| span.content.into_owned());
+                        let mut shown = buttons.chain(info);
+                        assert!(
+                            command.name == commands::popover_command(Popover::Markets).name
+                                || shown.any(|item| item.starts_with(&text)),
+                            "{width}: {} shows {text:?}",
+                            command.name
+                        );
+                    }
+                }
+            }
+        }
+        // At any width, every quote has its turn.
+        app.message = None;
+        let footer = row_text(&render(&mut app, 260, 10), 9);
+        assert!(
+            footer.contains(" ⎇ feature/a-rather-long-b… ↑12 ↓3"),
+            "{footer}"
+        );
+        for width in [170, 200] {
+            let mut seen = BTreeSet::new();
+            for tick in 0..(QUOTE_TURN * market::SYMBOLS.len() as u32) {
+                app.ticks = tick;
+                let footer = row_text(&render(&mut app, width, 10), 9);
+                for (label, ..) in market::SYMBOLS {
+                    if footer.contains(&format!(" {label} ")) {
+                        seen.insert(label);
+                    }
+                }
+            }
+            assert_eq!(seen.len(), market::SYMBOLS.len(), "{width}: {seen:?}");
+        }
+        let footer = row_text(&render(&mut app, 260, 10), 9);
+        assert!(footer.ends_with("  update v9.9.9 ▴ "), "{footer}");
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_mouse_lights_up_the_footer_item_under_it() {
+        let mut app = test_app();
+        screen_text(&mut app);
+        let theme_button = find_on_screen(&mut app, " Theme ▴");
+        let mouse = |(column, row): (u16, u16)| {
+            Event::Input(TermEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }))
+        };
+        let style =
+            |app: &mut App| render(app, 140, 40)[(theme_button.0 + 1, theme_button.1)].style();
+        assert_eq!(style(&mut app).fg, Some(Color::Reset));
+        app.needs_draw = false;
+        app.handle(mouse((theme_button.0 + 2, theme_button.1)));
+        assert!(app.needs_draw);
+        let lit = style(&mut app);
+        assert_eq!(lit.fg, Some(theme::accent()));
+        assert!(lit.add_modifier.contains(Modifier::BOLD));
+        app.needs_draw = false;
+        app.handle(mouse((theme_button.0 + 3, theme_button.1)));
+        assert!(!app.needs_draw, "the same button");
+        app.handle(mouse((theme_button.0, 2)));
+        assert!(app.needs_draw && app.hover.is_none());
+        assert_eq!(style(&mut app).fg, Some(Color::Reset));
+    }
+
     #[test]
     fn the_footer_shows_the_project_and_the_theme_popover_tries_colors_out() {
         let (mut app, dir) = app_in("footer");
@@ -4253,41 +4711,6 @@ mod tests {
         ] {
             assert!(screen.contains(text), "{text}");
         }
-        let quote = |label, price: &str, change| market::Quote {
-            label,
-            price: price.into(),
-            change,
-        };
-        app.quotes = vec![
-            quote("BTC", "48111.61", -2.986),
-            quote("EUR", "1.0850", 0.1),
-        ];
-        let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let footer: String = (0..200).map(|col| buffer[(col, 39)].symbol()).collect();
-        assert!(
-            footer.contains("BTC 48111.61 -2.99%  EUR 1.0850 +0.10%"),
-            "{footer}"
-        );
-        let color = |text| {
-            buffer[(
-                footer[..footer.find(text).unwrap()].chars().count() as u16,
-                39,
-            )]
-                .fg
-        };
-        assert_eq!(
-            (color("-2.99%"), color("+0.10%")),
-            (Color::Red, Color::Green)
-        );
-        app.message = Some("Saved.".into());
-        let screen = screen_text(&mut app);
-        assert!(
-            screen.contains("Saved.") && !screen.contains("BTC"),
-            "a message takes their place"
-        );
-        app.message = None;
 
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         let (column, row) = find_on_screen(&mut app, &format!(" {name} "));

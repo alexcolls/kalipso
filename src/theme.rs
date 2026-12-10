@@ -35,14 +35,27 @@ pub const OWN: &str = "Terminal's own";
 pub const RESET: &str = "\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07";
 
 /// The accents, in the terminal's own colors so they suit any theme. The first is the default.
+/// Magenta and red are the light ones, which read on every theme's background.
 pub const ACCENTS: [(&str, Color); 6] = [
     ("Cyan", Color::Cyan),
-    ("Magenta", Color::Magenta),
+    ("Magenta", Color::LightMagenta),
     ("Green", Color::Green),
     ("Yellow", Color::Yellow),
     ("Blue", Color::Blue),
-    ("Red", Color::Red),
+    ("Red", Color::LightRed),
 ];
+
+// The footer's colors, which read on every theme's background (see the test). The palette's
+// dark gray doesn't: it is barely lighter than most backgrounds.
+/// Text that matters less, like labels. A mid gray, so it reads on a light terminal too.
+pub const MUTED: Color = Color::Rgb(0x8A, 0x90, 0xA2);
+/// A price that went up today, or down.
+pub const RISE: Color = Color::Green;
+pub const FALL: Color = Color::LightRed;
+/// The branch.
+pub const BRANCH: Color = Color::LightMagenta;
+/// Changes not committed yet, an update and messages.
+pub const NOTE: Color = Color::Yellow;
 
 static ACCENT: AtomicUsize = AtomicUsize::new(0);
 
@@ -101,7 +114,81 @@ mod tests {
 
         assert!(!set_accent("Purple"));
         assert!(set_accent("Magenta"));
-        assert_eq!(accent(), Color::Magenta);
+        assert_eq!(accent(), Color::LightMagenta);
         set_accent("Cyan");
+    }
+
+    /// `color` as the themes' palette has it.
+    fn hex(color: Color) -> String {
+        let index = match color {
+            Color::Rgb(r, g, b) => return format!("#{r:02X}{g:02X}{b:02X}"),
+            Color::Black => 0,
+            Color::Red => 1,
+            Color::Green => 2,
+            Color::Yellow => 3,
+            Color::Blue => 4,
+            Color::Magenta => 5,
+            Color::Cyan => 6,
+            Color::Gray => 7,
+            Color::DarkGray => 8,
+            Color::LightRed => 9,
+            Color::LightGreen => 10,
+            Color::LightYellow => 11,
+            Color::LightBlue => 12,
+            Color::LightMagenta => 13,
+            Color::LightCyan => 14,
+            Color::White => 15,
+            other => panic!("{other:?} isn't in the palette"),
+        };
+        PALETTE[index].to_owned()
+    }
+
+    /// WCAG's contrast ratio, from 1 (none) to 21 (black on white).
+    fn contrast(a: &str, b: &str) -> f64 {
+        let luminance = |hex: &str| {
+            let channel = |i: usize| {
+                let c = u8::from_str_radix(&hex[i..i + 2], 16).unwrap() as f64 / 255.0;
+                if c <= 0.03928 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn footer_colors_read_on_every_themes_background() {
+        // 4.5 is WCAG's minimum for text. Popovers are on the palette's black.
+        let backgrounds =
+            (THEMES.iter().map(|theme| (theme.0, theme.1))).chain([("popover", PALETTE[0])]);
+        let text = [MUTED, RISE, FALL, BRANCH, NOTE].into_iter();
+        let accents = ACCENTS.iter().map(|&(_, accent)| accent);
+        for (theme, background) in backgrounds {
+            for color in text.clone().chain(accents.clone()) {
+                let ratio = contrast(&hex(color), background);
+                assert!(ratio >= 4.5, "{color:?} on {theme}: {ratio:.2}");
+            }
+        }
+        for (name, foreground) in THEMES.iter().map(|theme| (theme.0, theme.2)) {
+            let ratio = contrast(foreground, THEMES.iter().find(|t| t.0 == name).unwrap().1);
+            assert!(ratio >= 4.5, "{name}'s own text: {ratio:.2}");
+        }
+        // Chips: black text on the accent, and the palette's black.
+        for (name, accent) in ACCENTS {
+            let ratio = contrast(&hex(Color::Black), &hex(accent));
+            assert!(ratio >= 4.5, "black on {name}: {ratio:.2}");
+        }
+        assert!(
+            contrast(&hex(MUTED), "#FFFFFF") >= 3.0,
+            "muted reads on a light terminal"
+        );
+        assert!(
+            contrast(&hex(Color::DarkGray), THEMES[0].1) < 2.0,
+            "why MUTED exists"
+        );
     }
 }
