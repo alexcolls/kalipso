@@ -127,16 +127,15 @@ mkdir "$CONFIG/home"
 "${T[@]}" set-option -s set-clipboard on
 expect "starts with all panes" "1 Files"
 expect "editor pane visible" "2 Editor"
-expect "claude pane visible" "3 Claude"
-if screen | head -1 | grep -qF "Terminal"; then fail "there is no terminal pane"; else pass "there is no terminal pane"; fi
+expect "claude pane visible" "3 Terminal"
 focus "files focused at start" "1 Files"
 
 key M-1; focus "Alt+1 focuses files" "1 Files"
 key M-2; focus "Alt+2 focuses editor" "2 Editor"
-key M-3; focus "Alt+3 focuses claude" "3 Claude"
+key M-3; focus "Alt+3 focuses claude" "3 Terminal"
 key M-Left; focus "Alt+Left from claude reaches editor" "2 Editor"
 key M-Down; focus "Alt+Down stays put" "2 Editor"
-key M-Right; focus "Alt+Right reaches claude" "3 Claude"
+key M-Right; focus "Alt+Right reaches claude" "3 Terminal"
 key M-Left; key M-Left; focus "Alt+Left reaches files" "1 Files"
 key M-Right; focus "Alt+Right returns to editor" "2 Editor"
 
@@ -237,7 +236,7 @@ expect "back on the nested file" "inner text here"
 
 # --- Claude: the fake claude is a shell, so these check the pane it runs in.
 key M-3
-focus "claude focused" "3 Claude"
+focus "claude focused" "3 Terminal"
 expect "claude starts with Opus 5.5 at xhigh effort" "claude args: --model claude-opus-5-5 --effort xhigh"
 key -l 'echo sum=$((40+2))'; key Enter
 expect "shell runs commands" "sum=42"

@@ -17,7 +17,7 @@ your Claude plan or an API key. Kalipso never sees those credentials.
 
 ## Layout
 
-Three panes: **1 Files**, **2 Editor**, **3 Claude**. Each has tabs: Files, Changes and History on
+Three panes: **1 Files**, **2 Editor**, **3 Terminal**. Each has tabs: Files, Changes and History on
 the left, open files in the editor, and Claude sessions, terminals and Codex on the right.
 A click also focuses a pane, and dragging the border between two panes resizes them. Kalipso
 remembers the sizes. The status line always lists the focused pane's keys.
@@ -98,11 +98,14 @@ the pane's right edge.
 In the Kalipso window, WezTerm and Ghostty, which all have Nerd Font symbols, files and folders get
 icons.
 
-The pane has three tabs: **Files**, **Changes** and **History**. Switch with Tab / Shift+Tab,
-Alt+PgUp / Alt+PgDn or a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
+The pane has three tabs: **Files**, **Changes** and **History**. Switch with Shift+←/→, Tab /
+Shift+Tab, Alt+PgUp / Alt+PgDn or a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
 
-- **Changes** lists every changed file with its `git status --short` letters, or compares two
-  branches.
+- **Changes** lists the changed files in sections, as VS Code does: merge conflicts (`!`), staged
+  and changed. Each row shows the file's name, its folder dimmed, the lines added and removed, and
+  a status letter (`M`, `A`, `D`, `R`, `U` for untracked). The first row counts the files, or the
+  chosen ones, with their total lines. The tab can also compare two branches: their commits with
+  short ages, then their files.
 - **History** shows the commits on every branch, remote branch and tag as a coloured branch graph:
   each branch keeps its own lane and colour, `◉` marks HEAD, and names show as
   `(HEAD -> main, origin/main, tag: v1)`. When the tab is tall enough, the selected commit's full
@@ -134,7 +137,7 @@ Diffs and commits open in one read-only editor tab, which each new one replaces.
 | History | `r` | Have Claude review the commit |
 | History | `R` | Reload |
 
-The Changes and History tabs' buttons, under their titles, do the same as these keys.
+The Changes and History tabs' buttons do the same as these keys.
 
 ### Commits and pull requests
 
