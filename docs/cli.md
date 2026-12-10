@@ -20,8 +20,24 @@ your Claude plan or an API key. Kalipso never sees those credentials.
 Three panes: **1 Files**, **2 Editor**, **3 Claude**. Each has tabs: Files, Changes and History on
 the left, open files in the editor, and Claude sessions, terminals and Codex on the right.
 A click also focuses a pane, and dragging the border between two panes resizes them. Kalipso
-remembers the sizes. The status line always lists the focused pane's keys, and the git branch on
-the right. Colors come from your terminal's color scheme, so they follow Kalipso's themes.
+remembers the sizes. The status line always lists the focused pane's keys.
+
+Below it, the footer has buttons for frequent commands (**F1 Commands**, Find, Search, Terminal,
+Commit, PR, Review and Theme), and on the right the project's name, its git branch with how many
+commits it is ahead of and behind its upstream (↑ ↓), how many files have changed, and Kalipso's
+version.
+
+**F1** lists every command with its keys. Type to filter it, and Enter runs the command, wherever
+its keys belong.
+
+## Themes
+
+The footer's **Theme** button, or "Change the theme or the accent color" in F1, picks one of the
+Kalipso window's ten themes, or your terminal's own colors, and an accent color for the focused pane
+and the selection. Themes set the terminal's own colors, so they work in most terminals and color
+Claude Code and shells too. Kalipso remembers both, and gives the terminal its own colors back when
+it quits. In the Kalipso window, Alt+5 to Alt+0 still switch the window's own themes. Choose
+"Terminal's own" here to let them show through.
 
 ## Global keys
 
@@ -34,6 +50,7 @@ These work everywhere, including inside the Claude pane.
 | Alt+Shift+←/→ | Move the focused pane's border, or the editor's border on that side |
 | Alt+Z | Zoom the focused pane to full screen and back |
 | Ctrl+B | Hide / show the Files pane (not in the Claude pane, where Claude Code uses it). Going to Files shows it |
+| F1 | Every command, with its keys |
 | Alt+T / Alt+W | New / close a tab in the focused pane. In the Claude pane, the new tab asks what to run |
 | Alt+PgUp / Alt+PgDn | Previous / next tab |
 | Ctrl+Q | Quit |

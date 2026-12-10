@@ -60,7 +60,8 @@ say yes, so there's nothing to run again.
 
 ## Highlights
 
-- **Three panes** with tabs: files, editor and Claude, driven by Alt keys and the mouse.
+- **Three panes** with tabs: files, editor and Claude, driven by Alt keys and the mouse. F1 lists every command with its keys, and the footer has buttons for the frequent ones, next to the project's branch and state.
+- **Ten themes and an accent color**, the Kalipso window's own, that work in any terminal that takes color changes.
 - **Claude Code on the right**, started as Opus 5.5 at xhigh effort, in tabs. `!` runs shell commands, and everything else is Claude Code's own.
 - **Claude sees the editor**: the open file and selection, Alt+K to mention them, and its edits shown as diffs you accept with Ctrl+S.
 - **Git next to your files**, like VS Code's Source Control: a Changes tab with every changed file and its diff, and a History tab with the branch graph and every commit. Compare any two branches, cherry-pick, and let Claude write Conventional Commits and pull requests (with no AI attribution) or review your changes.
