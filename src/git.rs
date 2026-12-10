@@ -25,6 +25,8 @@ pub struct Snapshot {
     pub bases: Vec<(PathBuf, Option<String>)>,
     /// Each changed path with its two status letters, as `git status --short` shows them.
     pub status: Vec<(String, PathBuf)>,
+    /// Lines added and removed in each changed text file since HEAD.
+    pub counts: HashMap<PathBuf, (usize, usize)>,
 }
 
 /// One row of `git log --graph`. `hash` is empty on rows that only continue the graph.
@@ -119,7 +121,8 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
     let top = text_line(output(git(root).args(["rev-parse", "--show-toplevel"]))?)?;
     let top = Path::new(&top).canonicalize().ok()?;
     let head = output(git(root).args(["rev-parse", "--verify", "-q", "HEAD"])).and_then(text_line);
-    let status = output(git(root).args(filter_overrides(root)?).args([
+    let overrides = filter_overrides(root)?;
+    let status = output(git(root).args(&overrides).args([
         "status",
         "--porcelain=v1",
         "-z",
@@ -127,6 +130,13 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
         "--ignore-submodules=all",
     ]))?;
     let (changes, status) = parse_status(&status, &top);
+    let counts = match &head {
+        Some(_) => numstat(git(root).args(&overrides).args(["diff", "HEAD"])),
+        None => Vec::new(),
+    };
+    let counts = (counts.into_iter())
+        .map(|(path, count)| (top.join(path), count))
+        .collect();
     let mut bases = Vec::new();
     if let Some(head) = &head {
         for (path, loaded_at) in known {
@@ -146,7 +156,34 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
         changes,
         bases,
         status,
+        counts,
     })
+}
+
+/// Lines added and removed per text file, from a `git diff` command that gets the rest of the
+/// arguments here. Paths are as git prints them.
+fn numstat(command: &mut Command) -> Vec<(String, (usize, usize))> {
+    let args = [
+        "--numstat",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=all",
+    ];
+    // The arguments so far end in the revisions, so the options go after them, then `--`.
+    let Some(bytes) = output(command.args(args).arg("--")) else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&bytes)
+        .split('\0')
+        .filter_map(|record| {
+            let mut fields = record.trim_start_matches('\n').splitn(3, '\t');
+            let added = fields.next()?.parse().ok()?; // `-` for a binary file.
+            let removed = fields.next()?.parse().ok()?;
+            Some((fields.next()?.to_owned(), (added, removed)))
+        })
+        .collect()
 }
 
 /// `--format` for [`LogLine`]s: hash, refs, subject, author and age, each after a NUL.
@@ -234,6 +271,8 @@ pub struct Comparison {
     /// Each file changed since the two branches split, with its status letter, relative to
     /// the project.
     pub files: Vec<(String, String)>,
+    /// Lines added and removed in each of `files` that is text.
+    pub counts: HashMap<String, (usize, usize)>,
 }
 
 pub fn compare(root: &Path, base: &str, head: &str) -> Option<Comparison> {
@@ -267,11 +306,14 @@ pub fn compare(root: &Path, base: &str, head: &str) -> Option<Comparison> {
     while let (Some(code), Some(path)) = (fields.next(), fields.next()) {
         files.push((code.to_owned(), path.to_owned()));
     }
+    let range = format!("{base}...{head}");
+    let counts = numstat(git(root).args(["diff", "--relative", &range]));
     Some(Comparison {
         base: base.to_owned(),
         head: head.to_owned(),
         commits: log_lines(&commits),
         files,
+        counts: counts.into_iter().collect(),
     })
 }
 
