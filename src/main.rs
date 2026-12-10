@@ -5,6 +5,7 @@ mod commands;
 mod editor;
 mod files;
 mod git;
+mod graph;
 mod ide;
 mod lsp;
 mod market;
