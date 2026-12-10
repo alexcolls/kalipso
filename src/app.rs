@@ -643,9 +643,9 @@ pub struct App {
     /// Whether the last check found a repository, and its HEAD.
     repo: bool,
     head: Option<String>,
+    /// `git::Snapshot::refs` from the last check.
+    refs: String,
     history_running: bool,
-    /// The HEAD when the history was last read, to notice commits.
-    history_head: Option<String>,
     pending_retry: Option<Retry>,
     /// Where the user was when they asked for a definition.
     definition_asked: Option<(usize, u64, editor::Pos)>,
@@ -735,8 +735,8 @@ impl App {
             git_running: false,
             repo: false,
             head: None,
+            refs: String::new(),
             history_running: false,
-            history_head: None,
             pending_retry: None,
             definition_asked: None,
             ide: None,
@@ -1517,14 +1517,17 @@ impl App {
         self.needs_draw |= self.files.set_changes(snapshot.changes);
         self.status = snapshot.status;
         self.counts = snapshot.counts;
-        if self.compare.is_some() && self.head != snapshot.head {
+        // Commits, branches and tags show up as they're made, by anyone.
+        let moved = self.head != snapshot.head || self.refs != snapshot.refs;
+        if self.compare.is_some() && moved {
             self.recompare();
         } else {
             self.refresh_changes();
         }
         self.needs_draw |= self.left == CHANGES;
         self.head = snapshot.head;
-        if self.left == HISTORY && self.history_head != self.head {
+        self.refs = snapshot.refs;
+        if self.left == HISTORY && moved {
             self.load_history();
         }
     }
@@ -1537,7 +1540,6 @@ impl App {
             return;
         }
         self.history_running = true;
-        self.history_head = self.head.clone();
         let (tx, root) = (self.tx.clone(), self.root.clone());
         let (all, limit) = (self.history_all, self.history_limit);
         thread::spawn(move || {
@@ -1883,8 +1885,10 @@ impl App {
         self.stop_waiting();
         self.message = Some(result.unwrap_or_else(|err| err));
         self.recompare();
-        // Which reloads the history, as it has new commits or names.
-        self.history_head = None;
+        // A checkout to a branch at the same commit moves neither HEAD nor a ref.
+        if self.left == HISTORY {
+            self.load_history();
+        }
         self.check_git();
         self.needs_draw = true;
     }
@@ -5013,6 +5017,7 @@ mod tests {
         .collect();
         let snapshot = git::Snapshot {
             head: Some("abc".to_owned()),
+            refs: String::new(),
             changes,
             bases: vec![(dir.join("sub/a.txt"), Some("one\ntwo\nthree\n".to_owned()))],
             status: Vec::new(),
@@ -5299,6 +5304,15 @@ mod tests {
         app.set_left(HISTORY);
         pump(&mut app, &rx, |app| !app.history_running);
         assert_eq!(app.history_commits.len(), 3);
+
+        // As an agent would, from outside: HEAD stays put, a ref moves.
+        git_in(&["tag", "outside"]);
+        app.handle(Event::Git(git::snapshot(&dir, &[])));
+        pump(&mut app, &rx, |app| {
+            app.history_commits
+                .iter()
+                .any(|c| c.refs.contains(&Ref::Tag("outside".into())))
+        });
         let selected = |app: &App| app.selected_commit().unwrap().clone();
 
         press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
@@ -6194,6 +6208,7 @@ mod tests {
         let status = vec![(" M".to_owned(), dir.join("a.txt"))];
         app.handle(Event::Git(Some(git::Snapshot {
             head: None,
+            refs: String::new(),
             changes: Default::default(),
             bases: Vec::new(),
             status,
