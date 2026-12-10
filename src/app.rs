@@ -64,6 +64,8 @@ const UPDATE_TO: &str = "Update and reopen: ";
 const POPOVER_ROWS: usize = 18;
 /// Seconds before the footer's quotes move on by one, when they don't all fit.
 const QUOTE_TURN: u32 = 3;
+/// The most of the branch's name the footer shows.
+const BRANCH_CHARS: usize = 24;
 /// How old quotes are when the footer grays them out, as the requests keep failing.
 const QUOTES_STALE: Duration = Duration::from_secs(3 * 60);
 
@@ -3173,12 +3175,17 @@ impl App {
         )
     }
 
-    /// The branch and its state, which open the Git popover, then the version, which opens
-    /// Kalipso's.
+    /// The branch and its state, which open the Git popover, then the version, or the update
+    /// waiting, which opens Kalipso's.
     fn project_info(&self) -> Vec<(Span<'static>, Popover)> {
         let mut spans = Vec::new();
         let branch = Style::new().fg(theme::BRANCH);
         if let Some(name) = &self.branch {
+            // Long names leave room for the rest. The Git popover has it whole.
+            let name = match name.chars().nth(BRANCH_CHARS) {
+                Some(_) => name.chars().take(BRANCH_CHARS - 1).collect::<String>() + "…",
+                None => name.clone(),
+            };
             spans.push(Span::styled(format!(" ⎇ {name}"), branch));
             if let Some((ahead, behind)) = self.upstream
                 && (ahead, behind) != (0, 0)
@@ -3195,8 +3202,16 @@ impl App {
         let mut spans: Vec<_> = (spans.into_iter())
             .map(|span| (span, Popover::Git))
             .collect();
-        let version = format!("  v{} ▴ ", env!("CARGO_PKG_VERSION"));
-        let version = Span::styled(version, Style::new().fg(theme::MUTED));
+        let version = match &self.update {
+            Some(tag) => Span::styled(
+                format!("  update {tag} ▴ "),
+                Style::new().fg(theme::NOTE).add_modifier(Modifier::BOLD),
+            ),
+            None => Span::styled(
+                format!("  v{} ▴ ", env!("CARGO_PKG_VERSION")),
+                Style::new().fg(theme::MUTED),
+            ),
+        };
         spans.push((version, Popover::Kalipso));
         spans
     }
@@ -4274,10 +4289,11 @@ mod tests {
     #[test]
     fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
         let (mut app, dir) = app_in("footer-widths");
-        app.branch = Some("feat/footer".into());
+        app.branch = Some("feature/a-rather-long-branch-name-for-the-footer".into());
         app.upstream = Some((12, 3));
         app.repo = true;
         app.status = vec![(" M".into(), dir.join("a.txt"))];
+        app.update = Some("v9.9.9".into());
         let mut quotes = Vec::new();
         for (i, &(label, ..)) in market::SYMBOLS.iter().enumerate() {
             quotes.push(market::quote(
@@ -4325,6 +4341,11 @@ mod tests {
         }
         // At any width, every quote has its turn.
         app.message = None;
+        let footer = row_text(&render(&mut app, 260, 10), 9);
+        assert!(
+            footer.contains(" ⎇ feature/a-rather-long-b… ↑12 ↓3"),
+            "{footer}"
+        );
         for width in [170, 200] {
             let mut seen = BTreeSet::new();
             for tick in 0..(QUOTE_TURN * market::SYMBOLS.len() as u32) {
@@ -4338,6 +4359,8 @@ mod tests {
             }
             assert_eq!(seen.len(), market::SYMBOLS.len(), "{width}: {seen:?}");
         }
+        let footer = row_text(&render(&mut app, 260, 10), 9);
+        assert!(footer.ends_with("  update v9.9.9 ▴ "), "{footer}");
         drop(app);
         fs::remove_dir_all(&dir).unwrap();
     }
