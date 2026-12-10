@@ -121,6 +121,12 @@ pub enum Event {
     Stats(Vec<String>),
     /// A git action from the Changes or History tab finished, with what to tell the user.
     GitDone(Result<String, String>),
+    /// `git::compare` of `head` with `base`, or `None` when it failed.
+    Compared {
+        base: String,
+        head: String,
+        comparison: Option<git::Comparison>,
+    },
     /// The footer's market quotes from `market::watch`, or `None` when the request failed.
     Quotes(Option<Vec<market::Quote>>),
 }
@@ -605,6 +611,8 @@ pub struct App {
     pub changes: files::List,
     /// What the Changes tab compares, or `None` for the uncommitted changes.
     compare: Option<git::Comparison>,
+    /// The comparison being read on a worker thread, as (base, head). Others that arrive are stale.
+    compare_pending: Option<(String, String)>,
     /// Files chosen with Space in the Changes tab, relative to the root.
     picked: BTreeSet<String>,
     /// The last `git status`, to redraw the Changes tab without asking git again.
@@ -698,6 +706,7 @@ impl App {
             left_tabs: TabHits::default(),
             changes: files::List::default(),
             compare: None,
+            compare_pending: None,
             picked: BTreeSet::new(),
             status: Vec::new(),
             counts: HashMap::new(),
@@ -1508,8 +1517,7 @@ impl App {
             self.needs_draw |= self.files.set_changes(Default::default());
             self.status.clear();
             self.counts.clear();
-            self.compare = None;
-            self.refresh_changes();
+            self.stop_compare();
             return;
         };
         self.needs_draw |= !snapshot.bases.is_empty();
@@ -1688,10 +1696,7 @@ impl App {
                 self.refresh_changes();
             }
             (CHANGES, KeyCode::Char('b')) => self.compare_prompt(),
-            (CHANGES, KeyCode::Esc) if comparing => {
-                self.compare = None;
-                self.refresh_changes();
-            }
+            (CHANGES, KeyCode::Esc) if comparing => self.stop_compare(),
             (CHANGES, KeyCode::Char('R')) if comparing => self.recompare(),
             (CHANGES, KeyCode::Char('R')) => self.check_git(),
             (CHANGES, KeyCode::Char('c')) => self.commit_prompt(),
@@ -1851,19 +1856,48 @@ impl App {
         ));
     }
 
+    /// Reads the comparison on a worker thread: three git commands, slow in a big repository.
     fn start_compare(&mut self, base: &str, head: &str) {
-        match git::compare(&self.root, base, head) {
+        let (base, head) = (base.to_owned(), head.to_owned());
+        self.compare_pending = Some((base.clone(), head.clone()));
+        let (tx, root) = (self.tx.clone(), self.root.clone());
+        thread::spawn(move || {
+            let comparison = git::compare(&root, &base, &head);
+            let _ = tx.send(Event::Compared {
+                base,
+                head,
+                comparison,
+            });
+        });
+    }
+
+    fn on_compared(&mut self, base: String, head: String, comparison: Option<git::Comparison>) {
+        if self.compare_pending.as_ref() != Some(&(base.clone(), head.clone())) {
+            return; // Left or replaced while it was being read.
+        }
+        self.compare_pending = None;
+        match comparison {
             Some(comparison) => self.compare = Some(comparison),
             None => self.message = Some(format!("Can't compare {head} with {base}.")),
         }
         self.refresh_changes();
+        self.needs_draw = true;
     }
 
-    /// Reads the comparison again, as after a commit or a cherry-pick.
+    /// Reads the comparison again, as after a commit or a cherry-pick. The old one shows until
+    /// then.
     fn recompare(&mut self) {
-        if let Some(old) = self.compare.take() {
-            self.start_compare(&old.base, &old.head);
+        if let Some(old) = &self.compare {
+            let (base, head) = (old.base.clone(), old.head.clone());
+            self.start_compare(&base, &head);
         }
+    }
+
+    /// Back to the uncommitted changes, dropping any comparison still being read.
+    fn stop_compare(&mut self) {
+        self.compare = None;
+        self.compare_pending = None;
+        self.refresh_changes();
     }
 
     /// Runs a git action on a worker thread, saying `what` until it's done.
@@ -2419,6 +2453,11 @@ impl App {
             Event::CommitPlan(plan) => self.on_commit_plan(plan),
             Event::PrDraft(draft) => self.on_pr_draft(draft),
             Event::GitDone(result) => self.on_git_done(result),
+            Event::Compared {
+                base,
+                head,
+                comparison,
+            } => self.on_compared(base, head, comparison),
         }
         if input {
             self.idle = 0;
@@ -2888,10 +2927,7 @@ impl App {
                     .ok_or("No such command")?;
                 self.run_command(command);
             }
-            Then::CompareHead if value == UNCOMMITTED => {
-                self.compare = None;
-                self.refresh_changes();
-            }
+            Then::CompareHead if value == UNCOMMITTED => self.stop_compare(),
             Then::CompareHead => {
                 let items = self.base_choices(value);
                 let title = format!("Compare {value} with which branch?");
@@ -5181,6 +5217,7 @@ mod tests {
         };
         assert_eq!(items, &["main"]);
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| app.compare.is_some());
         let screen = screen_text(&mut app);
         for text in [
             "side → main",
