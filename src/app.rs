@@ -487,36 +487,9 @@ fn mention(path: &str, selection: Option<(editor::Pos, editor::Pos)>) -> String 
     }
 }
 
-/// The checked-out branch, or `None` when HEAD is detached or this isn't a repository.
-fn branch(root: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["symbolic-ref", "--short", "-q", "HEAD"])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let name = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-    (out.status.success() && !name.is_empty()).then_some(name)
-}
-
 /// A tool result holding `value` as JSON text, as Claude expects.
 fn json_text(value: Value) -> Value {
     ide::texts(&[&value.to_string()])
-}
-
-/// `path` as a file:// URI.
-fn uri(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for &byte in path.as_os_str().as_encoded_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
-                uri.push(byte as char)
-            }
-            _ => uri.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    uri
 }
 
 /// Indexes of the items matching `filter`, best first. Ties keep the original order.
@@ -1174,7 +1147,7 @@ impl App {
                     .filter(|(_, doc)| !doc.is_proposal())
                     .filter_map(|(index, doc)| {
                         Some(json!({
-                            "uri": uri(doc.path.as_ref()?),
+                            "uri": lsp::path_to_uri(doc.path.as_ref()?),
                             "isActive": index == self.editor.active,
                             "label": doc.title(),
                             "isDirty": doc.buf.is_dirty(),
@@ -1185,13 +1158,16 @@ impl App {
             }
             "getWorkspaceFolders" => {
                 let name = self.root.file_name().unwrap_or_default().to_string_lossy();
-                let folder = json!({"name": name, "uri": uri(&self.root), "path": self.root});
+                let folder =
+                    json!({"name": name, "uri": lsp::path_to_uri(&self.root), "path": self.root});
                 json_text(json!({"success": true, "folders": [folder], "rootPath": self.root}))
             }
             "getDiagnostics" => {
                 let wanted = input["uri"].as_str();
                 let files: Vec<Value> = (self.editor.diagnostics.iter())
-                    .filter(|(path, _)| wanted.is_none_or(|wanted| wanted == uri(path)))
+                    .filter(|(path, _)| {
+                        wanted.is_none_or(|wanted| wanted == lsp::path_to_uri(path))
+                    })
                     .map(|(path, problems)| {
                         let problems: Vec<Value> = problems
                             .iter()
@@ -1207,7 +1183,7 @@ impl App {
                                 })
                             })
                             .collect();
-                        json!({"uri": uri(path), "diagnostics": problems})
+                        json!({"uri": lsp::path_to_uri(path), "diagnostics": problems})
                     })
                     .collect();
                 json_text(Value::Array(files))
@@ -1325,7 +1301,7 @@ impl App {
         Some(json!({
             "text": doc.buf.selected_text().unwrap_or_default(),
             "filePath": path,
-            "fileUrl": uri(path),
+            "fileUrl": lsp::path_to_uri(path),
             "selection": {"start": at(start), "end": at(end), "isEmpty": start == end},
         }))
     }
@@ -1508,7 +1484,11 @@ impl App {
             self.editor.known_bases(),
         );
         thread::spawn(move || {
-            let _ = tx.send(Event::Branch(branch(&root), git::upstream(&root)));
+            let _ = tx.send(Event::Branch(
+                git::query(&root, &["symbolic-ref", "--short", "-q", "HEAD"])
+                    .filter(|name| !name.is_empty()),
+                git::upstream(&root),
+            ));
             let _ = tx.send(Event::Git(git::snapshot(&root, &known)));
         });
     }
