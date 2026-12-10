@@ -3022,40 +3022,44 @@ impl App {
             self.focus.title(),
             Style::new().fg(Color::Black).bg(theme::accent()),
         );
-        let mut x = buttons.x + title.width() as u16 + 1;
-        let mut spans = vec![title, Span::raw(" ")];
+        let mut x = buttons.x + title.width() as u16;
+        let mut spans = vec![title];
         // A message or a mode's keys hide the buttons it needs the room of, until it goes.
         let notice = self.notice();
-        let room = notice.as_ref().map_or(0, |notice| notice.width() as u16);
+        let room = notice
+            .as_ref()
+            .map_or(0, |notice| notice.width() as u16 + 1);
         for (label, name) in commands::FOOTER {
             let command = commands::named(name).expect("a footer button's command");
             let kind = match command.action {
                 Action::Popover(kind) => Some(kind),
                 Action::Keys(_) => None,
             };
-            let text = match kind {
-                Some(_) => format!(" {label} ▴ "),
-                None => format!(" {label} "),
-            };
-            let width = text.width() as u16;
+            let mark = if kind.is_some() { " ▴ " } else { " " };
+            let width = (label.width() + 1 + mark.width()) as u16;
             if x + width + room > buttons.right() {
                 break; // Only the buttons that fit.
             }
-            let background = match kind {
-                Some(_) if kind == open => theme::accent(),
-                _ => Color::DarkGray,
+            let chip = Style::new().fg(Color::Black).bg(theme::accent());
+            let (style, mark_style) = if kind.is_some() && kind == open {
+                (chip, chip)
+            } else {
+                (Style::new(), Style::new().fg(theme::MUTED))
             };
-            spans.push(Span::styled(
-                text,
-                Style::new().fg(Color::Black).bg(background),
-            ));
-            spans.push(Span::raw(" "));
+            spans.push(Span::styled(format!(" {label}"), style));
+            spans.push(Span::styled(mark, mark_style));
             self.footer.push((command, Rect::new(x, area.y, width, 1)));
-            x += width + 1;
+            x += width;
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), buttons);
         let middle = Rect::new(x, area.y, buttons.right().saturating_sub(x), 1);
-        let middle_line = notice.unwrap_or_else(|| self.quotes_line(middle.width as usize));
+        let middle_line = match notice {
+            Some(mut notice) => {
+                notice.spans.insert(0, Span::raw(" ")); // Keeps the line's color.
+                notice
+            }
+            None => self.quotes_line(middle.width as usize),
+        };
         frame.render_widget(Paragraph::new(middle_line), middle);
         let mut x = info_area.x;
         let mut line = Vec::new();
@@ -3082,29 +3086,26 @@ impl App {
     /// Kalipso's.
     fn project_info(&self) -> Vec<(Span<'static>, Popover)> {
         let mut spans = Vec::new();
-        let magenta = Style::new().fg(Color::Magenta);
-        if let Some(branch) = &self.branch {
-            spans.push(Span::styled(format!(" ⎇ {branch}"), magenta));
+        let branch = Style::new().fg(theme::BRANCH);
+        if let Some(name) = &self.branch {
+            spans.push(Span::styled(format!(" ⎇ {name}"), branch));
             if let Some((ahead, behind)) = self.upstream
                 && (ahead, behind) != (0, 0)
             {
-                spans.push(Span::styled(format!(" ↑{ahead} ↓{behind}"), magenta));
+                spans.push(Span::styled(format!(" ↑{ahead} ↓{behind}"), branch));
             }
         }
         if self.repo {
             spans.push(match self.status.len() {
-                0 => Span::styled("  ✓ clean", Style::new().fg(Color::Green)),
-                count => Span::styled(
-                    format!("  ● {count} changed"),
-                    Style::new().fg(Color::Yellow),
-                ),
+                0 => Span::styled("  ✓ clean", Style::new().fg(theme::RISE)),
+                count => Span::styled(format!("  ● {count} changed"), Style::new().fg(theme::NOTE)),
             });
         }
         let mut spans: Vec<_> = (spans.into_iter())
             .map(|span| (span, Popover::Git))
             .collect();
         let version = format!("  v{} ▴ ", env!("CARGO_PKG_VERSION"));
-        let version = Span::styled(version, Style::new().fg(Color::DarkGray));
+        let version = Span::styled(version, Style::new().fg(theme::MUTED));
         spans.push((version, Popover::Kalipso));
         spans
     }
@@ -3113,10 +3114,7 @@ impl App {
     /// instead of the quotes. A pane's usual keys are in the Keys popover.
     fn notice(&self) -> Option<Line<'static>> {
         if let Some(message) = &self.message {
-            return Some(Line::styled(
-                message.clone(),
-                Style::new().fg(Color::Yellow),
-            ));
+            return Some(Line::styled(message.clone(), Style::new().fg(theme::NOTE)));
         }
         let hints = match self.focus {
             Focus::Files if self.left == CHANGES && self.compare.is_some() => files::COMPARE_HINTS,
@@ -3130,7 +3128,7 @@ impl App {
             term::MENU_HINTS,
             term::SCROLL_HINTS,
         ];
-        (modes.contains(&hints)).then(|| Line::styled(hints, Style::new().fg(Color::DarkGray)))
+        (modes.contains(&hints)).then(|| Line::styled(hints, Style::new().fg(theme::MUTED)))
     }
 
     /// The market quotes that fit in `width`, each with today's change in green or red. Those
@@ -3139,15 +3137,12 @@ impl App {
         let quotes: Vec<[Span<'static>; 3]> = (self.quotes.iter())
             .map(|quote| {
                 let color = if quote.change < 0.0 {
-                    Color::Red
+                    theme::FALL
                 } else {
-                    Color::Green
+                    theme::RISE
                 };
                 [
-                    Span::styled(
-                        format!(" {} ", quote.label),
-                        Style::new().fg(Color::DarkGray),
-                    ),
+                    Span::styled(format!(" {} ", quote.label), Style::new().fg(theme::MUTED)),
                     Span::raw(quote.price.clone()),
                     Span::styled(format!(" {:+.2}% ", quote.change), Style::new().fg(color)),
                 ]
@@ -3981,7 +3976,7 @@ mod tests {
         };
         assert_eq!(
             (color("-2.99%"), color("+0.10%")),
-            (Color::Red, Color::Green)
+            (theme::FALL, theme::RISE)
         );
         app.message = Some("Saved.".into());
         let screen = screen_text(&mut app);
