@@ -1,5 +1,7 @@
 mod app;
+mod changes;
 mod claude;
+mod commands;
 mod editor;
 mod files;
 mod git;
@@ -7,6 +9,7 @@ mod ide;
 mod lsp;
 mod search;
 mod term;
+mod theme;
 mod update;
 
 use std::io::{self, IsTerminal, stdout};
@@ -159,11 +162,19 @@ fn run(
         if app.should_quit {
             break;
         }
+        if !app.to_terminal.is_empty() {
+            execute!(stdout(), Print(std::mem::take(&mut app.to_terminal)))?;
+        }
         if app.needs_draw && Instant::now() >= next_frame {
             terminal.draw(|frame| app.draw(frame))?;
             app.needs_draw = false;
             next_frame = Instant::now() + FRAME;
         }
+    }
+    // ponytail: a panic leaves a theme's colors in place. Reset them in `release_terminal` if
+    // that ever matters.
+    if app.themed {
+        execute!(stdout(), Print(theme::RESET))?;
     }
     Ok(app.reopen)
 }

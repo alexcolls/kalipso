@@ -84,7 +84,8 @@ clipboard_is() {
 focus() {
     local name=$1 title=$2 i
     for i in $(seq 50); do
-        screen | tail -1 | grep -qF -- "$title" && { pass "$name"; return; }
+        # The focused pane is named on the status line, just above the footer.
+        screen | tail -2 | head -1 | grep -qF -- "$title" && { pass "$name"; return; }
         sleep 0.1
     done
     fail "$name (expected focus: $title)"
@@ -127,7 +128,7 @@ mkdir "$CONFIG/home"
 expect "starts with all panes" "1 Files"
 expect "editor pane visible" "2 Editor"
 expect "claude pane visible" "3 Claude"
-if screen | grep -qF "Terminal"; then fail "there is no terminal pane"; else pass "there is no terminal pane"; fi
+if screen | head -1 | grep -qF "Terminal"; then fail "there is no terminal pane"; else pass "there is no terminal pane"; fi
 focus "files focused at start" "1 Files"
 
 key M-1; focus "Alt+1 focuses files" "1 Files"
@@ -180,7 +181,7 @@ key C-r; expect "Ctrl+R reloads from disk" "changed again"
 gone "reload clears the banner" "Changed on disk"
 
 key C-f; expect "Ctrl+F asks what to find" "Find"
-key -l 'again'; key Enter; gone "find popup closes" " Find "
+key -l 'again'; key Enter; gone "find popup closes" "╭ Find "
 
 key M-t; expect "Alt+T opens an untitled tab" "untitled"
 key -l 'draft'; key M-w; expect "closing unsaved tab asks" "Discard unsaved changes"
@@ -254,7 +255,8 @@ key -l 'sleep 30'; key Enter
 key C-c
 key -l 'echo after=$((1+1))'; key Enter
 expect "Ctrl+C reaches the program" "after=2"
-key M-t; expect "Alt+T asks what the new tab runs" "3 Codex"
+key M-t; expect "Alt+T opens a tab that asks what it runs" "3 Codex"
+expect "the question is in the new tab" "2 new"
 key 2; expect "2 opens a second, numbered Claude session" "2 claude"
 key -l 'echo second=$((2*2))'; key Enter
 expect "second session works" "second=4"

@@ -15,8 +15,10 @@ use unicode_width::UnicodeWidthStr;
 use crate::git::Change;
 
 pub const HINTS: &str = "Enter open  Ctrl+P find  Alt+F search  ←→ fold  n file  N folder  r rename  d delete  . hidden  R refresh  Tab tabs";
-pub const CHANGES_HINTS: &str = "Enter diff  o open file  Alt+Z zoom  Tab tabs";
-pub const HISTORY_HINTS: &str = "Enter show commit  R reload  Alt+Z zoom  Tab tabs";
+pub const CHANGES_HINTS: &str = "Enter diff  o open  Space pick  a all  c commit  b compare  P pull request  r review  Tab tabs";
+pub const COMPARE_HINTS: &str =
+    "Enter show  o open  p cherry-pick  g take file  P pull request  r review  R reload  Esc back";
+pub const HISTORY_HINTS: &str = "Enter show commit  p cherry-pick  R reload  Alt+Z zoom  Tab tabs";
 
 const MAX_LISTED_FILES: usize = 100_000;
 
@@ -182,7 +184,11 @@ fn scrollbar(frame: &mut Frame, area: Rect, rows: usize, top: usize, focused: bo
     }
     let thumb = (height * height / rows).max(1);
     let start = top.min(rows - height) * (height - thumb) / (rows - height);
-    let color = if focused { Color::Cyan } else { Color::Gray };
+    let color = if focused {
+        crate::theme::accent()
+    } else {
+        Color::Gray
+    };
     for y in start..start + thumb {
         if let Some(cell) = frame
             .buffer_mut()
@@ -543,7 +549,7 @@ impl FileTree {
 
 fn selected_style(focused: bool) -> Style {
     if focused {
-        Style::new().bg(Color::Cyan).fg(Color::Black)
+        Style::new().bg(crate::theme::accent()).fg(Color::Black)
     } else {
         Style::new().add_modifier(Modifier::REVERSED)
     }

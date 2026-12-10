@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
@@ -16,6 +17,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
+use crate::changes;
+use crate::commands::{self, Action, Place};
 use crate::editor::{
     self, Buffer, Doc, Editor, EditorCmd, Proposal, SELECTED, col_to_display, render_line,
 };
@@ -25,6 +28,7 @@ use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
 use crate::search;
 use crate::term::{Kind, Terminals};
+use crate::theme;
 use crate::update;
 
 const MAX_SEARCH_HITS: usize = 1000;
@@ -32,8 +36,10 @@ const MAX_SEARCH_HITS: usize = 1000;
 const GIT_CHECK_EVERY: u32 = 2;
 /// The tabs of the Files pane, and the indexes of the git ones.
 const LEFT_TABS: [&str; 3] = ["Files", "Changes", "History"];
-const CHANGES: usize = 1;
-const HISTORY: usize = 2;
+pub const CHANGES: usize = 1;
+pub const HISTORY: usize = 2;
+/// The first choice of the Changes tab's `b`, back to what isn't committed yet.
+const UNCOMMITTED: &str = "Uncommitted changes";
 /// Seconds without input before an update is offered, so a popup doesn't catch keys meant for a pane.
 const OFFER_UPDATE_WHEN_IDLE: u32 = 10;
 /// Columns a pane keeps when the border beside it is dragged.
@@ -51,8 +57,9 @@ pub enum Event {
         id: u64,
     },
     Git(Option<git::Snapshot>),
-    /// The checked-out branch, for the status line.
-    Branch(Option<String>),
+    /// The checked-out branch, for the footer, and how many commits it is ahead of its
+    /// upstream and behind it.
+    Branch(Option<String>, Option<(usize, usize)>),
     History(Option<Vec<git::LogLine>>),
     Lsp {
         server: usize,
@@ -79,6 +86,12 @@ pub enum Event {
     Update(String),
     /// The installer finished, or why it failed.
     Installed(Result<(), String>),
+    /// The commits Claude wrote for the chosen changes.
+    CommitPlan(Result<changes::Plan, String>),
+    /// The pull request Claude wrote.
+    PrDraft(Result<changes::PrDraft, String>),
+    /// A git action from the Changes or History tab finished, with what to tell the user.
+    GitDone(Result<String, String>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -131,7 +144,7 @@ impl Areas {
     /// `files` and `claude` are those panes' shares of the width, from 0 to 1.
     pub fn compute(area: Rect, zoomed: Option<Focus>, files: f32, claude: f32) -> Areas {
         let [main, status] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(area);
         let mut areas = Areas {
             status,
             ..Areas::default()
@@ -200,7 +213,7 @@ impl Areas {
 
 /// Clickable tab positions from the last draw.
 #[derive(Default)]
-pub struct TabHits(Vec<(usize, Rect)>);
+pub struct TabHits(pub Vec<(usize, Rect)>);
 
 impl TabHits {
     pub fn at(&self, column: u16, row: u16) -> Option<usize> {
@@ -241,6 +254,31 @@ pub fn tab_line(titles: &[String], active: usize, area: Rect) -> (Line<'static>,
     (Line::from(spans), TabHits(hits))
 }
 
+/// Buttons laid out from the top of `area`, wrapping onto as many rows as they need, and
+/// where each one is.
+fn button_rows<'a>(
+    titles: impl Iterator<Item = &'a str>,
+    area: Rect,
+) -> (Vec<Line<'static>>, TabHits) {
+    let style = Style::new().fg(Color::Black).bg(Color::DarkGray);
+    let (mut rows, mut hits) = (vec![Line::default()], Vec::new());
+    let mut x = 0;
+    for (index, title) in titles.enumerate() {
+        let width = title.width() as u16 + 2;
+        if x > 0 && x + width > area.width {
+            rows.push(Line::default());
+            x = 0;
+        }
+        let row = rows.len() as u16 - 1;
+        hits.push((index, Rect::new(area.x + x, area.y + row, width, 1)));
+        let line = rows.last_mut().expect("a row");
+        line.spans.push(Span::styled(format!(" {title} "), style));
+        line.spans.push(Span::raw(" "));
+        x += width + 1;
+    }
+    (rows, TabHits(hits))
+}
+
 /// What to do when a popup is answered.
 pub enum Then {
     NewFile(PathBuf),
@@ -258,8 +296,23 @@ pub enum Then {
     OpenMatch(String),
     StartServer(usize),
     Update(String),
-    /// Alt+T's menu in the Claude pane: start the picked kind of tab.
-    NewTab,
+    /// The Changes tab's `b`: the branch whose changes to show, then the one to compare with.
+    CompareHead,
+    CompareBase(String),
+    /// The branch a pull request from the current one goes into.
+    PrBase,
+    Commit(changes::Plan),
+    OpenPr(changes::PrDraft),
+    CherryPick(String),
+    TakeFile {
+        branch: String,
+        path: String,
+        deleted: bool,
+    },
+    /// F1's list: run the picked command.
+    Command,
+    /// A theme or an accent color.
+    Appearance,
 }
 
 pub enum Modal {
@@ -489,6 +542,14 @@ pub struct App {
     pub left: usize,
     left_tabs: TabHits,
     pub changes: files::List,
+    /// What the Changes tab compares, or `None` for the uncommitted changes.
+    compare: Option<git::Comparison>,
+    /// Files chosen with Space in the Changes tab, relative to the root.
+    picked: BTreeSet<String>,
+    /// The last `git status`, to redraw the Changes tab without asking git again.
+    status: Vec<(String, PathBuf)>,
+    /// The Changes tab's buttons from the last draw.
+    actions: TabHits,
     pub history: files::List,
     pub editor: Editor,
     pub claude: Terminals,
@@ -518,6 +579,15 @@ pub struct App {
     update: Option<String>,
     /// Seconds since the last input.
     idle: u32,
+    /// Escape sequences for the terminal itself, such as a theme's colors, to write before the
+    /// next frame.
+    pub to_terminal: String,
+    /// Whether a theme changed the terminal's colors, which then go back on quitting.
+    pub themed: bool,
+    /// Commits ahead of the upstream branch and behind it.
+    upstream: Option<(usize, usize)>,
+    /// The footer's buttons from the last draw.
+    footer: TabHits,
 }
 
 impl App {
@@ -529,6 +599,10 @@ impl App {
             left: 0,
             left_tabs: TabHits::default(),
             changes: files::List::default(),
+            compare: None,
+            picked: BTreeSet::new(),
+            status: Vec::new(),
+            actions: TabHits::default(),
             history: files::List::default(),
             editor: Editor::default(),
             claude: Terminals::new(root.clone(), tx.clone()),
@@ -564,6 +638,73 @@ impl App {
             told_selection: None,
             update: None,
             idle: 0,
+            to_terminal: String::new(),
+            themed: false,
+            upstream: None,
+            footer: TabHits::default(),
+        }
+        .with_saved_colors()
+    }
+
+    /// Applies the theme and accent chosen in an earlier session.
+    fn with_saved_colors(mut self) -> App {
+        if let Some(accent) = self.servers.config["accent"].as_str() {
+            theme::set_accent(accent);
+        }
+        if let Some(name) = self.servers.config["theme"].as_str().map(str::to_owned) {
+            self.set_theme(&name);
+        }
+        self
+    }
+
+    fn set_theme(&mut self, name: &str) {
+        if let Some(sequence) = theme::sequence(name) {
+            self.to_terminal += &sequence;
+            self.themed = name != theme::OWN;
+        }
+    }
+
+    fn appearance_menu(&mut self) {
+        let themes = (theme::THEMES.iter().map(|theme| theme.0)).chain([theme::OWN]);
+        let mut items: Vec<String> = themes.map(|name| format!("Theme: {name}")).collect();
+        items.extend(
+            theme::ACCENTS
+                .iter()
+                .map(|(name, _)| format!("Accent: {name}")),
+        );
+        self.modal = Some(Modal::pick(
+            "Theme and accent color",
+            items,
+            Then::Appearance,
+        ));
+    }
+
+    fn command_menu(&mut self) {
+        let items = commands::COMMANDS
+            .iter()
+            .map(|command| command.item())
+            .collect();
+        let title = "Every command: type to filter, Enter runs it";
+        self.modal = Some(Modal::pick(title, items, Then::Command));
+    }
+
+    /// Presses `command`'s keys where they belong.
+    fn run_command(&mut self, command: &commands::Command) {
+        match command.place {
+            Place::Here => {}
+            Place::Pane(pane) => self.set_focus(pane),
+            Place::Left(tab) => {
+                self.set_focus(Focus::Files);
+                self.set_left(tab);
+            }
+        }
+        match command.action {
+            Action::Keys(keys) => {
+                for &(code, modifiers) in keys {
+                    self.on_key(KeyEvent::new(code, modifiers));
+                }
+            }
+            Action::Appearance => self.appearance_menu(),
         }
     }
 
@@ -834,8 +975,10 @@ impl App {
         };
         let mention = mention(&self.display_path(path), doc.buf.selection());
         self.set_focus(Focus::Claude);
-        if self.claude.tabs.is_empty() {
-            self.start_tab(Kind::Claude);
+        if self.claude.tabs.is_empty()
+            && let Err(err) = self.claude.new_tab(Kind::Claude, None)
+        {
+            self.message = Some(format!("Can't start Claude Code: {err}"));
         }
         self.claude.paste(&format!("{mention} "));
     }
@@ -977,7 +1120,7 @@ impl App {
             self.editor.known_bases(),
         );
         thread::spawn(move || {
-            let _ = tx.send(Event::Branch(branch(&root)));
+            let _ = tx.send(Event::Branch(branch(&root), git::upstream(&root)));
             let _ = tx.send(Event::Git(git::snapshot(&root, &known)));
         });
     }
@@ -987,15 +1130,21 @@ impl App {
         self.repo = snapshot.is_some();
         let Some(snapshot) = snapshot else {
             self.needs_draw |= self.files.set_changes(Default::default());
-            self.changes.set_rows(Vec::new());
+            self.status.clear();
+            self.compare = None;
+            self.refresh_changes();
             return;
         };
         self.needs_draw |= !snapshot.bases.is_empty();
         self.editor.apply_bases(&snapshot.head, &snapshot.bases);
         self.needs_draw |= self.files.set_changes(snapshot.changes);
-        let rows = change_rows(&self.root, &snapshot.status);
+        self.status = snapshot.status;
+        if self.compare.is_some() && self.head != snapshot.head {
+            self.recompare();
+        } else {
+            self.refresh_changes();
+        }
         self.needs_draw |= self.left == CHANGES;
-        self.changes.set_rows(rows);
         self.head = snapshot.head;
         if self.left == HISTORY && self.history_head != self.head {
             self.load_history();
@@ -1034,9 +1183,29 @@ impl App {
     /// Shows the selected change as a diff, or opens the file when there's no diff to show,
     /// as for a new file.
     fn open_change(&mut self, diff: bool) {
-        let Some(path) = self.changes.selected_key().map(|key| self.root.join(key)) else {
+        let Some(key) = self.changes.selected_key().map(str::to_owned) else {
             return;
         };
+        if let Some(comparison) = &self.compare {
+            let (base, head) = (comparison.base.clone(), comparison.head.clone());
+            if let Some(hash) = key.strip_prefix("c:") {
+                self.show_commit(hash);
+            } else if let Some(path) = key.strip_prefix("f:") {
+                if !diff {
+                    return self.open_file(&self.root.join(path));
+                }
+                match git::range_diff(&self.root, &base, &head, &[path]) {
+                    Some(text) if !text.is_empty() => {
+                        self.editor
+                            .open_view(format!("{path} {base}...{head}"), &text);
+                        self.set_focus(Focus::Editor);
+                    }
+                    _ => self.message = Some(format!("Can't show how {path} changed.")),
+                }
+            }
+            return;
+        }
+        let path = self.root.join(key);
         match diff.then(|| git::diff(&self.root, &path)).flatten() {
             Some(text) if !text.is_empty() => {
                 let name = path
@@ -1050,12 +1219,15 @@ impl App {
     }
 
     fn open_commit(&mut self) {
-        let Some(hash) = self.history.selected_key().map(str::to_owned) else {
-            return;
-        };
-        match git::show(&self.root, &hash) {
+        if let Some(hash) = self.history.selected_key().map(str::to_owned) {
+            self.show_commit(&hash);
+        }
+    }
+
+    fn show_commit(&mut self, hash: &str) {
+        match git::show(&self.root, hash) {
             Some(text) => {
-                self.editor.open_view(hash, &text);
+                self.editor.open_view(hash.to_owned(), &text);
                 self.set_focus(Focus::Editor);
             }
             None => self.message = Some(format!("Can't show commit {hash}.")),
@@ -1084,12 +1256,327 @@ impl App {
         {
             return;
         }
+        let comparing = self.compare.is_some();
         match (self.left, key.code) {
             (CHANGES, KeyCode::Enter) => self.open_change(true),
             (CHANGES, KeyCode::Char('o')) => self.open_change(false),
+            (CHANGES, KeyCode::Char(' ')) if !comparing => {
+                if let Some(file) = self.changes.selected_key().map(str::to_owned)
+                    && !self.picked.remove(&file)
+                {
+                    self.picked.insert(file);
+                }
+                self.changes
+                    .on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+                self.refresh_changes();
+            }
+            (CHANGES, KeyCode::Char('a')) if !comparing => {
+                if self.picked.is_empty() {
+                    self.picked = self.changed_files().into_iter().collect();
+                } else {
+                    self.picked.clear();
+                }
+                self.refresh_changes();
+            }
+            (CHANGES, KeyCode::Char('b')) => self.compare_prompt(),
+            (CHANGES, KeyCode::Esc) if comparing => {
+                self.compare = None;
+                self.refresh_changes();
+            }
+            (CHANGES, KeyCode::Char('R')) if comparing => self.recompare(),
+            (CHANGES, KeyCode::Char('R')) => self.check_git(),
+            (CHANGES, KeyCode::Char('c')) => self.commit_prompt(),
+            (CHANGES, KeyCode::Char('P')) => self.pr_prompt(),
+            (CHANGES, KeyCode::Char('r')) => self.review(),
+            (CHANGES, KeyCode::Char('p')) => {
+                let key = self.changes.selected_key().unwrap_or_default();
+                match key.strip_prefix("c:") {
+                    Some(hash) => self.cherry_pick_prompt(hash.to_owned()),
+                    None => self.message = Some("Choose a commit to cherry-pick.".into()),
+                }
+            }
+            (CHANGES, KeyCode::Char('g')) => self.take_file_prompt(),
             (HISTORY, KeyCode::Enter) => self.open_commit(),
             (HISTORY, KeyCode::Char('R')) => self.load_history(),
+            (HISTORY, KeyCode::Char('p')) => {
+                if let Some(hash) = self.history.selected_key().map(str::to_owned) {
+                    self.cherry_pick_prompt(hash);
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Rebuilds the Changes tab's rows from the last status or comparison.
+    fn refresh_changes(&mut self) {
+        let rows = match &self.compare {
+            Some(comparison) => compare_rows(comparison),
+            None => change_rows(&self.root, &self.status, &self.picked),
+        };
+        if self.compare.is_none() {
+            self.picked
+                .retain(|file| rows.iter().any(|(_, key)| key == file));
+        }
+        self.changes.set_rows(rows);
+        self.needs_draw = true;
+    }
+
+    /// Every uncommitted file, relative to the root.
+    fn changed_files(&self) -> Vec<String> {
+        (self.status.iter())
+            .filter_map(|(_, path)| Some(path.strip_prefix(&self.root).ok()?.display().to_string()))
+            .collect()
+    }
+
+    /// The branches `head` can be compared with, the usual bases first.
+    fn base_choices(&self, head: &str) -> Vec<String> {
+        let (local, remote) = git::branches(&self.root);
+        let mut items: Vec<String> = local
+            .into_iter()
+            .chain(remote)
+            .filter(|b| b != head)
+            .collect();
+        let rank = |name: &String| {
+            let short = name.rsplit('/').next().unwrap_or(name);
+            let usual = ["dev", "develop", "main", "master"].contains(&short);
+            (!usual, name.contains('/'))
+        };
+        items.sort_by_key(rank);
+        items
+    }
+
+    fn compare_prompt(&mut self) {
+        if !self.repo {
+            return;
+        }
+        let (local, remote) = git::branches(&self.root);
+        let current = self.branch.clone();
+        let mut items = vec![UNCOMMITTED.to_owned()];
+        items.extend(current.clone());
+        items.extend((local.into_iter().chain(remote)).filter(|b| Some(b) != current.as_ref()));
+        self.modal = Some(Modal::pick(
+            "Show the changes on which branch?",
+            items,
+            Then::CompareHead,
+        ));
+    }
+
+    fn start_compare(&mut self, base: &str, head: &str) {
+        match git::compare(&self.root, base, head) {
+            Some(comparison) => self.compare = Some(comparison),
+            None => self.message = Some(format!("Can't compare {head} with {base}.")),
+        }
+        self.refresh_changes();
+    }
+
+    /// Reads the comparison again, as after a commit or a cherry-pick.
+    fn recompare(&mut self) {
+        if let Some(old) = self.compare.take() {
+            self.start_compare(&old.base, &old.head);
+        }
+    }
+
+    /// Runs a git action on a worker thread, saying `what` until it's done.
+    fn in_background(
+        &mut self,
+        what: &str,
+        action: impl FnOnce(&Path) -> Result<String, String> + Send + 'static,
+    ) {
+        self.modal = Some(Modal::Wait(what.to_owned()));
+        let (tx, root) = (self.tx.clone(), self.root.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Event::GitDone(action(&root)));
+        });
+    }
+
+    fn on_git_done(&mut self, result: Result<String, String>) {
+        self.stop_waiting();
+        self.message = Some(result.unwrap_or_else(|err| err));
+        self.recompare();
+        self.check_git(); // Which reloads the history if HEAD moved.
+        self.needs_draw = true;
+    }
+
+    /// Closes the popup saying something is under way. Returns whether no other popup is open,
+    /// so the result may open its own.
+    fn stop_waiting(&mut self) -> bool {
+        match self.modal {
+            Some(Modal::Wait(_)) | None => {
+                self.modal = None;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    fn commit_prompt(&mut self) {
+        if self.compare.is_some() {
+            self.message =
+                Some("Commits are made from uncommitted changes. Esc goes back to them.".into());
+            return;
+        }
+        let files = match self.picked.is_empty() {
+            true => self.changed_files(),
+            false => self.picked.iter().cloned().collect(),
+        };
+        if files.is_empty() {
+            self.message = Some("Nothing to commit.".into());
+            return;
+        }
+        self.modal = Some(Modal::Wait("Claude is writing the commits...".into()));
+        let (tx, root) = (self.tx.clone(), self.root.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Event::CommitPlan(changes::plan_commits(&root, &files)));
+        });
+    }
+
+    fn on_commit_plan(&mut self, plan: Result<changes::Plan, String>) {
+        self.needs_draw = true;
+        match plan {
+            Err(err) => {
+                self.stop_waiting();
+                self.message = Some(err);
+            }
+            Ok(plan) if self.stop_waiting() => {
+                self.editor
+                    .open_view("commits to make".into(), &plan.preview());
+                self.set_focus(Focus::Editor);
+                let title = match plan.commits.len() {
+                    1 => "Make this commit?".to_owned(),
+                    count => format!("Make these {count} commits?"),
+                };
+                self.modal = Some(Modal::Confirm {
+                    title,
+                    then: Then::Commit(plan),
+                });
+            }
+            Ok(_) => {
+                self.message =
+                    Some("Claude's commits came while a popup was open. Press c again.".into())
+            }
+        }
+    }
+
+    fn pr_prompt(&mut self) {
+        if let Some(comparison) = &self.compare {
+            let (base, head) = (comparison.base.clone(), comparison.head.clone());
+            return self.draft_pr(base, head);
+        }
+        let Some(head) = self.branch.clone() else {
+            self.message = Some("Check out a branch first.".into());
+            return;
+        };
+        let items = self.base_choices(&head);
+        if items.is_empty() {
+            self.message = Some("There's no other branch to open a pull request into.".into());
+            return;
+        }
+        let title = format!("Pull request from {head} into which branch?");
+        self.modal = Some(Modal::pick(title, items, Then::PrBase));
+    }
+
+    fn draft_pr(&mut self, base: String, head: String) {
+        self.modal = Some(Modal::Wait(format!(
+            "Claude is writing the pull request from {head} into {base}..."
+        )));
+        let (tx, root) = (self.tx.clone(), self.root.clone());
+        thread::spawn(move || {
+            let _ = tx.send(Event::PrDraft(changes::draft_pr(&root, &base, &head)));
+        });
+    }
+
+    fn on_pr_draft(&mut self, draft: Result<changes::PrDraft, String>) {
+        self.needs_draw = true;
+        match draft {
+            Err(err) => {
+                self.stop_waiting();
+                self.message = Some(err);
+            }
+            Ok(draft) if self.stop_waiting() => {
+                self.editor
+                    .open_view("pull request".into(), &draft.preview());
+                self.set_focus(Focus::Editor);
+                self.modal = Some(Modal::Confirm {
+                    title: format!(
+                        "Push {} and open this pull request into {}?",
+                        draft.head, draft.base
+                    ),
+                    then: Then::OpenPr(draft),
+                });
+            }
+            Ok(_) => {
+                self.message =
+                    Some("The pull request came while a popup was open. Press P again.".into())
+            }
+        }
+    }
+
+    fn cherry_pick_prompt(&mut self, hash: String) {
+        let onto = self.branch.clone().unwrap_or_else(|| "HEAD".into());
+        self.modal = Some(Modal::Confirm {
+            title: format!("Cherry-pick {hash} onto {onto}?"),
+            then: Then::CherryPick(hash),
+        });
+    }
+
+    fn take_file_prompt(&mut self) {
+        let key = self.changes.selected_key().unwrap_or_default();
+        let (Some(comparison), Some(path)) = (&self.compare, key.strip_prefix("f:")) else {
+            self.message = Some("Compare branches with b, then choose a file to take.".into());
+            return;
+        };
+        let deleted =
+            (comparison.files.iter()).any(|(code, file)| file == path && code.starts_with('D'));
+        let branch = comparison.head.clone();
+        let title = match deleted {
+            true => format!("Delete {path}, as on {branch}?"),
+            false => format!("Make {path} as on {branch}? Uncommitted edits to it are lost."),
+        };
+        self.modal = Some(Modal::Confirm {
+            title,
+            then: Then::TakeFile {
+                branch,
+                path: path.to_owned(),
+                deleted,
+            },
+        });
+    }
+
+    /// Opens a Claude tab that reviews the chosen changes, or the compared branches.
+    fn review(&mut self) {
+        if !self.repo {
+            return;
+        }
+        let picked: Vec<String> = self.picked.iter().cloned().collect();
+        let prompt = match &self.compare {
+            Some(c) => changes::review_prompt(&[], Some((&c.base, &c.head))),
+            None => changes::review_prompt(&picked, None),
+        };
+        match self.claude.new_tab(Kind::Claude, Some(&prompt)) {
+            Ok(()) => self.set_focus(Focus::Claude),
+            Err(err) => self.message = Some(format!("Can't start Claude Code: {err}")),
+        }
+    }
+
+    /// The Changes tab's buttons, each with the key it presses.
+    fn change_actions(&self) -> &'static [(&'static str, KeyCode)] {
+        use KeyCode::Char;
+        if self.compare.is_some() {
+            &[
+                ("b Compare", Char('b')),
+                ("p Cherry-pick", Char('p')),
+                ("g Take file", Char('g')),
+                ("P PR", Char('P')),
+                ("r Review", Char('r')),
+                ("Esc Back", KeyCode::Esc),
+            ]
+        } else {
+            &[
+                ("b Compare", Char('b')),
+                ("c Commit", Char('c')),
+                ("P PR", Char('P')),
+                ("r Review", Char('r')),
+            ]
         }
     }
 
@@ -1098,6 +1585,13 @@ impl App {
             && let Some(tab) = self.left_tabs.at(mouse.column, mouse.row)
         {
             return self.set_left(tab);
+        }
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && self.left == CHANGES
+            && let Some(index) = self.actions.at(mouse.column, mouse.row)
+        {
+            let code = self.change_actions()[index].1;
+            return self.on_left_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
         match self.left {
             CHANGES if self.changes.on_mouse(mouse) => self.open_change(true),
@@ -1118,11 +1612,29 @@ impl App {
             ..area
         };
         frame.render_widget(Paragraph::new(tabs), tab_row);
-        let body = Rect {
+        let mut body = Rect {
             y: area.y + 1,
             height: area.height.saturating_sub(1),
             ..area
         };
+        self.actions = TabHits::default();
+        if self.left == CHANGES && self.repo {
+            let titles = self.change_actions().iter().map(|(title, _)| *title);
+            let (mut rows, hits) = button_rows(titles, body);
+            self.actions = hits;
+            if let Some(c) = &self.compare {
+                let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+                rows.push(Line::styled(format!(" {} vs {}", c.head, c.base), style));
+            }
+            for line in rows {
+                if body.height == 0 {
+                    break;
+                }
+                frame.render_widget(Paragraph::new(line), Rect { height: 1, ..body });
+                body.y += 1;
+                body.height -= 1;
+            }
+        }
         let empty = match (self.repo, self.left) {
             (false, _) => "Not a git repository.",
             (true, CHANGES) => "No changes.",
@@ -1215,9 +1727,10 @@ impl App {
                 self.offer_update();
             }
             Event::Git(snapshot) => self.on_git(snapshot),
-            Event::Branch(branch) => {
-                self.needs_draw |= branch != self.branch;
+            Event::Branch(branch, upstream) => {
+                self.needs_draw |= branch != self.branch || upstream != self.upstream;
                 self.branch = branch;
+                self.upstream = upstream;
             }
             Event::History(log) => self.on_history(log),
             Event::Lsp { server, message } => self.on_lsp(server, message),
@@ -1253,6 +1766,9 @@ impl App {
             }
             Event::Update(tag) => self.update = Some(tag),
             Event::Installed(result) => self.on_installed(result),
+            Event::CommitPlan(plan) => self.on_commit_plan(plan),
+            Event::PrDraft(draft) => self.on_pr_draft(draft),
+            Event::GitDone(result) => self.on_git_done(result),
         }
         if input {
             self.idle = 0;
@@ -1279,7 +1795,11 @@ impl App {
                     let cmd = self.editor.on_key(key, &self.clipboard);
                     self.run_editor_cmd(cmd);
                 }
-                Focus::Claude => self.claude.on_key(key),
+                Focus::Claude => {
+                    if let Err(err) = self.claude.on_key(key) {
+                        self.message = Some(err);
+                    }
+                }
             }
         }
     }
@@ -1295,6 +1815,10 @@ impl App {
 
     /// Keys handled before the focused pane sees them, including the Claude pane.
     fn on_global_key(&mut self, key: KeyEvent) -> bool {
+        if key.code == KeyCode::F(1) && key.modifiers.is_empty() {
+            self.command_menu();
+            return true;
+        }
         // Not in the Claude pane, where Ctrl+P belongs to Claude Code.
         if key.modifiers == KeyModifiers::CONTROL
             && key.code == KeyCode::Char('p')
@@ -1384,19 +1908,8 @@ impl App {
     fn new_tab(&mut self) {
         match self.focus {
             Focus::Editor => self.editor.new_untitled(),
-            Focus::Claude => {
-                let items = (Kind::ALL.iter().enumerate())
-                    .map(|(index, kind)| format!("{} {}", index + 1, kind.label()))
-                    .collect();
-                self.modal = Some(Modal::pick("New tab", items, Then::NewTab));
-            }
+            Focus::Claude => self.claude.new_menu(),
             Focus::Files => {}
-        }
-    }
-
-    fn start_tab(&mut self, kind: Kind) {
-        if let Err(err) = self.claude.new_tab(kind) {
-            self.message = Some(format!("Can't start {}: {err}", kind.label()));
         }
     }
 
@@ -1569,7 +2082,6 @@ impl App {
                 filter,
                 shown,
                 selected,
-                then,
                 ..
             } => {
                 let last = shown.len().saturating_sub(1);
@@ -1583,15 +2095,6 @@ impl App {
                         filter.pop();
                         *shown = rank(items, filter);
                         *selected = 0;
-                    }
-                    // A digit picks that line of Alt+T's numbered menu.
-                    KeyCode::Char(c @ '1'..='9') if matches!(then, Then::NewTab) => {
-                        let choice = items.get(c as usize - '1' as usize).cloned();
-                        if let Some(choice) = choice
-                            && let Some(Modal::Pick { then, .. }) = self.modal.take()
-                        {
-                            self.finish(then, choice);
-                        }
                     }
                     KeyCode::Char(c)
                         if !key
@@ -1628,17 +2131,62 @@ impl App {
         match then {
             Then::Quit => self.should_quit = true,
             Then::Update(tag) => {
-                self.modal = Some(Modal::Wait(format!("Updating Kalipso to {tag}...")));
+                let title = format!("Updating Kalipso to {tag}. It reopens when done.");
+                self.modal = Some(Modal::Wait(title));
                 update::install(self.tx.clone());
             }
-            Then::NewTab => {
-                if let Some(kind) = Kind::ALL
-                    .into_iter()
-                    .find(|kind| value.ends_with(kind.label()))
-                {
-                    self.start_tab(kind);
-                }
+            Then::Command => {
+                let command = (commands::COMMANDS.iter())
+                    .find(|command| command.item() == value)
+                    .ok_or("No such command")?;
+                self.run_command(command);
             }
+            Then::Appearance => {
+                if let Some(name) = value.strip_prefix("Theme: ") {
+                    self.set_theme(name);
+                    self.servers.config["theme"] = json!(name);
+                } else if let Some(name) = value.strip_prefix("Accent: ")
+                    && theme::set_accent(name)
+                {
+                    self.servers.config["accent"] = json!(name);
+                }
+                (self.servers.save_config())
+                    .map_err(|err| format!("Can't save the colors: {err}"))?;
+            }
+            Then::CompareHead if value == UNCOMMITTED => {
+                self.compare = None;
+                self.refresh_changes();
+            }
+            Then::CompareHead => {
+                let items = self.base_choices(value);
+                let title = format!("Compare {value} with which branch?");
+                self.modal = Some(Modal::pick(
+                    title,
+                    items,
+                    Then::CompareBase(value.to_owned()),
+                ));
+            }
+            Then::CompareBase(head) => self.start_compare(value, &head),
+            Then::PrBase => {
+                let head = self.branch.clone().ok_or("Check out a branch first")?;
+                self.draft_pr(value.to_owned(), head);
+            }
+            Then::Commit(plan) => {
+                self.in_background("Committing...", move |root| changes::commit(root, &plan))
+            }
+            Then::OpenPr(draft) => self.in_background("Opening the pull request...", move |root| {
+                changes::open_pr(root, &draft)
+            }),
+            Then::CherryPick(hash) => self.in_background("Cherry-picking...", move |root| {
+                changes::cherry_pick(root, &hash)
+            }),
+            Then::TakeFile {
+                branch,
+                path,
+                deleted,
+            } => self.in_background("Taking the file...", move |root| {
+                changes::take_file(root, &branch, &path, deleted)
+            }),
             Then::StartServer(index) => {
                 self.servers
                     .trust(SERVERS[index].name)
@@ -1782,6 +2330,12 @@ impl App {
             return;
         }
         self.needs_draw = true;
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some(index) = self.footer.at(mouse.column, mouse.row)
+            && let Some(command) = commands::named(commands::FOOTER[index].1)
+        {
+            return self.run_command(command);
+        }
         if self.drag_border(mouse) {
             return;
         }
@@ -1800,7 +2354,11 @@ impl App {
         match target {
             Some(Focus::Files) => self.on_left_mouse(mouse),
             Some(Focus::Editor) => self.editor.on_mouse(mouse),
-            Some(Focus::Claude) => self.claude.on_mouse(mouse),
+            Some(Focus::Claude) => {
+                if let Err(err) = self.claude.on_mouse(mouse) {
+                    self.message = Some(err);
+                }
+            }
             None => {}
         }
     }
@@ -1935,18 +2493,76 @@ impl App {
             }
         }
         self.draw_selection(frame);
-        let branch = (self.branch.as_ref()).map_or(String::new(), |branch| format!(" ⎇ {branch} "));
-        let [status, branch_area] = Layout::horizontal([
-            Constraint::Min(0),
-            Constraint::Length(branch.width() as u16),
-        ])
-        .areas(self.areas.status);
-        frame.render_widget(Paragraph::new(self.status_line()), status);
-        let branch = Span::styled(branch, Style::new().fg(Color::Magenta));
-        frame.render_widget(Paragraph::new(branch), branch_area);
+        let status = self.areas.status;
+        let hints = Rect {
+            height: status.height.min(1),
+            ..status
+        };
+        frame.render_widget(Paragraph::new(self.status_line()), hints);
+        let footer = Rect {
+            y: status.y + hints.height,
+            height: status.height - hints.height,
+            ..status
+        };
+        self.draw_footer(frame, footer);
         if let Some(modal) = &self.modal {
             draw_modal(frame, modal);
         }
+    }
+
+    /// The bottom row: buttons for frequent commands, then the project, its branch and its state.
+    fn draw_footer(&mut self, frame: &mut Frame, area: Rect) {
+        self.footer = TabHits::default();
+        if area.is_empty() {
+            return;
+        }
+        let info = self.project_info();
+        let info_width = (info.width() as u16).min(area.width);
+        let [buttons, info_area] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(info_width)]).areas(area);
+        let (rows, hits) = button_rows(commands::FOOTER.iter().map(|(label, _)| *label), buttons);
+        // Only the buttons that fit on the one row.
+        self.footer = TabHits(
+            (hits.0.into_iter())
+                .take_while(|(_, rect)| rect.y == area.y)
+                .map(|(index, rect)| (index, rect.intersection(buttons)))
+                .collect(),
+        );
+        let first = rows.into_iter().next().unwrap_or_default();
+        frame.render_widget(Paragraph::new(first), buttons);
+        frame.render_widget(Paragraph::new(info).right_aligned(), info_area);
+    }
+
+    fn project_info(&self) -> Line<'static> {
+        let name = (self.root.file_name()).map_or_else(
+            || self.root.display().to_string(),
+            |name| name.to_string_lossy().into(),
+        );
+        let accent = Style::new()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD);
+        let mut spans = vec![Span::styled(format!(" {name} "), accent)];
+        let magenta = Style::new().fg(Color::Magenta);
+        if let Some(branch) = &self.branch {
+            spans.push(Span::styled(format!(" ⎇ {branch}"), magenta));
+            if let Some((ahead, behind)) = self.upstream
+                && (ahead, behind) != (0, 0)
+            {
+                spans.push(Span::styled(format!(" ↑{ahead} ↓{behind}"), magenta));
+            }
+        }
+        if self.repo {
+            spans.push(match self.status.len() {
+                0 => Span::styled("  ✓ clean", Style::new().fg(Color::Green)),
+                count => Span::styled(
+                    format!("  ● {count} changed"),
+                    Style::new().fg(Color::Yellow),
+                ),
+            });
+        }
+        let version = format!("  v{} ", env!("CARGO_PKG_VERSION"));
+        spans.push(Span::styled(version, Style::new().fg(Color::DarkGray)));
+        Line::from(spans)
     }
 
     fn status_line(&self) -> Line<'static> {
@@ -1955,6 +2571,7 @@ impl App {
             None => {
                 let hints = match self.focus {
                     Focus::Files => match self.left {
+                        CHANGES if self.compare.is_some() => files::COMPARE_HINTS,
                         CHANGES => files::CHANGES_HINTS,
                         HISTORY => files::HISTORY_HINTS,
                         _ => files::HINTS,
@@ -1968,7 +2585,7 @@ impl App {
         Line::from(vec![
             Span::styled(
                 self.focus.title(),
-                Style::new().fg(Color::Black).bg(Color::Cyan),
+                Style::new().fg(Color::Black).bg(theme::accent()),
             ),
             Span::styled(format!(" {text}"), style),
         ])
@@ -1987,26 +2604,69 @@ fn saved_widths(config: &Value) -> (f32, f32) {
 }
 
 /// The Changes tab: each changed file in the project with its two status letters, keyed by
-/// its path relative to `root`.
-fn change_rows(root: &Path, status: &[(String, PathBuf)]) -> Vec<(Line<'static>, String)> {
+/// its path relative to `root`. Files chosen with Space have a dot.
+fn change_rows(
+    root: &Path,
+    status: &[(String, PathBuf)],
+    picked: &BTreeSet<String>,
+) -> Vec<(Line<'static>, String)> {
     status
         .iter()
         .filter_map(|(code, path)| {
             let relative = path.strip_prefix(root).ok()?.display().to_string();
-            let color = if code.contains('D') {
-                Color::Red
-            } else if code == "??" || code.contains('A') {
-                Color::Green
+            let mark = if picked.contains(&relative) {
+                "● "
             } else {
-                Color::Yellow
+                "  "
             };
             let line = Line::from(vec![
-                Span::styled(code.clone(), Style::new().fg(color)),
+                Span::styled(mark, Style::new().fg(theme::accent())),
+                Span::styled(code.clone(), Style::new().fg(status_color(code))),
                 Span::raw(format!(" {relative}")),
             ]);
             Some((line, relative))
         })
         .collect()
+}
+
+fn status_color(code: &str) -> Color {
+    if code.contains('D') {
+        Color::Red
+    } else if code == "??" || code.contains('A') {
+        Color::Green
+    } else {
+        Color::Yellow
+    }
+}
+
+/// The Changes tab while comparing branches: the commits, keyed `c:<hash>`, then the files,
+/// keyed `f:<path>`.
+fn compare_rows(comparison: &git::Comparison) -> Vec<(Line<'static>, String)> {
+    let header = |text: String| {
+        let style = Style::new().fg(Color::Gray).add_modifier(Modifier::BOLD);
+        (Line::styled(text, style), String::new())
+    };
+    let mut rows = vec![header(format!("Commits ({})", comparison.commits.len()))];
+    for commit in &comparison.commits {
+        let line = Line::from(vec![
+            Span::styled(format!("{} ", commit.hash), Style::new().fg(Color::Yellow)),
+            Span::raw(commit.subject.clone()),
+            Span::styled(
+                format!("  {}, {}", commit.author, commit.date),
+                Style::new().fg(Color::DarkGray),
+            ),
+        ]);
+        rows.push((line, format!("c:{}", commit.hash)));
+    }
+    rows.push(header(format!("Files ({})", comparison.files.len())));
+    for (code, path) in &comparison.files {
+        let line = Line::from(vec![
+            Span::styled(code.clone(), Style::new().fg(status_color(code))),
+            Span::raw(format!(" {path}")),
+        ]);
+        rows.push((line, format!("f:{path}")));
+    }
+    rows
 }
 
 /// The History tab: git's graph, then each commit's hash, refs, subject, author and age.
@@ -2043,8 +2703,10 @@ fn history_rows(log: &[git::LogLine]) -> Vec<(Line<'static>, String)> {
 pub fn pane_block(pane: Focus, focused: bool) -> Block<'static> {
     let (border, title) = if focused {
         (
-            Style::new().fg(Color::Cyan),
-            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::new().fg(theme::accent()),
+            Style::new()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
         )
     } else {
         (
@@ -2106,7 +2768,7 @@ fn draw_modal(frame: &mut Frame, modal: &Modal) {
         }
         Modal::Wait(_) => {
             frame.render_widget(
-                Paragraph::new("It reopens when done. Esc to keep working."),
+                Paragraph::new("Esc to keep working while it carries on."),
                 inner,
             );
         }
@@ -2409,7 +3071,7 @@ mod tests {
     #[test]
     fn ctrl_q_asks_while_claude_is_open_and_alt_w_closes_it() {
         let mut app = test_app();
-        app.claude.new_tab(Kind::Claude).unwrap();
+        app.claude.new_tab(Kind::Claude, None).unwrap();
         app.set_focus(Focus::Claude);
         press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL);
         assert!(
@@ -2425,19 +3087,57 @@ mod tests {
         assert!(app.should_quit, "nothing is left to stop");
     }
 
+    /// Where `text` starts on a 140×40 screen, as `screen_text` draws it.
+    fn find_on_screen(app: &mut App, text: &str) -> (u16, u16) {
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        for row in 0..40 {
+            let line: String = (0..140).map(|col| buffer[(col, row)].symbol()).collect();
+            if let Some(col) = line.find(text) {
+                return (line[..col].chars().count() as u16, row);
+            }
+        }
+        let all: Vec<String> = (0..40)
+            .map(|row| (0..140).map(|col| buffer[(col, row)].symbol()).collect())
+            .collect();
+        panic!("{text} isn't on the screen:\n{}", all.join("\n"));
+    }
+
+    fn click(app: &mut App, (column, row): (u16, u16)) {
+        app.handle(Event::Input(TermEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })));
+    }
+
     #[test]
-    fn alt_t_in_the_claude_pane_asks_what_to_run_and_shift_arrows_switch_tabs() {
+    fn alt_t_opens_a_tab_that_asks_what_to_run_in_it_and_shift_arrows_switch_tabs() {
+        use crate::term::Tab;
         let mut app = test_app();
         screen_text(&mut app);
         assert_eq!(app.claude.tabs.len(), 1, "the pane starts with Claude");
         press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
         press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
-        let Some(Modal::Pick { items, .. }) = &app.modal else {
-            panic!("expected the menu")
-        };
-        assert_eq!(items, &["1 Terminal", "2 Claude Code", "3 Codex"]);
+        assert!(app.modal.is_none(), "the new tab asks, not a popup");
+        assert_eq!((app.claude.tabs.len(), app.claude.active), (2, 1));
+        let screen = screen_text(&mut app);
+        for text in [
+            "2 new",
+            "What should this tab run?",
+            "1 Terminal",
+            "3 Codex",
+        ] {
+            assert!(screen.contains(text), "{text}");
+        }
+        assert!(app.status_line().to_string().contains("Enter or 1-3"));
         press(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
-        assert!(app.modal.is_none(), "a digit picks straight away");
+        assert!(
+            matches!(app.claude.tabs[1], Tab::Run(_)),
+            "a digit starts it in that tab"
+        );
         assert_eq!((app.claude.tabs.len(), app.claude.active), (2, 1));
 
         press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
@@ -2450,11 +3150,92 @@ mod tests {
             assert!(screen.contains(title), "{title}");
         }
 
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
+        let terminal = find_on_screen(&mut app, "1 Terminal");
+        click(&mut app, terminal);
+        assert!(matches!(app.claude.tabs[3], Tab::Run(_)), "a click picks");
+        assert!(screen_text(&mut app).contains("4 terminal"));
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.claude.tabs.len(), 4, "Esc closes the menu's tab");
+
         press(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
-        assert_eq!(app.claude.active, 1);
+        assert_eq!(app.claude.active, 2);
         press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
         press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
         assert_eq!(app.claude.active, 0, "wraps around");
+    }
+
+    #[test]
+    fn f1_lists_every_command_and_runs_the_one_picked() {
+        let mut app = test_app();
+        app.set_focus(Focus::Claude);
+        press(&mut app, KeyCode::F(1), KeyModifiers::NONE);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("expected the commands")
+        };
+        assert_eq!(items.len(), commands::COMMANDS.len());
+        assert!(
+            items
+                .iter()
+                .any(|item| item.contains("Close the focused tab") && item.ends_with("Alt+W"))
+        );
+        type_text(&mut app, "go to the editor");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.modal.is_none());
+        assert_eq!(app.focus, Focus::Editor, "the command ran");
+
+        press(&mut app, KeyCode::F(1), KeyModifiers::NONE);
+        type_text(&mut app, "changes: compare");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(
+            (app.focus, app.left),
+            (Focus::Files, CHANGES),
+            "it went where its key works"
+        );
+    }
+
+    #[test]
+    fn the_footer_shows_the_project_and_its_buttons_run_commands_and_pick_colors() {
+        let (mut app, dir) = app_in("footer");
+        app.branch = Some("feat/x".into());
+        app.upstream = Some((2, 1));
+        app.repo = true;
+        app.status = vec![(" M".into(), dir.join("a.txt"))];
+        let screen = screen_text(&mut app);
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        for text in [
+            name.as_str(),
+            "⎇ feat/x ↑2 ↓1",
+            "● 1 changed",
+            "F1 Commands",
+            "Theme",
+        ] {
+            assert!(screen.contains(text), "{text}");
+        }
+
+        let theme = find_on_screen(&mut app, "Theme ");
+        click(&mut app, theme);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("expected the themes and accents")
+        };
+        assert!(items.contains(&"Theme: Netrunner".to_owned()));
+        assert!(items.contains(&"Accent: Magenta".to_owned()));
+        type_text(&mut app, "netrunner");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.to_terminal, theme::sequence("Netrunner").unwrap());
+        assert!(app.themed, "the terminal's colors go back on quitting");
+        assert_eq!(
+            app.servers.config["theme"], "Netrunner",
+            "and it's remembered"
+        );
+
+        app.modal = None;
+        app.finish(Then::Appearance, format!("Theme: {}", theme::OWN));
+        assert!(!app.themed);
+        assert!(app.to_terminal.ends_with(theme::RESET));
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2507,10 +3288,10 @@ mod tests {
     }
 
     #[test]
-    fn zoom_gives_focused_pane_everything_except_the_status_line() {
+    fn zoom_gives_focused_pane_everything_except_the_status_line_and_footer() {
         let area = Rect::new(0, 0, 100, 40);
         let areas = Areas::compute(area, Some(Focus::Claude), 0.18, 0.4);
-        assert_eq!(areas.claude, Rect::new(0, 0, 100, 39));
+        assert_eq!(areas.claude, Rect::new(0, 0, 100, 38));
         assert!(areas.files.is_empty() && areas.editor.is_empty());
     }
 
@@ -2669,6 +3450,149 @@ mod tests {
         terminal.draw(|frame| app.draw(frame)).unwrap();
         let buffer = terminal.backend().buffer();
         buffer.content().iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn the_changes_tab_picks_files_compares_branches_and_runs_git_actions_once_confirmed() {
+        let (mut app, dir) = app_in("gitactions");
+        let (tx, rx) = mpsc::sync_channel(64);
+        app.tx = tx;
+        let git_in = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        git_in(&["init", "-q", "-b", "main"]);
+        git_in(&["config", "user.name", "t"]);
+        git_in(&["config", "user.email", "t@example.com"]);
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git_in(&["add", "."]);
+        git_in(&["commit", "-qm", "first"]);
+        git_in(&["checkout", "-qb", "side"]);
+        fs::write(dir.join("b.txt"), "b\n").unwrap();
+        git_in(&["add", "."]);
+        git_in(&["commit", "-qm", "add b"]);
+        git_in(&["checkout", "-q", "main"]);
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+        fs::write(dir.join("new.txt"), "n\n").unwrap();
+        app.handle(Event::Git(git::snapshot(&dir, &[])));
+        app.branch = Some("main".into());
+        app.set_left(CHANGES);
+
+        press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+        assert_eq!(app.picked, BTreeSet::from(["a.txt".to_owned()]));
+        assert!(screen_text(&mut app).contains("●  M a.txt"));
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        assert!(app.picked.is_empty(), "a clears a choice");
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        assert_eq!(app.picked.len(), 2, "then picks everything");
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::NONE);
+        assert!(app.modal.is_none(), "nothing to cherry-pick here");
+
+        let button = find_on_screen(&mut app, "b Compare");
+        click(&mut app, button);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("expected the branches")
+        };
+        assert_eq!(items, &[UNCOMMITTED, "main", "side"]);
+        type_text(&mut app, "side");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("expected the bases")
+        };
+        assert_eq!(items, &["main"]);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let screen = screen_text(&mut app);
+        for text in [
+            "side vs main",
+            "Commits (1)",
+            "add b",
+            "Files (1)",
+            "A b.txt",
+            "p Cherry-pick",
+        ] {
+            assert!(screen.contains(text), "{text}");
+        }
+
+        app.changes.selected = 3;
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(
+            app.editor.docs[app.editor.active].title(),
+            "b.txt main...side"
+        );
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Char('g'), KeyModifiers::NONE);
+        let Some(Modal::Confirm { title, .. }) = &app.modal else {
+            panic!("taking a file asks first")
+        };
+        assert!(title.contains("Make b.txt as on side?"), "{title}");
+        press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+        assert!(!dir.join("b.txt").exists(), "no means no");
+
+        app.changes.selected = 1;
+        press(&mut app, KeyCode::Char('p'), KeyModifiers::NONE);
+        let Some(Modal::Confirm { title, .. }) = &app.modal else {
+            panic!("cherry-picking asks first")
+        };
+        assert!(
+            title.starts_with("Cherry-pick ") && title.ends_with(" onto main?"),
+            "{title}"
+        );
+        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| app.modal.is_none());
+        assert!(
+            app.message
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("Cherry-picked")
+        );
+        assert_eq!(git_in(&["log", "-1", "--format=%s"]), "add b\n");
+        assert!(app.compare.is_some(), "still comparing, read again");
+
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(
+            app.compare.is_none(),
+            "Esc goes back to the uncommitted changes"
+        );
+        let plan = changes::Plan {
+            commits: vec![changes::Commit {
+                message: "feat: add a new file".into(),
+                files: vec!["new.txt".into()],
+            }],
+            left_out: vec!["a.txt".into()],
+        };
+        app.handle(Event::CommitPlan(Ok(plan)));
+        assert_eq!(
+            app.editor.docs[app.editor.active].title(),
+            "commits to make"
+        );
+        assert!(
+            matches!(&app.modal, Some(Modal::Confirm { title, .. }) if title == "Make this commit?")
+        );
+        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| app.modal.is_none());
+        assert_eq!(app.message.as_deref(), Some("Made 1 commit."));
+        assert_eq!(
+            git_in(&["log", "-1", "--format=%B"]),
+            "feat: add a new file\n\n"
+        );
+        assert_eq!(git_in(&["status", "--porcelain"]), " M a.txt\n");
+
+        press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+        assert_eq!(app.focus, Focus::Claude, "the review runs in a Claude tab");
+        assert_eq!(
+            (app.claude.tabs.len(), app.claude.active),
+            (2, 1),
+            "next to the tab the pane started with"
+        );
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -3433,6 +4357,18 @@ mod tests {
             app.left = tab;
             draw_all(&mut app);
         }
+        app.repo = true;
+        app.compare = Some(git::Comparison {
+            base: "main".to_owned(),
+            head: "日本語-branch".to_owned(),
+            commits: vec![commit.clone(); 5],
+            files: vec![("M".to_owned(), "a.txt".to_owned())],
+        });
+        app.left = CHANGES;
+        app.claude.new_menu();
+        draw_all(&mut app);
+        app.compare = None;
+        app.left = 0;
         for pane in ['1', '2', '3'] {
             press(&mut app, KeyCode::Char(pane), KeyModifiers::ALT);
             press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);

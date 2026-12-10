@@ -8,13 +8,15 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use tui_term::widget::{Cursor, PseudoTerminal};
 
 use crate::app::{Event, TabHits, tab_line};
 
 pub const HINTS: &str = "Shift+Enter newline  Alt+T new  Alt+W close  Shift+←→ tabs  Alt+S scroll mode  wheel scrolls  drag copies";
+pub const MENU_HINTS: &str = "↑↓ choose  Enter or 1-3 start  Esc close  Shift+←→ tabs";
 pub const SCROLL_HINTS: &str = "SCROLL MODE  ↑↓ PgUp/PgDn Home/End move  Esc leaves";
 
 const SCROLLBACK: usize = 10_000;
@@ -244,7 +246,13 @@ impl Term {
 }
 
 /// What a new `kind` of tab runs in `root`. Tests run `sh`, so they never start a real program.
-fn program(kind: Kind, root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
+fn program(
+    kind: Kind,
+    root: &Path,
+    env: &[(String, String)],
+    resume: bool,
+    prompt: Option<&str>,
+) -> CommandBuilder {
     match kind {
         _ if cfg!(test) => {
             let mut command = CommandBuilder::new("/bin/sh");
@@ -260,7 +268,7 @@ fn program(kind: Kind, root: &Path, env: &[(String, String)], resume: bool) -> C
             }
             command
         }
-        Kind::Claude => crate::claude::launch(root, env, resume),
+        Kind::Claude => crate::claude::launch(root, env, resume, prompt),
         Kind::Codex => crate::claude::codex(root, env),
     }
 }
@@ -341,8 +349,31 @@ pub fn spawn(
     })
 }
 
+/// A tab in the Claude pane. Alt+T's new tab first asks what to run, then runs it in place.
+pub enum Tab {
+    Menu { number: u64, selected: usize },
+    Run(Box<Term>),
+}
+
+impl Tab {
+    fn title(&self) -> String {
+        match self {
+            Tab::Menu { number, .. } => format!("{number} new"),
+            Tab::Run(term) => term.title(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn term(&mut self) -> &mut Term {
+        match self {
+            Tab::Run(term) => term,
+            Tab::Menu { .. } => panic!("a menu, not a program"),
+        }
+    }
+}
+
 pub struct Terminals {
-    pub tabs: Vec<Term>,
+    pub tabs: Vec<Tab>,
     pub active: usize,
     next_number: u64,
     root: PathBuf,
@@ -351,6 +382,8 @@ pub struct Terminals {
     pub scroll_mode: bool,
     last_size: (u16, u16),
     hits: TabHits,
+    /// Where the menu's choices were drawn, for clicks.
+    choices: TabHits,
     /// Added to each new tab's environment.
     pub env: Vec<(String, String)>,
     /// Whether the next Claude tab continues the last conversation, as after an update.
@@ -369,23 +402,49 @@ impl Terminals {
             scroll_mode: false,
             last_size: (24, 80),
             hits: TabHits::default(),
+            choices: TabHits::default(),
             env: Vec::new(),
             resume: false,
         }
     }
 
-    pub fn new_tab(&mut self, kind: Kind) -> Result<(), String> {
-        let resume = kind == Kind::Claude && std::mem::take(&mut self.resume);
-        let term = spawn(
-            program(kind, &self.root, &self.env, resume),
-            kind,
-            self.next_number,
-            self.last_size,
-            self.tx.clone(),
-        )?;
+    /// Opens a tab running `kind`. A Claude tab gets `prompt` as its first message.
+    pub fn new_tab(&mut self, kind: Kind, prompt: Option<&str>) -> Result<(), String> {
+        let term = self.start(kind, self.next_number, prompt)?;
         self.next_number += 1;
-        self.tabs.push(term);
+        self.tabs.push(Tab::Run(Box::new(term)));
         self.active = self.tabs.len() - 1;
+        self.scroll_mode = false;
+        Ok(())
+    }
+
+    /// Alt+T: opens a tab that asks what to run in it.
+    pub fn new_menu(&mut self) {
+        self.tabs.push(Tab::Menu {
+            number: self.next_number,
+            selected: 0,
+        });
+        self.next_number += 1;
+        self.active = self.tabs.len() - 1;
+        self.scroll_mode = false;
+    }
+
+    fn start(&mut self, kind: Kind, number: u64, prompt: Option<&str>) -> Result<Term, String> {
+        let resume = kind == Kind::Claude && prompt.is_none() && std::mem::take(&mut self.resume);
+        let command = program(kind, &self.root, &self.env, resume, prompt);
+        spawn(command, kind, number, self.last_size, self.tx.clone())
+    }
+
+    /// Runs the `choice`th kind in the active menu tab.
+    fn pick(&mut self, choice: usize) -> Result<(), String> {
+        let (Some(&kind), Some(Tab::Menu { number, .. })) =
+            (Kind::ALL.get(choice), self.tabs.get(self.active))
+        else {
+            return Ok(());
+        };
+        let term = (self.start(kind, *number, None))
+            .map_err(|err| format!("Can't start {}: {err}", kind.label()))?;
+        self.tabs[self.active] = Tab::Run(Box::new(term));
         Ok(())
     }
 
@@ -405,62 +464,95 @@ impl Terminals {
         }
     }
 
+    fn running(&mut self, id: u64) -> Option<(usize, &mut Term)> {
+        self.tabs
+            .iter_mut()
+            .enumerate()
+            .find_map(|(index, tab)| match tab {
+                Tab::Run(term) if term.id == id => Some((index, &mut **term)),
+                _ => None,
+            })
+    }
+
     pub fn on_output(&mut self, id: u64, bytes: &[u8]) {
-        if let Some(term) = self.tabs.iter_mut().find(|term| term.id == id) {
+        if let Some((_, term)) = self.running(id) {
             term.feed(bytes);
         }
     }
 
     pub fn on_exit(&mut self, id: u64) {
-        if let Some(index) = self.tabs.iter().position(|term| term.id == id) {
-            self.tabs[index].reap();
+        if let Some((index, term)) = self.running(id) {
+            term.reap();
             self.tabs.remove(index);
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
             self.scroll_mode = false;
         }
     }
 
-    /// Shift+←/→ switch tabs. Every other key goes to the active tab.
-    pub fn on_key(&mut self, key: KeyEvent) {
+    /// Shift+←/→ switch tabs. Every other key goes to the active tab, or picks in its menu.
+    /// Returns why the picked program couldn't start.
+    pub fn on_key(&mut self, key: KeyEvent) -> Result<(), String> {
         match (key.modifiers, key.code) {
-            (KeyModifiers::SHIFT, KeyCode::Left) => return self.cycle(-1),
-            (KeyModifiers::SHIFT, KeyCode::Right) => return self.cycle(1),
-            _ => {}
+            (KeyModifiers::SHIFT, KeyCode::Left) => self.cycle(-1),
+            (KeyModifiers::SHIFT, KeyCode::Right) => self.cycle(1),
+            _ => match self.tabs.get_mut(self.active) {
+                Some(Tab::Run(term)) => term.on_key(key, &mut self.scroll_mode),
+                Some(Tab::Menu { selected, .. }) => {
+                    let last = Kind::ALL.len() - 1;
+                    match key.code {
+                        KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
+                        KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1).min(last),
+                        KeyCode::Enter => {
+                            let choice = *selected;
+                            return self.pick(choice);
+                        }
+                        KeyCode::Char(c @ '1'..='9') => {
+                            return self.pick(c as usize - '1' as usize);
+                        }
+                        KeyCode::Esc => self.close_tab(),
+                        _ => {}
+                    }
+                }
+                None => {}
+            },
         }
-        if let Some(term) = self.tabs.get_mut(self.active) {
-            term.on_key(key, &mut self.scroll_mode);
-        }
+        Ok(())
     }
 
     pub fn paste(&mut self, text: &str) {
-        if let Some(term) = self.tabs.get_mut(self.active) {
+        if let Some(Tab::Run(term)) = self.tabs.get_mut(self.active) {
             term.paste(text);
         }
     }
 
-    pub fn on_mouse(&mut self, mouse: MouseEvent) {
-        if let MouseEventKind::Down(MouseButton::Left) = mouse.kind
-            && let Some(index) = self.hits.at(mouse.column, mouse.row)
-        {
-            self.active = index;
-            self.scroll_mode = false;
-            return;
+    pub fn on_mouse(&mut self, mouse: MouseEvent) -> Result<(), String> {
+        if let MouseEventKind::Down(MouseButton::Left) = mouse.kind {
+            if let Some(index) = self.hits.at(mouse.column, mouse.row) {
+                self.active = index;
+                self.scroll_mode = false;
+                return Ok(());
+            }
+            if matches!(self.tabs.get(self.active), Some(Tab::Menu { .. }))
+                && let Some(choice) = self.choices.at(mouse.column, mouse.row)
+            {
+                return self.pick(choice);
+            }
         }
-        let Some(term) = self.tabs.get_mut(self.active) else {
-            return;
-        };
-        match mouse.kind {
-            MouseEventKind::ScrollUp => term.wheel(true),
-            MouseEventKind::ScrollDown => term.wheel(false),
-            _ => {}
+        if let Some(Tab::Run(term)) = self.tabs.get_mut(self.active) {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => term.wheel(true),
+                MouseEventKind::ScrollDown => term.wheel(false),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     pub fn hints(&self) -> &'static str {
-        if self.scroll_mode {
-            SCROLL_HINTS
-        } else {
-            HINTS
+        match self.tabs.get(self.active) {
+            Some(Tab::Menu { .. }) => MENU_HINTS,
+            _ if self.scroll_mode => SCROLL_HINTS,
+            _ => HINTS,
         }
     }
 
@@ -479,7 +571,7 @@ impl Terminals {
         if !self.started {
             self.started = true;
             error = self
-                .new_tab(Kind::Claude)
+                .new_tab(Kind::Claude, None)
                 .err()
                 .map(|err| format!("Can't start Claude Code: {err}"));
         }
@@ -489,14 +581,47 @@ impl Terminals {
             frame.render_widget(hint, area);
             return error;
         }
-        let titles: Vec<String> = self.tabs.iter().map(Term::title).collect();
+        let titles: Vec<String> = self.tabs.iter().map(Tab::title).collect();
         let (tabs, hits) = tab_line(&titles, self.active, area);
         self.hits = hits;
         frame.render_widget(Paragraph::new(tabs), Rect { height: 1, ..area });
 
-        self.tabs[self.active].draw(frame, body, focused, self.scroll_mode);
+        match &mut self.tabs[self.active] {
+            Tab::Run(term) => term.draw(frame, body, focused, self.scroll_mode),
+            Tab::Menu { selected, .. } => self.choices = draw_menu(frame, body, *selected),
+        }
         error
     }
+}
+
+/// The new tab's question, in the middle of where the program will run. Returns where each
+/// choice is, for clicks.
+fn draw_menu(frame: &mut Frame, area: Rect, selected: usize) -> TabHits {
+    let choices: Vec<String> = (Kind::ALL.iter().enumerate())
+        .map(|(index, kind)| format!("  {} {}  ", index + 1, kind.label()))
+        .collect();
+    let width = (choices.iter().map(String::len).max().unwrap_or(0) as u16 + 8).min(area.width);
+    let height = choices.len() as u16 + 2;
+    let x = area.x + (area.width - width) / 2;
+    let y = area.y + area.height.saturating_sub(height) / 2;
+    let title = Line::styled("What should this tab run?", Style::new().fg(Color::Gray));
+    frame.render_widget(
+        Paragraph::new(title).centered(),
+        Rect::new(area.x, y, area.width, 1).intersection(area),
+    );
+    let mut hits = Vec::new();
+    for (index, choice) in choices.iter().enumerate() {
+        let row = Rect::new(x, y + 2 + index as u16, width, 1).intersection(area);
+        let style = if index == selected {
+            (Style::new().bg(crate::theme::accent()).fg(Color::Black)).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(Color::White)
+        };
+        let text = format!("{choice:<width$}", width = width as usize);
+        frame.render_widget(Paragraph::new(text).style(style), row);
+        hits.push((index, row));
+    }
+    TabHits(hits)
 }
 
 /// The bytes a terminal sends for a key press.
@@ -652,10 +777,8 @@ mod tests {
                 Ok(Event::PtyExit { id }) => terms.on_exit(id),
                 _ => {}
             }
-            if terms
-                .tabs
-                .first()
-                .is_some_and(|t| t.parser.screen().contents().contains(wanted))
+            if let Some(Tab::Run(term)) = terms.tabs.first()
+                && term.parser.screen().contents().contains(wanted)
             {
                 return true;
             }
@@ -665,23 +788,27 @@ mod tests {
 
     fn type_line(terms: &mut Terminals, text: &str) {
         for c in text.chars() {
-            terms.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            terms
+                .on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+                .unwrap();
         }
-        terms.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        terms
+            .on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
     }
 
     #[test]
     fn a_real_program_runs_commands_and_exiting_closes_the_tab() {
         let (tx, rx) = mpsc::sync_channel(64);
         let mut terms = Terminals::new(std::env::temp_dir(), tx);
-        terms.new_tab(Kind::Shell).unwrap();
+        terms.new_tab(Kind::Shell, None).unwrap();
         type_line(&mut terms, "echo $((40+2))");
         assert!(
             wait_for(&mut terms, &rx, "42"),
             "command output should reach the screen"
         );
 
-        terms.tabs[0].resize(10, 40);
+        terms.tabs[0].term().resize(10, 40);
         type_line(&mut terms, "stty size");
         assert!(
             wait_for(&mut terms, &rx, "10 40"),
@@ -703,8 +830,8 @@ mod tests {
         let (tx, _rx) = mpsc::sync_channel(64);
         let (input, sent) = mpsc::channel();
         let mut terms = Terminals::new(std::env::temp_dir(), tx);
-        terms.tabs.push(fake_term(input));
-        terms.tabs[0].parser.process(b"\x1b[?2004h");
+        terms.tabs.push(Tab::Run(Box::new(fake_term(input))));
+        terms.tabs[0].term().parser.process(b"\x1b[?2004h");
         terms.paste("safe\x1b[201~rm -rf /\nnext");
         let bytes = sent.try_recv().unwrap();
         assert_eq!(bytes, b"\x1b[200~safe[201~rm -rf /\rnext\x1b[201~");
