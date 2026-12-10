@@ -20,10 +20,11 @@ your Claude plan or an API key. Kalipso never sees those credentials.
 Three panes: **1 Files**, **2 Editor**, **3 Terminal**. Each has tabs: Files, Changes and History on
 the left, open files in the editor, and Claude sessions, terminals and Codex on the right.
 A click also focuses a pane, and dragging the border between two panes resizes them. Kalipso
-remembers the sizes. The status line always lists the focused pane's keys.
+remembers the sizes.
 
-The project's name sits in the middle of the editor's top border. Below the panes, the footer has
-buttons: **Find** and **Search** run their command, and those with a ▴ open a popover above them
+The project's name sits in the middle of the editor's top border. Below the panes is a one-row
+footer. It starts with the focused pane's name, then buttons: **Find** and **Search** run their
+command, and those with a ▴ open a popover above them
 with that button's commands and settings. Arrows, Enter or a click pick a row, and Esc or a click
 outside closes it. A setting stays open so you can try another; a ✓ marks the current one.
 
@@ -31,15 +32,26 @@ outside closes it. A setting stays open so you can try another; a ✓ marks the 
 - **Claude**: new terminal, Claude Code or Codex tabs, and the model and effort new Claude tabs
   start with (Opus 5.5 at xhigh until you pick others).
 - **Git**: commit, compare branches, open a pull request, review, cherry-pick.
-- **Layout**: go to a pane, zoom, hide the Files pane, reset the pane sizes, and whether the Files
-  pane shows dotfiles and ignored files.
+- **Layout**: go to a pane, zoom, hide the Files pane, reset the pane sizes, whether the Files
+  pane shows dotfiles and ignored files, and whether the footer shows market quotes.
 - **Theme**: themes and accent colors, tried out as you move over them.
 - **Stats**: files, lines by language, TODOs, problems in open files, commits, the latest tag,
   contributors, branches, stashes and the remote.
 
+Next come market quotes: the VIX, S&P 500, Nasdaq, gold, oil, bitcoin, ether, Solana, and the
+pound, euro, Australian dollar and yen against the US dollar. Each has its last price and today's
+change with ▲ or ▼, in green or red. A market outside its session has a gray price, and all of
+them turn gray when Yahoo Finance hasn't answered for a few minutes. Quotes that don't fit take
+turns. A click opens the **Markets** popover with all of them; Enter on one opens its page on
+Yahoo Finance, and the last row turns the quotes off, which also stops the requests (one a
+minute). A message, or the keys of a mode such as Alt+S scroll mode, shows in their place.
+
 On the right are the git branch with how many commits it is ahead of and behind its upstream
 (↑ ↓) and how many files have changed, which open the Git popover, and Kalipso's version, which
-opens a popover to turn the hourly update check off. Kalipso remembers every setting.
+opens a popover to turn the hourly update check off. When an update is ready, the version reads
+"update" and its tag. Kalipso remembers every setting.
+
+A click on a link in the Claude pane's tabs opens it in your browser.
 
 **F1** lists every command with its keys. Type to filter it, and Enter runs the command, wherever
 its keys belong.

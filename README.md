@@ -60,7 +60,7 @@ say yes, so there's nothing to run again.
 
 ## Highlights
 
-- **Three panes** with tabs: files, editor and Claude, driven by Alt keys and the mouse. F1 lists every command with its keys, and the footer's buttons open popovers with their commands and settings (keys, Claude's model and effort, git, layout, theme, project stats), next to the project's branch and state.
+- **Three panes** with tabs: files, editor and Claude, driven by Alt keys and the mouse. F1 lists every command with its keys, and the footer's buttons open popovers with their commands and settings (keys, Claude's model and effort, git, layout, theme, project stats), next to live market quotes and the project's branch and state.
 - **Ten themes and an accent color**, the Kalipso window's own, that work in any terminal that takes color changes.
 - **Claude Code on the right**, started as Opus 5.5 at xhigh effort, in tabs. `!` runs shell commands, and everything else is Claude Code's own.
 - **Claude sees the editor**: the open file and selection, Alt+K to mention them, and its edits shown as diffs you accept with Ctrl+S.
