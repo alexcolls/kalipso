@@ -250,6 +250,7 @@ fn program(
     kind: Kind,
     root: &Path,
     env: &[(String, String)],
+    claude: (&str, &str),
     resume: bool,
     prompt: Option<&str>,
 ) -> CommandBuilder {
@@ -268,7 +269,7 @@ fn program(
             }
             command
         }
-        Kind::Claude => crate::claude::launch(root, env, resume, prompt),
+        Kind::Claude => crate::claude::launch(root, env, claude, resume, prompt),
         Kind::Codex => crate::claude::codex(root, env),
     }
 }
@@ -388,6 +389,9 @@ pub struct Terminals {
     pub env: Vec<(String, String)>,
     /// Whether the next Claude tab continues the last conversation, as after an update.
     pub resume: bool,
+    /// The model and effort new Claude tabs start with.
+    pub model: String,
+    pub effort: String,
 }
 
 impl Terminals {
@@ -405,6 +409,8 @@ impl Terminals {
             choices: TabHits::default(),
             env: Vec::new(),
             resume: false,
+            model: crate::claude::DEFAULT.0.to_owned(),
+            effort: crate::claude::DEFAULT.1.to_owned(),
         }
     }
 
@@ -431,7 +437,8 @@ impl Terminals {
 
     fn start(&mut self, kind: Kind, number: u64, prompt: Option<&str>) -> Result<Term, String> {
         let resume = kind == Kind::Claude && prompt.is_none() && std::mem::take(&mut self.resume);
-        let command = program(kind, &self.root, &self.env, resume, prompt);
+        let claude = (self.model.as_str(), self.effort.as_str());
+        let command = program(kind, &self.root, &self.env, claude, resume, prompt);
         spawn(command, kind, number, self.last_size, self.tx.clone())
     }
 
