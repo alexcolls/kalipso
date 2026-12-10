@@ -6,6 +6,7 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::time::Duration;
@@ -21,12 +22,17 @@ const APP_VAR: &str = "KALIPSO_APP";
 /// Set on a reopened Kalipso whose Claude had a conversation open, to continue it.
 pub const CONTINUE_VAR: &str = "KALIPSO_CONTINUE";
 
+/// Whether to look for updates, a setting in the footer's Kalipso popover.
+pub static ENABLED: AtomicBool = AtomicBool::new(true);
+
 /// Sends `Event::Update` with the latest release's tag while it's newer than this build: now,
-/// then every hour.
+/// then every hour, unless [`ENABLED`] is off.
 pub fn watch(tx: SyncSender<Event>) {
     thread::spawn(move || {
         loop {
-            if let Some(tag) = latest().filter(|tag| newer(tag, env!("CARGO_PKG_VERSION"))) {
+            if ENABLED.load(Ordering::Relaxed)
+                && let Some(tag) = latest().filter(|tag| newer(tag, env!("CARGO_PKG_VERSION")))
+            {
                 let _ = tx.send(Event::Update(tag));
             }
             thread::sleep(EVERY);

@@ -47,7 +47,7 @@ pub struct FileTree {
     top: usize,
     /// Whether the next draw scrolls the selection into view. The wheel turns it off.
     follow: bool,
-    show_hidden: bool,
+    pub show_hidden: bool,
     /// Nerd Font icons before each name.
     icons: bool,
     /// The file the editor shows, drawn on a gray background.

@@ -7,8 +7,17 @@ use std::path::Path;
 
 use portable_pty::CommandBuilder;
 
-/// How each tab starts it. `/model` and `/effort` change these within a session.
-const ARGS: [&str; 4] = ["--model", "claude-opus-5-5", "--effort", "xhigh"];
+/// The models and efforts a new Claude tab can start with, chosen in the footer's Claude popover.
+/// `/model` and `/effort` change them within a session.
+pub const MODELS: [&str; 4] = [
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+];
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// The model and effort until the user picks others.
+pub const DEFAULT: (&str, &str) = ("claude-opus-5-5", "xhigh");
 const INSTALL: &str = "curl -fsSL https://claude.ai/install.sh | bash";
 const CODEX_INSTALL: &str = "npm install -g @openai/codex";
 
@@ -44,16 +53,18 @@ sh -c "$install" && start "$@"
 printf "\n%s didn't install. Press Enter to close this tab.\n" "$name"
 read -r _"#;
 
-/// The command for a Claude tab in `root`, with `env` added to what it inherits. With `resume`,
-/// it continues the last conversation there. A `prompt` is sent as the first message.
+/// The command for a Claude tab in `root`, with `env` added to what it inherits, running
+/// `model` at `effort`. With `resume`, it continues the last conversation there. A `prompt` is
+/// sent as the first message.
 pub fn launch(
     root: &Path,
     env: &[(String, String)],
+    (model, effort): (&str, &str),
     resume: bool,
     prompt: Option<&str>,
 ) -> CommandBuilder {
     let mut command = command("claude", "Claude Code", INSTALL, root, env);
-    command.args(ARGS);
+    command.args(["--model", model, "--effort", effort]);
     if resume {
         command.arg("--continue");
     }
@@ -159,7 +170,7 @@ mod tests {
     }
 
     fn run_claude(home: &Path, shell: &str, path: &str) -> (Term, mpsc::Receiver<Event>) {
-        start(launch(home, &env(home, shell, path), false, None))
+        start(launch(home, &env(home, shell, path), DEFAULT, false, None))
     }
 
     /// Types `text` and presses Enter.
@@ -322,12 +333,22 @@ mod tests {
         fs::write(saved.join("4f1c.jsonl"), "{}\n").unwrap();
         assert!(has_conversation(&claude, root));
 
-        let argv = |resume| launch(root, &[], resume, None).get_argv().clone();
+        let argv = |resume| launch(root, &[], DEFAULT, resume, None).get_argv().clone();
         assert_eq!(argv(true).last().unwrap(), "--continue");
         assert!(!argv(false).iter().any(|arg| arg == "--continue"));
-        let asked = launch(root, &[], false, Some("Review it"))
+        let asked = launch(root, &[], DEFAULT, false, Some("Review it"))
             .get_argv()
             .clone();
+        let words = |command: CommandBuilder| -> String {
+            let argv = command.get_argv().iter().map(|arg| arg.to_string_lossy());
+            argv.collect::<Vec<_>>().join(" ")
+        };
+        assert!(
+            words(launch(root, &[], DEFAULT, false, None))
+                .contains("--model claude-opus-5-5 --effort xhigh")
+        );
+        let picked = launch(root, &[], ("claude-sonnet-5-5", "high"), false, None);
+        assert!(words(picked).contains("--model claude-sonnet-5-5 --effort high"));
         assert_eq!(
             asked.last().unwrap(),
             "Review it",

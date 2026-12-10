@@ -22,17 +22,31 @@ the left, open files in the editor, and Claude sessions, terminals and Codex on 
 A click also focuses a pane, and dragging the border between two panes resizes them. Kalipso
 remembers the sizes. The status line always lists the focused pane's keys.
 
-Below it, the footer has buttons for frequent commands (**F1 Commands**, Find, Search, Terminal,
-Commit, PR, Review and Theme), and on the right the project's name, its git branch with how many
-commits it is ahead of and behind its upstream (↑ ↓), how many files have changed, and Kalipso's
-version.
+The project's name sits in the middle of the editor's top border. Below the panes, the footer has
+buttons: **Find** and **Search** run their command, and those with a ▴ open a popover above them
+with that button's commands and settings. Arrows, Enter or a click pick a row, and Esc or a click
+outside closes it. A setting stays open so you can try another; a ✓ marks the current one.
+
+- **Keys**: the focused pane's keys. Enter runs one.
+- **Claude**: new terminal, Claude Code or Codex tabs, and the model and effort new Claude tabs
+  start with (Opus 5.5 at xhigh until you pick others).
+- **Git**: commit, compare branches, open a pull request, review, cherry-pick.
+- **Layout**: go to a pane, zoom, hide the Files pane, reset the pane sizes, and whether the Files
+  pane shows dotfiles and ignored files.
+- **Theme**: themes and accent colors, tried out as you move over them.
+- **Stats**: files, lines by language, TODOs, problems in open files, commits, the latest tag,
+  contributors, branches, stashes and the remote.
+
+On the right are the git branch with how many commits it is ahead of and behind its upstream
+(↑ ↓) and how many files have changed, which open the Git popover, and Kalipso's version, which
+opens a popover to turn the hourly update check off. Kalipso remembers every setting.
 
 **F1** lists every command with its keys. Type to filter it, and Enter runs the command, wherever
 its keys belong.
 
 ## Themes
 
-The footer's **Theme** button, or "Change the theme or the accent color" in F1, picks one of the
+The footer's **Theme** popover, or "Change the theme or the accent color" in F1, picks one of the
 Kalipso window's ten themes, or your terminal's own colors, and an accent color for the focused pane
 and the selection. Themes set the terminal's own colors, so they work in most terminals and color
 Claude Code and shells too. Kalipso remembers both, and gives the terminal its own colors back when
