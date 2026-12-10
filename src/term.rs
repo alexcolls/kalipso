@@ -101,6 +101,8 @@ pub struct Term {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     size: (u16, u16),
+    /// The screen's top-left cell on the last draw, to place mouse reports.
+    origin: (u16, u16),
 }
 
 impl Drop for Term {
@@ -184,8 +186,29 @@ impl Term {
         self.send(bytes.into_bytes());
     }
 
-    pub fn wheel(&mut self, up: bool) {
-        if self.parser.screen().alternate_screen() {
+    /// The wheel at `column`, `row` of the window.
+    pub fn wheel(&mut self, up: bool, column: u16, row: u16) {
+        let screen = self.parser.screen();
+        if screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None {
+            // Programs that read the mouse, like Claude Code, scroll themselves.
+            let button = if up { 64 } else { 65 };
+            let x = column.saturating_sub(self.origin.0) + 1;
+            let y = row.saturating_sub(self.origin.1) + 1;
+            let report = match screen.mouse_protocol_encoding() {
+                vt100::MouseProtocolEncoding::Sgr => {
+                    format!("\x1b[<{button};{x};{y}M").into_bytes()
+                }
+                vt100::MouseProtocolEncoding::Utf8 => {
+                    let field = |v: u16| char::from_u32(32 + v as u32).unwrap_or(' ');
+                    format!("\x1b[M{}{}{}", field(button), field(x), field(y)).into_bytes()
+                }
+                vt100::MouseProtocolEncoding::Default => {
+                    let field = |v: u16| (32 + v).min(255) as u8;
+                    [b'\x1b', b'[', b'M', field(button), field(x), field(y)].to_vec()
+                }
+            };
+            self.send(report);
+        } else if screen.alternate_screen() {
             // Full-screen programs like less have no scrollback, so the wheel moves them instead.
             let code = if up { KeyCode::Up } else { KeyCode::Down };
             let arrow = key_to_bytes(
@@ -201,6 +224,7 @@ impl Term {
     /// Draws the screen into `area`, sized to fit it.
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool, scroll_mode: bool) {
         self.resize(area.height, area.width);
+        self.origin = (area.x, area.y);
         let screen = self.parser.screen();
         // The widget draws its own cursor block. The real one looks right in every terminal.
         let mut hidden = Cursor::default();
@@ -346,6 +370,7 @@ pub fn spawn(
         master: pair.master,
         child,
         size,
+        origin: (0, 0),
     })
 }
 
@@ -540,8 +565,8 @@ impl Terminals {
         }
         if let Some(Tab::Run(term)) = self.tabs.get_mut(self.active) {
             match mouse.kind {
-                MouseEventKind::ScrollUp => term.wheel(true),
-                MouseEventKind::ScrollDown => term.wheel(false),
+                MouseEventKind::ScrollUp => term.wheel(true, mouse.column, mouse.row),
+                MouseEventKind::ScrollDown => term.wheel(false, mouse.column, mouse.row),
                 _ => {}
             }
         }
@@ -852,6 +877,30 @@ mod tests {
             master: pair.master,
             child,
             size: (24, 80),
+            origin: (0, 0),
         }
     }
+
+    #[test]
+    fn the_wheel_reaches_programs_that_read_the_mouse() {
+        let (input, sent) = mpsc::channel();
+        let mut term = fake_term(input);
+        term.origin = (10, 2);
+        // Claude Code's full-screen mode: SGR reports, 1-based within the pane.
+        term.parser.process(b"\x1b[?1049h\x1b[?1002h\x1b[?1006h");
+        term.wheel(true, 14, 7);
+        assert_eq!(sent.try_recv().unwrap(), b"\x1b[<64;5;6M");
+        term.wheel(false, 10, 2);
+        assert_eq!(sent.try_recv().unwrap(), b"\x1b[<65;1;1M");
+
+        term.parser.process(b"\x1b[?1006l");
+        term.wheel(true, 14, 7);
+        assert_eq!(sent.try_recv().unwrap(), b"\x1b[M`%&");
+
+        // Without the mouse, a full-screen program gets arrows instead.
+        term.parser.process(b"\x1b[?1002l");
+        term.wheel(true, 14, 7);
+        assert_eq!(sent.try_recv().unwrap(), b"\x1b[A\x1b[A\x1b[A");
+    }
+
 }
