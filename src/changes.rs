@@ -587,16 +587,19 @@ Commits, oldest first:\n{log}\n\nDiff:\n{diff}"
 /// What the review agent is asked, for the chosen uncommitted files or a branch comparison.
 pub fn review_prompt(files: &[String], compare: Option<(&str, &str)>) -> String {
     let scope = match compare {
-        Some((base, head)) => format!(
-            "the changes on `{head}` that aren't on `{base}`: read them with `git log {base}..{head}` \
-and `git diff {base}...{head}`"
-        ),
+        Some((base, head)) => {
+            let (b, h) = (shell_word(base), shell_word(head));
+            format!(
+                "the changes on `{head}` that aren't on `{base}`: read them with `git log {b}..{h}` \
+and `git diff {b}...{h}`"
+            )
+        }
         None if files.is_empty() => {
             "all the uncommitted changes: read them with `git status` and `git diff HEAD`"
                 .to_owned()
         }
         None => {
-            let quoted: Vec<String> = files.iter().map(|f| format!("'{f}'")).collect();
+            let quoted: Vec<String> = files.iter().map(|f| shell_word(f)).collect();
             format!(
                 "the uncommitted changes in {}: read them with `git diff HEAD -- {}`, and read \
 untracked files whole",
@@ -611,6 +614,16 @@ cases, security problems, and improvements or simplifications. Report each findi
 file:line, what is wrong, why it matters and a suggested fix, most severe first, and say so if \
 you find nothing worth changing. Don't change any files until I ask."
     )
+}
+
+/// `text` as one shell word for a command Claude runs, in single quotes unless it's plainly safe.
+/// Branch and file names can hold `$(...)`, `;` or quotes.
+fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._/-".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_owned();
+    }
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
@@ -800,6 +813,15 @@ mod tests {
         assert_eq!(on_remote("feat/x", &remotes), "feat/x");
         assert!(review_prompt(&strings(&["a b.rs"]), None).contains("git diff HEAD -- 'a b.rs'"));
         assert!(review_prompt(&[], Some(("dev", "feat"))).contains("git diff dev...feat"));
+        // Names are shell words, whatever they hold.
+        let prompt = review_prompt(&[], Some(("dev", "x$(rm -rf ~)")));
+        assert!(prompt.contains("`git log dev..'x$(rm -rf ~)'`"), "{prompt}");
+        assert!(review_prompt(&[], Some(("abc^", "abc"))).contains("git diff 'abc^'...abc"));
+        let prompt = review_prompt(&strings(&["it's.rs"]), None);
+        assert!(
+            prompt.contains(r"git diff HEAD -- 'it'\''s.rs'"),
+            "{prompt}"
+        );
     }
 
     #[test]
