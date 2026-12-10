@@ -9,15 +9,18 @@ mod graph;
 mod ide;
 mod lsp;
 mod market;
+mod modal;
 mod search;
 mod stats;
 mod term;
 mod theme;
+mod ui;
 mod update;
 
 use std::io::{self, IsTerminal, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -62,14 +65,19 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
-    // ratatui's own hook restores raw mode and the alternate screen, then calls this one.
-    let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let _ = release_terminal();
-        hook(info);
-    }));
-
     let result = ratatui::run(|terminal| {
+        // Wraps ratatui's hook, which leaves raw mode and the alternate screen. Only the main
+        // thread's panic ends the app: another thread's would leave it running on a torn-down
+        // screen. ponytail: that thread dies without a word; log it to a file if one ever needs
+        // debugging. And this runs first, while still on the alternate screen, whose keyboard
+        // flags are its own.
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if thread::current().name() == Some("main") {
+                let _ = release_terminal();
+                hook(info);
+            }
+        }));
         execute!(
             stdout(),
             EnableMouseCapture,
@@ -102,7 +110,13 @@ fn main() -> ExitCode {
     }
 }
 
+/// Whether a theme's colors are on the terminal, for `release_terminal` to put its own back.
+static THEMED: AtomicBool = AtomicBool::new(false);
+
 fn release_terminal() -> io::Result<()> {
+    if THEMED.load(Ordering::Relaxed) {
+        execute!(stdout(), Print(theme::RESET))?;
+    }
     // Popping with nothing pushed is ignored, so this is safe either way.
     execute!(
         stdout(),
@@ -167,17 +181,13 @@ fn run(
         }
         if !app.to_terminal.is_empty() {
             execute!(stdout(), Print(std::mem::take(&mut app.to_terminal)))?;
+            THEMED.store(app.themed, Ordering::Relaxed);
         }
         if app.needs_draw && Instant::now() >= next_frame {
             terminal.draw(|frame| app.draw(frame))?;
             app.needs_draw = false;
             next_frame = Instant::now() + FRAME;
         }
-    }
-    // ponytail: a panic leaves a theme's colors in place. Reset them in `release_terminal` if
-    // that ever matters.
-    if app.themed {
-        execute!(stdout(), Print(theme::RESET))?;
     }
     Ok(app.reopen)
 }

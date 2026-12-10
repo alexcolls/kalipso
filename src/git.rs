@@ -20,6 +20,9 @@ pub enum Change {
 
 pub struct Snapshot {
     pub head: Option<String>,
+    /// Every branch, tag and remote ref with its commit, to notice when any moves, as when an
+    /// agent commits in another worktree, makes a tag or fetches.
+    pub refs: String,
     pub changes: HashMap<PathBuf, Change>,
     /// Requested files as they are at HEAD. `None` if a file isn't in HEAD or isn't text.
     pub bases: Vec<(PathBuf, Option<String>)>,
@@ -118,6 +121,9 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
     let top = text_line(output(git(root).args(["rev-parse", "--show-toplevel"]))?)?;
     let top = Path::new(&top).canonicalize().ok()?;
     let head = output(git(root).args(["rev-parse", "--verify", "-q", "HEAD"])).and_then(text_line);
+    let refs = output(git(root).args(["for-each-ref", "--format=%(objectname) %(refname)"]))
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
     let overrides = filter_overrides(root)?;
     let status = output(git(root).args(&overrides).args([
         "status",
@@ -150,6 +156,7 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
     }
     Some(Snapshot {
         head,
+        refs,
         changes,
         bases,
         status,

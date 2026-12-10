@@ -297,7 +297,7 @@ key Enter; gone "Enter closes the Codex tab" "Codex isn't installed"
 
 # --- end of scenario: quitting must hand back a working terminal.
 "${T[@]}" set-option -t kalipso remain-on-exit on >/dev/null
-key C-q; expect "Ctrl+Q asks while Claude is open" "Claude will be stopped. Quit?"
+key C-q; expect "Ctrl+Q asks while a tab is open" "Terminal will be closed. Quit?"
 key y
 for i in $(seq 50); do
     [ -s "$CONFIG/exit-status" ] && break

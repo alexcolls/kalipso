@@ -4,7 +4,7 @@
 
 | Path | Contents |
 |---|---|
-| `src/` | kalipso-cli: `app` (UI and key handling), `editor`, `files`, `git`, `lsp`, `term` (the Claude pane: PTY and VT emulation), `claude` (finds, installs and starts Claude Code and Codex), `ide` (Claude Code's IDE protocol), `search` (project search), `update` (release check, installer and reopening), `main` |
+| `src/` | kalipso-cli: `app` (UI and key handling; its tests in `app/tests.rs`), `modal` (popups and popovers), `ui` (tab and button rows), `commands` (every command and its keys, for F1 and the footer), `editor`, `files`, `git`, `changes` (the Changes and History tabs' git actions), `graph` (the History tab's branch graph), `lsp`, `term` (the terminal pane: PTY and VT emulation), `claude` (finds, installs and starts Claude Code and Codex), `ide` (Claude Code's IDE protocol), `search` (project search), `stats` (the Stats popover), `market` (the footer's quotes), `theme` (terminal themes and the accent), `update` (release check, installer and reopening), `main` |
 | `desktop/` | The Kalipso program: bundle script, WezTerm config (`kalipso.lua`), launcher |
 | `tests/` | End-to-end and installer tests, plus a mock language server |
 | `install.sh`, `install.ps1`, `install-cli.sh` | Installers |
