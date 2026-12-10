@@ -3480,19 +3480,16 @@ impl App {
         if let Some(message) = &self.message {
             return Some(Line::styled(message.clone(), Style::new().fg(theme::NOTE)));
         }
+        // A mode's keys. The usual ones are in the Keys popover.
         let hints = match self.focus {
-            Focus::Files if self.left == CHANGES && self.compare.is_some() => files::COMPARE_HINTS,
-            Focus::Files => return None,
+            Focus::Files if self.left == CHANGES && self.compare.is_some() => {
+                Some(files::COMPARE_HINTS)
+            }
+            Focus::Files => None,
             Focus::Editor => self.editor.hints(),
             Focus::Claude => self.claude.hints(),
-        };
-        let modes = [
-            files::COMPARE_HINTS,
-            editor::PROPOSAL_HINTS,
-            term::MENU_HINTS,
-            term::SCROLL_HINTS,
-        ];
-        (modes.contains(&hints)).then(|| Line::styled(hints, Style::new().fg(theme::MUTED)))
+        }?;
+        Some(Line::styled(hints, Style::new().fg(theme::MUTED)))
     }
 
     /// The market quotes that fit in `width`: a gray label, the price, and today's change in
