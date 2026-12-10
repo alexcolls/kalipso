@@ -324,6 +324,19 @@ pub enum Then {
     Commit(changes::Plan),
     OpenPr(changes::PrDraft),
     CherryPick(String),
+    /// The History tab's `c`: the picked branch, or the commit on no branch.
+    Checkout,
+    /// A new branch, then a tag, at this commit.
+    Branch(String),
+    Tag(String),
+    Revert {
+        hash: String,
+        merge: bool,
+    },
+    /// How to reset the current branch to this commit. Hard asks again, with `HardReset`.
+    ResetMode(String),
+    HardReset(String),
+    FindCommit,
     TakeFile {
         branch: String,
         path: String,
@@ -579,7 +592,7 @@ pub struct App {
     picked: BTreeSet<String>,
     /// The last `git status`, to redraw the Changes tab without asking git again.
     status: Vec<(String, PathBuf)>,
-    /// The Changes tab's buttons from the last draw.
+    /// The Changes or History tab's buttons from the last draw.
     actions: TabHits,
     pub history: files::List,
     /// The commits the History tab shows, in its order.
@@ -588,6 +601,8 @@ pub struct App {
     history_all: bool,
     /// How many commits the History tab reads. Reaching the last one reads more.
     history_limit: usize,
+    /// What `/` in the History tab last looked for, for `n`.
+    history_find: String,
     /// Whether to read the history again when the read under way ends.
     history_again: bool,
     /// The columns the History tab's graph was cut to, a third of the tab, when its rows were
@@ -660,6 +675,7 @@ impl App {
             history_commits: Vec::new(),
             history_all: true,
             history_limit: HISTORY_PAGE,
+            history_find: String::new(),
             history_again: false,
             history_graph: 0,
             editor: Editor::default(),
@@ -1633,12 +1649,92 @@ impl App {
             (CHANGES, KeyCode::Char('g')) => self.take_file_prompt(),
             (HISTORY, KeyCode::Enter) => self.open_commit(),
             (HISTORY, KeyCode::Char('R')) => self.load_history(),
-            (HISTORY, KeyCode::Char('p')) => {
-                if let Some(hash) = self.history.selected_key().map(str::to_owned) {
-                    self.cherry_pick_prompt(hash);
-                }
+            (HISTORY, KeyCode::Char('a')) => {
+                self.history_all = !self.history_all;
+                self.load_history();
             }
+            (HISTORY, KeyCode::Char('/')) => {
+                let query = &self.history_find;
+                self.modal = Some(Modal::input("Find a commit", query, Then::FindCommit));
+            }
+            (HISTORY, KeyCode::Char('n')) => self.find_commit(),
+            (HISTORY, code) => self.history_action(code),
             _ => {}
+        }
+    }
+
+    /// The History tab's actions on the selected commit.
+    fn history_action(&mut self, code: KeyCode) {
+        let Some(commit) = self.selected_commit().cloned() else {
+            return;
+        };
+        let short = commit.short.clone();
+        let onto = self.branch.clone().unwrap_or_else(|| "HEAD".into());
+        self.modal = Some(match code {
+            KeyCode::Char('p') => return self.cherry_pick_prompt(short),
+            KeyCode::Char('r') => {
+                let prompt = changes::review_prompt(&[], Some((&format!("{short}^"), &short)));
+                return self.ask_claude(&prompt);
+            }
+            KeyCode::Char('y') => {
+                self.message = Some(format!("Copied {}.", commit.hash));
+                return self.copy(commit.hash);
+            }
+            KeyCode::Char('c') => {
+                let mut items: Vec<String> = (commit.refs.iter())
+                    .filter_map(|name| match name {
+                        Ref::Head(Some(branch)) | Ref::Branch(branch) => Some(branch.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                items.extend(commit.refs.iter().filter_map(|name| match name {
+                    Ref::Remote(remote) => Some(format!("{remote} (track)")),
+                    _ => None,
+                }));
+                items.push(format!("{short} (detached)"));
+                Modal::pick(format!("Check out {short}"), items, Then::Checkout)
+            }
+            KeyCode::Char('b') => {
+                Modal::input(format!("New branch at {short}"), "", Then::Branch(short))
+            }
+            KeyCode::Char('t') => Modal::input(format!("Tag {short} as"), "", Then::Tag(short)),
+            KeyCode::Char('v') => Modal::Confirm {
+                title: format!("Revert {short} on {onto}? A new commit undoes it."),
+                then: Then::Revert {
+                    hash: short,
+                    merge: commit.parents.len() > 1,
+                },
+            },
+            KeyCode::Char('x') => Modal::pick(
+                format!("Reset {onto} to {short}"),
+                RESETS.map(str::to_owned).to_vec(),
+                Then::ResetMode(short),
+            ),
+            _ => return,
+        });
+    }
+
+    /// Selects the next commit, after the selected one and around, whose hash, refs, subject,
+    /// message or author has what `/` looked for, ignoring case.
+    fn find_commit(&mut self) {
+        let query = self.history_find.to_lowercase();
+        if query.is_empty() {
+            return;
+        }
+        let count = self.history_commits.len();
+        let start = self.history.selected;
+        let found = (1..=count).map(|step| (start + step) % count).find(|&i| {
+            let commit = &self.history_commits[i];
+            let refs = commit.refs.iter().map(Ref::label);
+            [&commit.hash, &commit.subject, &commit.body, &commit.author]
+                .into_iter()
+                .cloned()
+                .chain(refs)
+                .any(|text| text.to_lowercase().contains(&query))
+        });
+        match found {
+            Some(index) => self.history.selected = index,
+            None => self.message = Some(format!("No commit has {}.", self.history_find)),
         }
     }
 
@@ -1728,7 +1824,9 @@ impl App {
         self.stop_waiting();
         self.message = Some(result.unwrap_or_else(|err| err));
         self.recompare();
-        self.check_git(); // Which reloads the history if HEAD moved.
+        // Which reloads the history, as it has new commits or names.
+        self.history_head = None;
+        self.check_git();
         self.needs_draw = true;
     }
 
@@ -1887,16 +1985,33 @@ impl App {
             Some(c) => changes::review_prompt(&[], Some((&c.base, &c.head))),
             None => changes::review_prompt(&picked, None),
         };
-        match self.claude.new_tab(Kind::Claude, Some(&prompt)) {
+        self.ask_claude(&prompt);
+    }
+
+    /// Opens a Claude tab that starts on `prompt`.
+    fn ask_claude(&mut self, prompt: &str) {
+        match self.claude.new_tab(Kind::Claude, Some(prompt)) {
             Ok(()) => self.set_focus(Focus::Claude),
             Err(err) => self.message = Some(format!("Can't start Claude Code: {err}")),
         }
     }
 
-    /// The Changes tab's buttons, each with the key it presses.
-    fn change_actions(&self) -> &'static [(&'static str, KeyCode)] {
+    /// The Changes or History tab's buttons, each with the key it presses.
+    fn left_actions(&self) -> &'static [(&'static str, KeyCode)] {
         use KeyCode::Char;
-        if self.compare.is_some() {
+        if self.left == HISTORY {
+            &[
+                ("c Checkout", Char('c')),
+                ("b Branch", Char('b')),
+                ("t Tag", Char('t')),
+                ("p Pick", Char('p')),
+                ("v Revert", Char('v')),
+                ("x Reset", Char('x')),
+                ("r Review", Char('r')),
+                ("/ Find", Char('/')),
+                ("a All", Char('a')),
+            ]
+        } else if self.compare.is_some() {
             &[
                 ("b Compare", Char('b')),
                 ("p Cherry-pick", Char('p')),
@@ -1922,10 +2037,10 @@ impl App {
             return self.set_left(tab);
         }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && self.left == CHANGES
+            && matches!(self.left, CHANGES | HISTORY)
             && let Some(index) = self.actions.at(mouse.column, mouse.row)
         {
-            let code = self.change_actions()[index].1;
+            let code = self.left_actions()[index].1;
             return self.on_left_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
         match self.left {
@@ -1958,13 +2073,23 @@ impl App {
             ..area
         };
         self.actions = TabHits::default();
-        if self.left == CHANGES && self.repo {
-            let titles = self.change_actions().iter().map(|(title, _)| *title);
+        if matches!(self.left, CHANGES | HISTORY) && self.repo {
+            let titles = self.left_actions().iter().map(|(title, _)| *title);
             let (mut rows, hits) = button_rows(titles, body);
             self.actions = hits;
-            if let Some(c) = &self.compare {
-                let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
-                rows.push(Line::styled(format!(" {} vs {}", c.head, c.base), style));
+            let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+            match &self.compare {
+                Some(c) if self.left == CHANGES => {
+                    rows.push(Line::styled(format!(" {} vs {}", c.head, c.base), style))
+                }
+                _ if self.left == HISTORY && !self.history_all => {
+                    let branch = self.branch.as_deref().unwrap_or("HEAD");
+                    rows.push(Line::styled(
+                        format!(" Only {branch}  (a shows all)"),
+                        style,
+                    ));
+                }
+                _ => {}
             }
             for line in rows {
                 if body.height == 0 {
@@ -2632,6 +2757,48 @@ impl App {
             Then::CherryPick(hash) => self.in_background("Cherry-picking...", move |root| {
                 changes::cherry_pick(root, &hash)
             }),
+            Then::Checkout => {
+                let target = value.to_owned();
+                self.in_background("Checking out...", move |root| {
+                    changes::switch(root, &target)
+                })
+            }
+            Then::Branch(hash) => {
+                let name = value.trim().to_owned();
+                self.in_background("Making the branch...", move |root| {
+                    changes::branch_at(root, &name, &hash)
+                })
+            }
+            Then::Tag(hash) => {
+                let name = value.trim().to_owned();
+                self.in_background("Tagging...", move |root| changes::tag(root, &name, &hash))
+            }
+            Then::Revert { hash, merge } => self.in_background("Reverting...", move |root| {
+                changes::revert(root, &hash, merge)
+            }),
+            Then::ResetMode(hash) => {
+                let mode = value.split(':').next().unwrap_or_default().to_lowercase();
+                if mode == "hard" {
+                    let onto = self.branch.clone().unwrap_or_else(|| "HEAD".into());
+                    self.modal = Some(Modal::Confirm {
+                        title: format!(
+                            "Discard every uncommitted change and reset {onto} to {hash}?"
+                        ),
+                        then: Then::HardReset(hash),
+                    });
+                } else {
+                    self.in_background("Resetting...", move |root| {
+                        changes::reset(root, &hash, &mode)
+                    });
+                }
+            }
+            Then::HardReset(hash) => self.in_background("Resetting...", move |root| {
+                changes::reset(root, &hash, "hard")
+            }),
+            Then::FindCommit => {
+                self.history_find = value.to_owned();
+                self.find_commit();
+            }
             Then::TakeFile {
                 branch,
                 path,
@@ -3175,6 +3342,13 @@ fn compare_rows(comparison: &git::Comparison) -> Vec<(Line<'static>, String)> {
     }
     rows
 }
+
+/// The History tab's reset modes. The word before the colon is git's.
+const RESETS: [&str; 3] = [
+    "Soft: keep the changes since in the index",
+    "Mixed: keep the changes since in the files",
+    "Hard: discard them and every uncommitted change",
+];
 
 /// The History tab: the branch graph, at most `graph` columns of it, then each commit's hash,
 /// refs, subject, author and age, keyed by its short hash.
@@ -4417,6 +4591,108 @@ mod tests {
             (2, 1),
             "next to the tab the pane started with"
         );
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_history_tab_finds_tags_resets_and_branches_once_confirmed() {
+        let (mut app, dir) = app_in("historyactions");
+        let (tx, rx) = mpsc::sync_channel(64);
+        app.tx = tx;
+        let git_in = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git_in(&["init", "-q", "-b", "main"]);
+        git_in(&["config", "user.name", "t"]);
+        git_in(&["config", "user.email", "t@example.com"]);
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git_in(&["add", "."]);
+        git_in(&["commit", "-qm", "first"]);
+        git_in(&["checkout", "-qb", "side"]);
+        git_in(&["commit", "-q", "--allow-empty", "-m", "on side"]);
+        git_in(&["checkout", "-q", "main"]);
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git_in(&["commit", "-qam", "second"]);
+        app.handle(Event::Git(git::snapshot(&dir, &[])));
+        app.branch = Some("main".into());
+        app.set_left(HISTORY);
+        pump(&mut app, &rx, |app| !app.history_running);
+        assert_eq!(app.history_commits.len(), 3);
+        let selected = |app: &App| app.selected_commit().unwrap().clone();
+
+        press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        type_text(&mut app, "ON SIDE");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let side = selected(&app);
+        assert_eq!(side.subject, "on side");
+        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+        assert_eq!(app.clipboard, side.hash);
+        press(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("checking out asks where")
+        };
+        assert_eq!(
+            items,
+            &["side".to_owned(), format!("{} (detached)", side.short)]
+        );
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::NONE);
+        type_text(&mut app, "v1");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| {
+            app.history_commits
+                .iter()
+                .any(|c| c.refs.contains(&Ref::Tag("v1".into())))
+        });
+        assert_eq!(
+            git_in(&["rev-parse", "v1"]),
+            side.hash,
+            "the history reloads"
+        );
+
+        press(&mut app, KeyCode::Char('/'), KeyModifiers::NONE);
+        type_text(&mut app, "first");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let first = selected(&app);
+        fs::write(dir.join("a.txt"), "edited\n").unwrap();
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        type_text(&mut app, "hard");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let Some(Modal::Confirm { title, .. }) = &app.modal else {
+            panic!("a hard reset asks again")
+        };
+        assert!(
+            title.starts_with("Discard every uncommitted change and reset main"),
+            "{title}"
+        );
+        press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "edited\n");
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
+        type_text(&mut app, "soft");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| app.modal.is_none());
+        assert_eq!(git_in(&["rev-parse", "HEAD"]), first.hash);
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "edited\n");
+
+        press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        type_text(&mut app, "feature");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| app.modal.is_none());
+        assert_eq!(git_in(&["branch", "--show-current"]), "feature");
+
+        pump(&mut app, &rx, |app| !app.history_running);
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        pump(&mut app, &rx, |app| !app.history_running);
+        assert_eq!(app.history_commits.len(), 1, "only the current branch");
+        assert!(screen_text(&mut app).contains("Only "));
         drop(app);
         fs::remove_dir_all(&dir).unwrap();
     }
