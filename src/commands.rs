@@ -31,6 +31,8 @@ pub enum Popover {
     Layout,
     Theme,
     Stats,
+    /// The footer's market quotes.
+    Markets,
     Kalipso,
 }
 
@@ -87,6 +89,7 @@ pub const COMMANDS: &[Command] = &[
     popover("Layout: panes, zoom and hidden files", Popover::Layout),
     popover("Change the theme or the accent color", Popover::Theme),
     popover("Show the project's stats", Popover::Stats),
+    popover("Markets: prices and today's change", Popover::Markets),
     popover("Kalipso: version and updates", Popover::Kalipso),
     keys("Go to the Files pane", "Alt+1", Here, &[(Char('1'), ALT)]),
     keys("Go to the editor", "Alt+2", Here, &[(Char('2'), ALT)]),
