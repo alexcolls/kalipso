@@ -28,9 +28,10 @@ use crate::git::{self, Ref};
 use crate::graph;
 use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
+use crate::market;
 use crate::search;
 use crate::stats;
-use crate::term::{Kind, Terminals};
+use crate::term::{self, Kind, Terminals};
 use crate::theme;
 use crate::update;
 
@@ -62,6 +63,8 @@ const RESET_PANES: &str = "Reset the pane sizes";
 const UPDATE_TO: &str = "Update and reopen: ";
 /// Rows the tallest popover shows before it scrolls.
 const POPOVER_ROWS: usize = 18;
+/// Seconds before the footer's quotes move on by one, when they don't all fit.
+const QUOTE_TURN: u32 = 3;
 
 /// Everything the main thread reacts to. Worker threads only ever send these.
 pub enum Event {
@@ -112,6 +115,8 @@ pub enum Event {
     Stats(Vec<String>),
     /// A git action from the Changes or History tab finished, with what to tell the user.
     GitDone(Result<String, String>),
+    /// The footer's market quotes from `market::watch`.
+    Quotes(Vec<market::Quote>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -164,7 +169,7 @@ impl Areas {
     /// `files` and `claude` are those panes' shares of the width, from 0 to 1.
     pub fn compute(area: Rect, zoomed: Option<Focus>, files: f32, claude: f32) -> Areas {
         let [main, status] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(area);
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
         let mut areas = Areas {
             status,
             ..Areas::default()
@@ -656,6 +661,8 @@ pub struct App {
     stats: Vec<String>,
     /// Whether to look for updates.
     auto_update: bool,
+    /// The footer's market quotes, the last ones `market::watch` got.
+    quotes: Vec<market::Quote>,
 }
 
 impl App {
@@ -722,6 +729,7 @@ impl App {
             previewing: false,
             stats: Vec::new(),
             auto_update: true,
+            quotes: Vec::new(),
         }
         .with_saved_settings()
     }
@@ -2209,6 +2217,12 @@ impl App {
                 }
                 self.idle = self.idle.saturating_add(1);
                 self.offer_update();
+                // The quotes that don't fit take turns.
+                self.needs_draw |= !self.quotes.is_empty() && self.ticks.is_multiple_of(QUOTE_TURN);
+            }
+            Event::Quotes(quotes) => {
+                self.quotes = quotes;
+                self.needs_draw = true;
             }
             Event::Git(snapshot) => self.on_git(snapshot),
             Event::Branch(branch, upstream) => {
@@ -3059,11 +3073,26 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) => match &mut self.selection {
                 Some(selection) if selection.start != selection.end => selection.copy = true,
-                _ => self.selection = None,
+                Some(_) => {
+                    self.selection = None;
+                    self.open_url_at(position);
+                }
+                None => {}
             },
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.selection = None,
             _ => {}
         }
+    }
+
+    /// A click on a URL in the Claude pane opens it, as the window can't see the click.
+    fn open_url_at(&mut self, (column, row): (u16, u16)) {
+        let Some(url) = self.claude.url_at(column, row) else {
+            return;
+        };
+        self.message = Some(match term::open_url(&url) {
+            Ok(()) => format!("Opening {url}"),
+            Err(err) => format!("Can't open {url}: {err}"),
+        });
     }
 
     fn draw_selection(&mut self, frame: &mut Frame) {
@@ -3119,26 +3148,16 @@ impl App {
             }
         }
         self.draw_selection(frame);
-        let status = self.areas.status;
-        let hints = Rect {
-            height: status.height.min(1),
-            ..status
-        };
-        frame.render_widget(Paragraph::new(self.status_line()), hints);
-        let footer = Rect {
-            y: status.y + hints.height,
-            height: status.height - hints.height,
-            ..status
-        };
-        self.draw_footer(frame, footer);
+        self.draw_footer(frame, self.areas.status);
         if let Some(modal) = &self.modal {
             (self.modal_area, self.modal_hits) =
                 draw_modal(frame, modal, &|item| self.is_set(item));
         }
     }
 
-    /// The bottom row: buttons, then the branch and its state, and the version. A ▴ marks those
-    /// that open a popover, and the branch and version open one too.
+    /// The bottom row: the focused pane, buttons, market quotes (or instead a message, or a
+    /// mode's keys), then the branch and its state, and the version. A ▴ marks the buttons that open a
+    /// popover, and the branch and version open one too.
     fn draw_footer(&mut self, frame: &mut Frame, area: Rect) {
         self.footer.clear();
         if area.is_empty() {
@@ -3158,8 +3177,15 @@ impl App {
             Constraint::Length(info_width.min(area.width)),
         ])
         .areas(area);
-        let mut spans = Vec::new();
-        let mut x = buttons.x;
+        let title = Span::styled(
+            self.focus.title(),
+            Style::new().fg(Color::Black).bg(theme::accent()),
+        );
+        let mut x = buttons.x + title.width() as u16 + 1;
+        let mut spans = vec![title, Span::raw(" ")];
+        // A message or a mode's keys hide the buttons it needs the room of, until it goes.
+        let notice = self.notice();
+        let room = notice.as_ref().map_or(0, |notice| notice.width() as u16);
         for (label, name) in commands::FOOTER {
             let command = commands::named(name).expect("a footer button's command");
             let kind = match command.action {
@@ -3171,7 +3197,7 @@ impl App {
                 None => format!(" {label} "),
             };
             let width = text.width() as u16;
-            if x + width > buttons.right() {
+            if x + width + room > buttons.right() {
                 break; // Only the buttons that fit.
             }
             let background = match kind {
@@ -3187,6 +3213,9 @@ impl App {
             x += width + 1;
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), buttons);
+        let middle = Rect::new(x, area.y, buttons.right().saturating_sub(x), 1);
+        let middle_line = notice.unwrap_or_else(|| self.quotes_line(middle.width as usize));
+        frame.render_widget(Paragraph::new(middle_line), middle);
         let mut x = info_area.x;
         let mut line = Vec::new();
         for (span, kind) in info {
@@ -3239,30 +3268,71 @@ impl App {
         spans
     }
 
-    fn status_line(&self) -> Line<'static> {
-        let (text, style) = match &self.message {
-            Some(message) => (message.clone(), Style::new().fg(Color::Yellow)),
-            None => {
-                let hints = match self.focus {
-                    Focus::Files => match self.left {
-                        CHANGES if self.compare.is_some() => files::COMPARE_HINTS,
-                        CHANGES => files::CHANGES_HINTS,
-                        HISTORY => files::HISTORY_HINTS,
-                        _ => files::HINTS,
-                    },
-                    Focus::Editor => self.editor.hints(),
-                    Focus::Claude => self.claude.hints(),
-                };
-                (hints.to_owned(), Style::new().fg(Color::DarkGray))
-            }
+    /// A message, or the keys of a mode the focused pane is in, for the footer to show
+    /// instead of the quotes. A pane's usual keys are in the Keys popover.
+    fn notice(&self) -> Option<Line<'static>> {
+        if let Some(message) = &self.message {
+            return Some(Line::styled(
+                message.clone(),
+                Style::new().fg(Color::Yellow),
+            ));
+        }
+        let hints = match self.focus {
+            Focus::Files if self.left == CHANGES && self.compare.is_some() => files::COMPARE_HINTS,
+            Focus::Files => return None,
+            Focus::Editor => self.editor.hints(),
+            Focus::Claude => self.claude.hints(),
         };
-        Line::from(vec![
-            Span::styled(
-                self.focus.title(),
-                Style::new().fg(Color::Black).bg(theme::accent()),
-            ),
-            Span::styled(format!(" {text}"), style),
-        ])
+        let modes = [
+            files::COMPARE_HINTS,
+            editor::PROPOSAL_HINTS,
+            term::MENU_HINTS,
+            term::SCROLL_HINTS,
+        ];
+        (modes.contains(&hints)).then(|| Line::styled(hints, Style::new().fg(Color::DarkGray)))
+    }
+
+    /// The market quotes that fit in `width`, each with today's change in green or red. Those
+    /// that don't all fit take turns, moving on by one every [`QUOTE_TURN`] seconds.
+    fn quotes_line(&self, width: usize) -> Line<'static> {
+        let quotes: Vec<[Span<'static>; 3]> = (self.quotes.iter())
+            .map(|quote| {
+                let color = if quote.change < 0.0 {
+                    Color::Red
+                } else {
+                    Color::Green
+                };
+                [
+                    Span::styled(
+                        format!(" {} ", quote.label),
+                        Style::new().fg(Color::DarkGray),
+                    ),
+                    Span::raw(quote.price.clone()),
+                    Span::styled(format!(" {:+.2}% ", quote.change), Style::new().fg(color)),
+                ]
+            })
+            .collect();
+        let total: usize = quotes.iter().flatten().map(Span::width).sum();
+        let first = if total <= width {
+            0
+        } else {
+            (self.ticks / QUOTE_TURN) as usize % quotes.len()
+        };
+        let mut used = 0;
+        let mut line = Vec::new();
+        for quote in quotes
+            .into_iter()
+            .cycle()
+            .skip(first)
+            .take(self.quotes.len())
+        {
+            used += quote.iter().map(Span::width).sum::<usize>();
+            if used > width {
+                break;
+            }
+            line.extend(quote);
+        }
+        Line::from(line)
     }
 }
 
@@ -3511,17 +3581,11 @@ fn draw_popover(
             Rect::new(x, screen.y + (screen.height - height) / 3, width, height)
         }
     };
-    let mut block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme::accent()))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
+    let mut block = popup_block(title);
     if !filter.is_empty() {
         let typed = Line::styled(
             format!(" filter: {filter} "),
-            Style::new().fg(Color::DarkGray),
+            Style::new().add_modifier(Modifier::DIM),
         );
         block = block.title_bottom(typed);
     }
@@ -3533,7 +3597,8 @@ fn draw_popover(
         return (area, TabHits(hits));
     }
     if shown.is_empty() {
-        let none = Paragraph::new("  nothing matches").style(Style::new().fg(Color::DarkGray));
+        let none =
+            Paragraph::new("  nothing matches").style(Style::new().add_modifier(Modifier::DIM));
         frame.render_widget(none, inner);
     }
     let visible = inner.height as usize;
@@ -3563,6 +3628,19 @@ fn draw_popover(
     (area, TabHits(hits))
 }
 
+/// The frame of every popup and popover: the accent border, a bold title and a solid
+/// background, so it stands out from the panes behind it even in a see-through terminal.
+fn popup_block(title: &str) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(Color::Black))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::new().add_modifier(Modifier::BOLD),
+        ))
+}
+
 /// Draws the popup. Returns where it is and, for a list, where each row is.
 fn draw_modal(
     frame: &mut Frame,
@@ -3577,6 +3655,10 @@ fn draw_modal(
         return draw_popover(frame, modal, is_set);
     }
     let screen = frame.area();
+    // Fade what's behind, so the eye goes to the popup. Popovers are small menus and don't.
+    frame
+        .buffer_mut()
+        .set_style(screen, Style::new().add_modifier(Modifier::DIM));
     let (title, list_rows) = match modal {
         Modal::Input { title, .. } | Modal::Confirm { title, .. } | Modal::Wait(title) => {
             (title, 0)
@@ -3604,13 +3686,21 @@ fn draw_modal(
         width,
         height,
     };
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(Color::Yellow))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::new().fg(Color::Yellow),
-        ));
+    // The keys it takes, on the bottom border. A question and a wait say theirs inside.
+    let keys: &[(&str, &str)] = match modal {
+        Modal::Input { .. } => &[("Enter", "ok"), ("Esc", "cancel")],
+        Modal::Pick { .. } => &[("↑↓", "move"), ("Enter", "choose"), ("Esc", "close")],
+        _ => &[],
+    };
+    let mut hints = vec![Span::raw(" ")];
+    for (key, what) in keys {
+        let style = Style::new()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD);
+        hints.push(Span::styled(*key, style));
+        hints.push(Span::raw(format!(" {what}  ")));
+    }
+    let block = popup_block(title).title_bottom(Line::from(hints).right_aligned());
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
@@ -3649,18 +3739,18 @@ fn draw_modal(
             let rows = inner.height.saturating_sub(1) as usize;
             let top = (*selected + 1).saturating_sub(rows);
             let mut lines = vec![Line::from(vec![
-                Span::styled("filter: ", Style::new().fg(Color::DarkGray)),
+                Span::styled("filter: ", Style::new().add_modifier(Modifier::DIM)),
                 Span::raw(filter.clone()),
             ])];
             if shown.is_empty() {
                 lines.push(Line::from(Span::styled(
                     "(no matches)",
-                    Style::new().fg(Color::DarkGray),
+                    Style::new().add_modifier(Modifier::DIM),
                 )));
             }
             for (row, &index) in shown.iter().enumerate().skip(top).take(rows) {
                 let style = if row == *selected {
-                    Style::new().fg(Color::Black).bg(Color::Yellow)
+                    Style::new().fg(Color::Black).bg(theme::accent())
                 } else {
                     Style::new()
                 };
@@ -3998,7 +4088,7 @@ mod tests {
         ] {
             assert!(screen.contains(text), "{text}");
         }
-        assert!(app.status_line().to_string().contains("Enter or 1-3"));
+        assert!(app.notice().unwrap().to_string().contains("Enter or 1-3"));
         press(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
         assert!(
             matches!(app.claude.tabs[1], Tab::Run(_)),
@@ -4079,6 +4169,42 @@ mod tests {
         ] {
             assert!(screen.contains(text), "{text}");
         }
+        let quote = |label, price: &str, change| market::Quote {
+            label,
+            price: price.into(),
+            change,
+        };
+        app.quotes = vec![
+            quote("BTC", "48111.61", -2.986),
+            quote("EUR", "1.0850", 0.1),
+        ];
+        let mut terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let footer: String = (0..200).map(|col| buffer[(col, 39)].symbol()).collect();
+        assert!(
+            footer.contains("BTC 48111.61 -2.99%  EUR 1.0850 +0.10%"),
+            "{footer}"
+        );
+        let color = |text| {
+            buffer[(
+                footer[..footer.find(text).unwrap()].chars().count() as u16,
+                39,
+            )]
+                .fg
+        };
+        assert_eq!(
+            (color("-2.99%"), color("+0.10%")),
+            (Color::Red, Color::Green)
+        );
+        app.message = Some("Saved.".into());
+        let screen = screen_text(&mut app);
+        assert!(
+            screen.contains("Saved.") && !screen.contains("BTC"),
+            "a message takes their place"
+        );
+        app.message = None;
+
         let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         let (column, row) = find_on_screen(&mut app, &format!(" {name} "));
         assert_eq!(row, 0, "the name is on the top border");
@@ -4288,10 +4414,10 @@ mod tests {
     }
 
     #[test]
-    fn zoom_gives_focused_pane_everything_except_the_status_line_and_footer() {
+    fn zoom_gives_focused_pane_everything_except_the_footer() {
         let area = Rect::new(0, 0, 100, 40);
         let areas = Areas::compute(area, Some(Focus::Claude), 0.18, 0.4);
-        assert_eq!(areas.claude, Rect::new(0, 0, 100, 38));
+        assert_eq!(areas.claude, Rect::new(0, 0, 100, 39));
         assert!(areas.files.is_empty() && areas.editor.is_empty());
     }
 
@@ -4442,6 +4568,42 @@ mod tests {
             "marks clear if the repository goes away"
         );
         drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn popups_are_solid_so_the_panes_behind_do_not_show_through() {
+        let (mut app, dir) = app_in("solid");
+        app.modal = Some(Modal::input("Search project", "", Then::SearchProject));
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let area = app.modal_area;
+        assert!(!area.is_empty());
+        for position in area.positions() {
+            assert_eq!(buffer[position].bg, Color::Black, "{position:?}");
+        }
+        assert_eq!(buffer[(area.x, area.y)].fg, theme::accent());
+        let bottom: String = (area.x..area.right())
+            .map(|x| buffer[(x, area.bottom() - 1)].symbol())
+            .collect();
+        assert!(bottom.contains("Enter ok  Esc cancel"), "{bottom}");
+        let behind = buffer[(0, 0)].modifier;
+        assert!(behind.contains(Modifier::DIM), "the panes behind fade");
+        assert!(!buffer[(area.x, area.y)].modifier.contains(Modifier::DIM));
+
+        // A footer popover is a small menu, so it leaves the panes as they are.
+        let anchor = Some(Rect::new(10, 39, 8, 1));
+        let items = vec!["one".to_owned()];
+        app.modal = Some(Modal::popover(
+            Popover::Theme,
+            "Theme".into(),
+            items,
+            anchor,
+        ));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(!buffer[(0, 0)].modifier.contains(Modifier::DIM));
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -4728,10 +4890,6 @@ mod tests {
         let screen = screen_text(&mut app);
         assert!(screen.contains(" M a.txt"), "{screen}");
         assert!(screen.contains("?? new.txt"), "{screen}");
-        assert!(
-            screen.contains("Enter diff"),
-            "the status line has this tab's keys"
-        );
 
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.focus, Focus::Editor);

@@ -80,12 +80,12 @@ clipboard_is() {
     done
     fail "$name (clipboard: $("${T[@]}" show-buffer 2>/dev/null))"
 }
-# Status line starts with the focused pane's title.
+# The footer starts with the focused pane's title.
 focus() {
     local name=$1 title=$2 i
     for i in $(seq 50); do
-        # The focused pane is named on the status line, just above the footer.
-        screen | tail -2 | head -1 | grep -qF -- "$title" && { pass "$name"; return; }
+        # The focused pane is named at the start of the footer.
+        screen | tail -1 | grep -qF -- "$title" && { pass "$name"; return; }
         sleep 0.1
     done
     fail "$name (expected focus: $title)"
