@@ -653,6 +653,8 @@ pub struct App {
     quotes_failed: bool,
     /// Whether the footer shows the quotes, and they are fetched.
     show_quotes: bool,
+    /// Where the mouse is over a footer item, to light it up.
+    hover: Option<(u16, u16)>,
 }
 
 impl App {
@@ -719,6 +721,7 @@ impl App {
             quotes_at: None,
             quotes_failed: false,
             show_quotes: true,
+            hover: None,
         }
         .with_saved_settings()
     }
@@ -2645,6 +2648,20 @@ impl App {
         }
     }
 
+    /// Lights up the footer item under the mouse, and redraws when that's another one.
+    fn hover_footer(&mut self, column: u16, row: u16) {
+        let item = |at: Option<(u16, u16)>| {
+            at.and_then(|(x, y)| self.footer_at(x, y))
+                .map(|(_, rect)| rect)
+        };
+        let hover = self
+            .footer_at(column, row)
+            .is_some()
+            .then_some((column, row));
+        self.needs_draw |= item(hover) != item(self.hover);
+        self.hover = hover;
+    }
+
     /// What the footer runs where it was clicked, and where that is.
     fn footer_at(&self, column: u16, row: u16) -> Option<(&'static Command, Rect)> {
         let pos = Position::new(column, row);
@@ -2849,6 +2866,9 @@ impl App {
     }
 
     fn on_mouse(&mut self, mouse: MouseEvent) {
+        if mouse.kind == MouseEventKind::Moved {
+            self.hover_footer(mouse.column, mouse.row);
+        }
         if self.modal.is_some() {
             return self.on_modal_mouse(mouse);
         }
@@ -3063,6 +3083,8 @@ impl App {
             }) => Some(*kind),
             _ => None,
         };
+        let hovered =
+            |rect: Rect| (self.hover).is_some_and(|(x, y)| rect.contains(Position::new(x, y)));
         let info = self.project_info();
         let info_width = info.iter().map(|(span, _)| span.width()).sum::<usize>() as u16;
         let [left, info_area] = Layout::horizontal([
@@ -3092,8 +3114,11 @@ impl App {
                 break; // Only the buttons that fit.
             }
             let rect = Rect::new(x, area.y, width, 1);
+            let accent = Style::new().fg(theme::accent());
             let (style, mark_style) = if kind.is_some() && kind == open {
                 (chip, chip)
+            } else if hovered(rect) {
+                (accent.add_modifier(Modifier::BOLD), accent)
             } else {
                 (Style::new(), Style::new().fg(theme::MUTED))
             };
@@ -3116,17 +3141,24 @@ impl App {
                     let markets = commands::popover_command(Popover::Markets);
                     self.footer.push((markets, rect));
                 }
-                line
+                if hovered(rect) {
+                    line.patch_style(Modifier::UNDERLINED)
+                } else {
+                    line
+                }
             }
         };
         frame.render_widget(Paragraph::new(line), middle);
         let mut x = info_area.x;
         let mut line = Vec::new();
-        for (span, kind) in info {
+        for (mut span, kind) in info {
             let width = (span.width() as u16).min(info_area.right().saturating_sub(x));
             let rect = Rect::new(x, area.y, width, 1);
             if width > 0 {
                 self.footer.push((commands::popover_command(kind), rect));
+            }
+            if hovered(rect) {
+                span = span.patch_style(Modifier::UNDERLINED);
             }
             x += width;
             line.push(span);
@@ -4308,6 +4340,36 @@ mod tests {
         }
         drop(app);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_mouse_lights_up_the_footer_item_under_it() {
+        let mut app = test_app();
+        screen_text(&mut app);
+        let theme_button = find_on_screen(&mut app, " Theme ▴");
+        let mouse = |(column, row): (u16, u16)| {
+            Event::Input(TermEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }))
+        };
+        let style =
+            |app: &mut App| render(app, 140, 40)[(theme_button.0 + 1, theme_button.1)].style();
+        assert_eq!(style(&mut app).fg, Some(Color::Reset));
+        app.needs_draw = false;
+        app.handle(mouse((theme_button.0 + 2, theme_button.1)));
+        assert!(app.needs_draw);
+        let lit = style(&mut app);
+        assert_eq!(lit.fg, Some(theme::accent()));
+        assert!(lit.add_modifier.contains(Modifier::BOLD));
+        app.needs_draw = false;
+        app.handle(mouse((theme_button.0 + 3, theme_button.1)));
+        assert!(!app.needs_draw, "the same button");
+        app.handle(mouse((theme_button.0, 2)));
+        assert!(app.needs_draw && app.hover.is_none());
+        assert_eq!(style(&mut app).fg, Some(Color::Reset));
     }
 
     #[test]
