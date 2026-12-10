@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
@@ -282,7 +282,11 @@ fn button_rows<'a>(
     titles: impl Iterator<Item = &'a str>,
     area: Rect,
 ) -> (Vec<Line<'static>>, TabHits) {
-    let style = Style::new().fg(Color::Black).bg(Color::DarkGray);
+    let key_style = Style::new()
+        .fg(Color::Black)
+        .bg(Color::Gray)
+        .add_modifier(Modifier::BOLD);
+    let label_style = Style::new().fg(Color::Gray);
     let (mut rows, mut hits) = (vec![Line::default()], Vec::new());
     let mut x = 0;
     for (index, title) in titles.enumerate() {
@@ -294,8 +298,10 @@ fn button_rows<'a>(
         let row = rows.len() as u16 - 1;
         hits.push((index, Rect::new(area.x + x, area.y + row, width, 1)));
         let line = rows.last_mut().expect("a row");
-        line.spans.push(Span::styled(format!(" {title} "), style));
-        line.spans.push(Span::raw(" "));
+        let (key, label) = title.split_once(' ').unwrap_or((title, ""));
+        line.spans.push(Span::styled(format!(" {key} "), key_style));
+        line.spans
+            .push(Span::styled(format!(" {label} "), label_style));
         x += width + 1;
     }
     (rows, TabHits(hits))
@@ -581,6 +587,10 @@ pub struct App {
     picked: BTreeSet<String>,
     /// The last `git status`, to redraw the Changes tab without asking git again.
     status: Vec<(String, PathBuf)>,
+    /// Lines added and removed in each changed file, from the same check.
+    counts: HashMap<PathBuf, (usize, usize)>,
+    /// The width the Changes tab's rows were laid out for.
+    changes_width: usize,
     /// The Changes tab's buttons from the last draw.
     actions: TabHits,
     pub history: files::List,
@@ -648,6 +658,8 @@ impl App {
             compare: None,
             picked: BTreeSet::new(),
             status: Vec::new(),
+            counts: HashMap::new(),
+            changes_width: 0,
             actions: TabHits::default(),
             history: files::List::default(),
             editor: Editor::default(),
@@ -1426,6 +1438,7 @@ impl App {
         let Some(snapshot) = snapshot else {
             self.needs_draw |= self.files.set_changes(Default::default());
             self.status.clear();
+            self.counts.clear();
             self.compare = None;
             self.refresh_changes();
             return;
@@ -1434,6 +1447,7 @@ impl App {
         self.editor.apply_bases(&snapshot.head, &snapshot.bases);
         self.needs_draw |= self.files.set_changes(snapshot.changes);
         self.status = snapshot.status;
+        self.counts = snapshot.counts;
         if self.compare.is_some() && self.head != snapshot.head {
             self.recompare();
         } else {
@@ -1610,9 +1624,10 @@ impl App {
 
     /// Rebuilds the Changes tab's rows from the last status or comparison.
     fn refresh_changes(&mut self) {
+        let width = self.changes_width;
         let rows = match &self.compare {
-            Some(comparison) => compare_rows(comparison),
-            None => change_rows(&self.root, &self.status, &self.picked),
+            Some(comparison) => compare_rows(comparison, width),
+            None => change_rows(&self.root, &self.status, &self.counts, &self.picked, width),
         };
         if self.compare.is_none() {
             self.picked
@@ -1859,24 +1874,76 @@ impl App {
         }
     }
 
+    /// The Changes tab's first row: what's changed, or the compared branches, and how many
+    /// lines `c` or `P` would take.
+    fn changes_summary(&self, width: usize) -> Line<'static> {
+        let dim = Style::new().fg(Color::DarkGray);
+        let (left, counts) = match &self.compare {
+            Some(c) => (
+                vec![
+                    Span::styled(
+                        c.head.clone(),
+                        Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(" → ", dim),
+                    Span::styled(c.base.clone(), Style::new().fg(Color::Gray)),
+                ],
+                c.counts.values().copied().collect::<Vec<_>>(),
+            ),
+            None => {
+                let relative = |path: &PathBuf| {
+                    let path = path.strip_prefix(&self.root).ok()?;
+                    Some(path.display().to_string())
+                };
+                let taken = (self.status.iter())
+                    .filter(|(_, path)| {
+                        self.picked.is_empty()
+                            || relative(path).is_some_and(|file| self.picked.contains(&file))
+                    })
+                    .filter_map(|(_, path)| self.counts.get(path).copied())
+                    .collect();
+                let (text, style) = match (self.status.len(), self.picked.len()) {
+                    (0, _) => (
+                        "✓ Working tree clean".to_owned(),
+                        Style::new().fg(Color::Green),
+                    ),
+                    (all, 0) => (format!("{all} changed"), Style::new().fg(Color::Gray)),
+                    (all, chosen) => (
+                        format!("{chosen} of {all} chosen"),
+                        Style::new().fg(theme::accent()),
+                    ),
+                };
+                (
+                    vec![Span::styled(text, style.add_modifier(Modifier::BOLD))],
+                    taken,
+                )
+            }
+        };
+        let total = counts
+            .iter()
+            .fold((0, 0), |(a, d), (added, removed)| (a + added, d + removed));
+        let total = (total != (0, 0)).then_some(total);
+        files::spread(left, files::counts(total), width)
+    }
+
     /// The Changes tab's buttons, each with the key it presses.
     fn change_actions(&self) -> &'static [(&'static str, KeyCode)] {
         use KeyCode::Char;
         if self.compare.is_some() {
             &[
-                ("b Compare", Char('b')),
                 ("p Cherry-pick", Char('p')),
                 ("g Take file", Char('g')),
                 ("P PR", Char('P')),
                 ("r Review", Char('r')),
+                ("b Compare", Char('b')),
                 ("Esc Back", KeyCode::Esc),
             ]
         } else {
             &[
-                ("b Compare", Char('b')),
                 ("c Commit", Char('c')),
                 ("P PR", Char('P')),
                 ("r Review", Char('r')),
+                ("b Compare", Char('b')),
             ]
         }
     }
@@ -1920,14 +1987,17 @@ impl App {
         };
         self.actions = TabHits::default();
         if self.left == CHANGES && self.repo {
+            let summary = self.changes_summary(body.width as usize);
             let titles = self.change_actions().iter().map(|(title, _)| *title);
-            let (mut rows, hits) = button_rows(titles, body);
+            let (buttons, hits) = button_rows(
+                titles,
+                Rect {
+                    y: body.y + 1,
+                    ..body
+                },
+            );
             self.actions = hits;
-            if let Some(c) = &self.compare {
-                let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
-                rows.push(Line::styled(format!(" {} vs {}", c.head, c.base), style));
-            }
-            for line in rows {
+            for line in std::iter::once(summary).chain(buttons) {
                 if body.height == 0 {
                     break;
                 }
@@ -1935,10 +2005,14 @@ impl App {
                 body.y += 1;
                 body.height -= 1;
             }
+            if body.width as usize != self.changes_width {
+                self.changes_width = body.width as usize;
+                self.refresh_changes();
+            }
         }
         let empty = match (self.repo, self.left) {
             (false, _) => "Not a git repository.",
-            (true, CHANGES) => "No changes.",
+            (true, CHANGES) => "b compares branches.",
             (true, _) if self.history_running => "Reading history...",
             (true, _) => "No commits yet.",
         };
@@ -3114,67 +3188,75 @@ fn saved_widths(config: &Value) -> (f32, f32) {
     (share("files", 0.18), share("claude", 0.4))
 }
 
-/// The Changes tab: each changed file in the project with its two status letters, keyed by
-/// its path relative to `root`. Files chosen with Space have a dot.
+/// Where a file's `git status --short` letters put it in the Changes tab, as VS Code does:
+/// 0 for a merge conflict, 1 for staged, 2 for changed in the working tree. With its letter.
+fn change_kind(code: &str) -> (usize, char) {
+    let mut letters = code.chars();
+    let (staged, unstaged) = (letters.next().unwrap_or(' '), letters.next().unwrap_or(' '));
+    match (staged, unstaged) {
+        ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D') => (0, '!'),
+        ('?', _) => (2, 'U'),
+        (staged, ' ') => (1, staged),
+        (_, unstaged) => (2, unstaged),
+    }
+}
+
+/// The Changes tab: the changed files in sections (conflicts, staged, changed), each keyed by
+/// its path relative to `root`, laid out for `width` columns. Files chosen with Space have a
+/// filled dot.
 fn change_rows(
     root: &Path,
     status: &[(String, PathBuf)],
+    counts: &HashMap<PathBuf, (usize, usize)>,
     picked: &BTreeSet<String>,
+    width: usize,
 ) -> Vec<(Line<'static>, String)> {
-    status
-        .iter()
-        .filter_map(|(code, path)| {
-            let relative = path.strip_prefix(root).ok()?.display().to_string();
-            let mark = if picked.contains(&relative) {
-                "● "
-            } else {
-                "  "
-            };
-            let line = Line::from(vec![
-                Span::styled(mark, Style::new().fg(theme::accent())),
-                Span::styled(code.clone(), Style::new().fg(status_color(code))),
-                Span::raw(format!(" {relative}")),
-            ]);
-            Some((line, relative))
-        })
-        .collect()
-}
-
-fn status_color(code: &str) -> Color {
-    if code.contains('D') {
-        Color::Red
-    } else if code == "??" || code.contains('A') {
-        Color::Green
-    } else {
-        Color::Yellow
+    let mut sections: [Vec<(Line<'static>, String)>; 3] = Default::default();
+    for (code, path) in status {
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.display().to_string();
+        let (section, letter) = change_kind(code);
+        let chosen = Some(picked.contains(&relative));
+        let line = files::change_line(&relative, letter, counts.get(path).copied(), chosen, width);
+        sections[section].push((line, relative));
     }
+    let titles = ["Merge conflicts", "Staged", "Changes"];
+    let mut rows = Vec::new();
+    for (title, section) in titles.into_iter().zip(sections) {
+        if !section.is_empty() {
+            rows.push((
+                files::section_line(title, section.len(), width),
+                String::new(),
+            ));
+            rows.extend(section);
+        }
+    }
+    rows
 }
 
 /// The Changes tab while comparing branches: the commits, keyed `c:<hash>`, then the files,
-/// keyed `f:<path>`.
-fn compare_rows(comparison: &git::Comparison) -> Vec<(Line<'static>, String)> {
-    let header = |text: String| {
-        let style = Style::new().fg(Color::Gray).add_modifier(Modifier::BOLD);
-        (Line::styled(text, style), String::new())
-    };
-    let mut rows = vec![header(format!("Commits ({})", comparison.commits.len()))];
+/// keyed `f:<path>`, laid out for `width` columns.
+fn compare_rows(comparison: &git::Comparison, width: usize) -> Vec<(Line<'static>, String)> {
+    let dim = Style::new().fg(Color::DarkGray);
+    let count = comparison.commits.len();
+    let mut rows = vec![(files::section_line("Commits", count, width), String::new())];
     for commit in &comparison.commits {
-        let line = Line::from(vec![
+        let left = vec![
             Span::styled(format!("{} ", commit.hash), Style::new().fg(Color::Yellow)),
             Span::raw(commit.subject.clone()),
-            Span::styled(
-                format!("  {}, {}", commit.author, commit.date),
-                Style::new().fg(Color::DarkGray),
-            ),
-        ]);
+        ];
+        let right = vec![Span::styled(files::short_age(&commit.date), dim)];
+        let line = files::spread(left, right, width);
         rows.push((line, format!("c:{}", commit.hash)));
     }
-    rows.push(header(format!("Files ({})", comparison.files.len())));
+    let count = comparison.files.len();
+    rows.push((files::section_line("Files", count, width), String::new()));
     for (code, path) in &comparison.files {
-        let line = Line::from(vec![
-            Span::styled(code.clone(), Style::new().fg(status_color(code))),
-            Span::raw(format!(" {path}")),
-        ]);
+        let letter = code.chars().next().unwrap_or('M');
+        let counts = comparison.counts.get(path).copied();
+        let line = files::change_line(path, letter, counts, None, width);
         rows.push((line, format!("f:{path}")));
     }
     rows
@@ -4213,6 +4295,7 @@ mod tests {
             changes,
             bases: vec![(dir.join("sub/a.txt"), Some("one\ntwo\nthree\n".to_owned()))],
             status: Vec::new(),
+            counts: Default::default(),
         };
         app.handle(Event::Git(Some(snapshot)));
         assert!(!app.git_running);
@@ -4352,7 +4435,11 @@ mod tests {
 
         press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
         assert_eq!(app.picked, BTreeSet::from(["a.txt".to_owned()]));
-        assert!(screen_text(&mut app).contains("●  M a.txt"));
+        let screen = screen_text(&mut app);
+        assert!(
+            screen.contains("● a.txt") && screen.contains("1 of 2 chosen"),
+            "{screen}"
+        );
         press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
         assert!(app.picked.is_empty(), "a clears a choice");
         press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
@@ -4360,7 +4447,7 @@ mod tests {
         press(&mut app, KeyCode::Char('p'), KeyModifiers::NONE);
         assert!(app.modal.is_none(), "nothing to cherry-pick here");
 
-        let button = find_on_screen(&mut app, "b Compare");
+        let button = find_on_screen(&mut app, "b  Compare");
         click(&mut app, button);
         let Some(Modal::Pick { items, .. }) = &app.modal else {
             panic!("expected the branches")
@@ -4375,14 +4462,14 @@ mod tests {
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         let screen = screen_text(&mut app);
         for text in [
-            "side vs main",
-            "Commits (1)",
+            "side → main",
+            "Commits 1 ─",
             "add b",
-            "Files (1)",
-            "A b.txt",
-            "p Cherry-pick",
+            "Files 1 ─",
+            "b.txt",
+            "p  Cherry-pick",
         ] {
-            assert!(screen.contains(text), "{text}");
+            assert!(screen.contains(text), "{text}: {screen}");
         }
 
         app.changes.selected = 3;
@@ -4462,6 +4549,71 @@ mod tests {
     }
 
     #[test]
+    fn changed_files_sort_into_sections_and_fit_their_width() {
+        let root = Path::new("/r");
+        let status: Vec<(String, PathBuf)> = [
+            ("UU", "conflict.rs"),
+            ("M ", "src/staged.rs"),
+            ("MM", "src/both.rs"),
+            ("??", "a/very/long/folder/name/new_file_with_a_long_name.rs"),
+            (" D", "gone.rs"),
+        ]
+        .iter()
+        .map(|(code, path)| (code.to_string(), root.join(path)))
+        .collect();
+        let counts = HashMap::from([(root.join("src/both.rs"), (12, 3))]);
+        let picked = BTreeSet::from(["gone.rs".to_owned()]);
+        let rows = change_rows(root, &status, &counts, &picked, 30);
+        let text = |line: &Line| {
+            line.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        };
+        let keys: Vec<&str> = rows.iter().map(|(_, key)| key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "",
+                "conflict.rs",
+                "",
+                "src/staged.rs",
+                "",
+                "src/both.rs",
+                "a/very/long/folder/name/new_file_with_a_long_name.rs",
+                "gone.rs"
+            ]
+        );
+        for (line, _) in &rows {
+            assert_eq!(line.width(), 30, "{:?}", text(line));
+        }
+        assert!(text(&rows[0].0).starts_with("Merge conflicts 1 ─"));
+        assert!(text(&rows[1].0).ends_with(" !"));
+        assert!(
+            text(&rows[3].0).ends_with(" M"),
+            "staged shows its staged letter"
+        );
+        assert!(text(&rows[5].0).starts_with("○ both.rs src"));
+        assert!(text(&rows[5].0).ends_with("+12 -3 M"));
+        assert!(
+            text(&rows[6].0).starts_with("○ new_file_with_a_lo"),
+            "names cut last"
+        );
+        assert!(text(&rows[6].0).contains("…") && text(&rows[6].0).ends_with(" U"));
+        assert!(text(&rows[7].0).starts_with("● gone.rs") && text(&rows[7].0).ends_with(" D"));
+
+        for (age, short) in [
+            ("5 seconds ago", "5s"),
+            ("3 hours ago", "3h"),
+            ("1 year, 2 months ago", "1y"),
+            ("4 months ago", "4mo"),
+            ("now", "now"),
+        ] {
+            assert_eq!(files::short_age(age), short);
+        }
+    }
+
+    #[test]
     fn changes_and_history_tabs_open_read_only_diffs() {
         let (mut app, dir) = app_in("gittabs");
         let run = |args: &[&str]| {
@@ -4494,8 +4646,19 @@ mod tests {
         press(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
         assert_eq!(app.left, CHANGES);
         let screen = screen_text(&mut app);
-        assert!(screen.contains(" M a.txt"), "{screen}");
-        assert!(screen.contains("?? new.txt"), "{screen}");
+        for text in [
+            "2 changed",
+            "Changes 2 ─",
+            "○ a.txt",
+            "+1 -1 M",
+            "○ new.txt",
+        ] {
+            assert!(screen.contains(text), "{text}: {screen}");
+        }
+        assert_eq!(
+            app.changes.selected, 1,
+            "a section's title can't be selected"
+        );
 
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(app.focus, Focus::Editor);
@@ -5207,6 +5370,7 @@ mod tests {
             changes: Default::default(),
             bases: Vec::new(),
             status,
+            counts: Default::default(),
         })));
         let commit = git::LogLine {
             graph: "* ".to_owned(),
@@ -5229,6 +5393,7 @@ mod tests {
             head: "日本語-branch".to_owned(),
             commits: vec![commit.clone(); 5],
             files: vec![("M".to_owned(), "a.txt".to_owned())],
+            counts: Default::default(),
         });
         app.left = CHANGES;
         app.claude.new_menu();
