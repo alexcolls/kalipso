@@ -1,5 +1,5 @@
-
 use super::*;
+use crate::modal::fuzzy_score;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use std::sync::mpsc;

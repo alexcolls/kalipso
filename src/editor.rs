@@ -19,9 +19,9 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{TabHits, tab_line};
 use crate::git::{Mark, line_marks};
 use crate::lsp::Diagnostic;
+use crate::ui::{TabHits, tab_line};
 
 const TAB_WIDTH: usize = 4;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;

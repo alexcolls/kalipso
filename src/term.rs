@@ -14,7 +14,8 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use tui_term::widget::{Cursor, PseudoTerminal};
 
-use crate::app::{Event, TabHits, tab_line};
+use crate::app::Event;
+use crate::ui::{TabHits, tab_line};
 
 pub const MENU_HINTS: &str = "↑↓ choose  Enter or 1-3 start  Esc close  Shift+←→ tabs";
 pub const SCROLL_HINTS: &str = "SCROLL MODE  ↑↓ PgUp/PgDn Home/End move  Esc leaves";

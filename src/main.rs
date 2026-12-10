@@ -9,10 +9,12 @@ mod graph;
 mod ide;
 mod lsp;
 mod market;
+mod modal;
 mod search;
 mod stats;
 mod term;
 mod theme;
+mod ui;
 mod update;
 
 use std::io::{self, IsTerminal, stdout};
