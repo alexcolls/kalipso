@@ -3283,13 +3283,7 @@ fn draw_popover(
             Rect::new(x, screen.y + (screen.height - height) / 3, width, height)
         }
     };
-    let mut block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme::accent()))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
+    let mut block = popup_block(title);
     if !filter.is_empty() {
         let typed = Line::styled(
             format!(" filter: {filter} "),
@@ -3335,6 +3329,19 @@ fn draw_popover(
     (area, TabHits(hits))
 }
 
+/// The frame of every popup and popover: the accent border, a bold title and a solid
+/// background, so it stands out from the panes behind it even in a see-through terminal.
+fn popup_block(title: &str) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(Color::Black))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::new().add_modifier(Modifier::BOLD),
+        ))
+}
+
 /// Draws the popup. Returns where it is and, for a list, where each row is.
 fn draw_modal(
     frame: &mut Frame,
@@ -3376,13 +3383,7 @@ fn draw_modal(
         width,
         height,
     };
-    let block = Block::bordered()
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(Color::Yellow))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::new().fg(Color::Yellow),
-        ));
+    let block = popup_block(title);
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
@@ -3432,7 +3433,7 @@ fn draw_modal(
             }
             for (row, &index) in shown.iter().enumerate().skip(top).take(rows) {
                 let style = if row == *selected {
-                    Style::new().fg(Color::Black).bg(Color::Yellow)
+                    Style::new().fg(Color::Black).bg(theme::accent())
                 } else {
                     Style::new()
                 };
@@ -4250,6 +4251,22 @@ mod tests {
             "marks clear if the repository goes away"
         );
         drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn popups_are_solid_so_the_panes_behind_do_not_show_through() {
+        let (mut app, dir) = app_in("solid");
+        app.modal = Some(Modal::input("Search project", "", Then::SearchProject));
+        let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let area = app.modal_area;
+        assert!(!area.is_empty());
+        for position in area.positions() {
+            assert_eq!(buffer[position].bg, Color::Black, "{position:?}");
+        }
+        assert_eq!(buffer[(area.x, area.y)].fg, theme::accent());
         fs::remove_dir_all(&dir).unwrap();
     }
 
