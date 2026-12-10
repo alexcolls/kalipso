@@ -8,6 +8,7 @@ mod git;
 mod ide;
 mod lsp;
 mod search;
+mod stats;
 mod term;
 mod theme;
 mod update;
@@ -135,9 +136,8 @@ fn run(
     });
 
     thread::spawn(editor::syntax); // Slow to load, so have it ready before the first file opens.
-    update::watch(tx.clone());
-
-    let mut app = App::new(root, tx);
+    let mut app = App::new(root, tx.clone());
+    update::watch(tx); // After the settings say whether to.
     app.claude.resume = resume && claude::has_conversation(&ide::claude_dir(), &app.root);
     app.start_ide();
     let mut next_frame = Instant::now();

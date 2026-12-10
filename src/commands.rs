@@ -18,8 +18,20 @@ pub enum Place {
 #[derive(Clone, Copy)]
 pub enum Action {
     Keys(&'static [(KeyCode, KeyModifiers)]),
-    /// The theme and accent menu, which has no key.
-    Appearance,
+    /// A footer button's popover, which has no key.
+    Popover(Popover),
+}
+
+/// The footer's popovers: a button's commands and settings, in a list above it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Popover {
+    Keys,
+    Claude,
+    Git,
+    Layout,
+    Theme,
+    Stats,
+    Kalipso,
 }
 
 pub struct Command {
@@ -55,17 +67,27 @@ const fn keys(
     }
 }
 
+const fn popover(name: &'static str, kind: Popover) -> Command {
+    Command {
+        name,
+        keys: "",
+        place: Place::Here,
+        action: Action::Popover(kind),
+    }
+}
+
 use KeyCode::{Char, F};
 use Place::{Here, Left, Pane};
 
 pub const COMMANDS: &[Command] = &[
     keys("Show every command", "F1", Here, &[(F(1), NONE)]),
-    Command {
-        name: "Change the theme or the accent color",
-        keys: "",
-        place: Here,
-        action: Action::Appearance,
-    },
+    popover("Show the keys for the focused pane", Popover::Keys),
+    popover("Claude pane: new tabs, model and effort", Popover::Claude),
+    popover("Git: commit, compare, pull request, review", Popover::Git),
+    popover("Layout: panes, zoom and hidden files", Popover::Layout),
+    popover("Change the theme or the accent color", Popover::Theme),
+    popover("Show the project's stats", Popover::Stats),
+    popover("Kalipso: version and updates", Popover::Kalipso),
     keys("Go to the Files pane", "Alt+1", Here, &[(Char('1'), ALT)]),
     keys("Go to the editor", "Alt+2", Here, &[(Char('2'), ALT)]),
     keys("Go to the Claude pane", "Alt+3", Here, &[(Char('3'), ALT)]),
@@ -255,17 +277,24 @@ pub const COMMANDS: &[Command] = &[
     keys("History: reload", "R", Left(HISTORY), &[(Char('R'), NONE)]),
 ];
 
-/// The footer's buttons, each with the command it runs.
+/// The footer's buttons, each with the command it runs. Those that open a popover get a ▴.
 pub const FOOTER: [(&str, &str); 8] = [
-    ("F1 Commands", "Show every command"),
+    ("Keys", "Show the keys for the focused pane"),
     ("Find", "Find a file by name"),
     ("Search", "Search the project's text"),
-    ("Terminal", "New terminal tab"),
-    ("Commit", "Changes: commit, with messages Claude writes"),
-    ("PR", "Changes: open a pull request"),
-    ("Review", "Changes: review the changes with Claude"),
+    ("Claude", "Claude pane: new tabs, model and effort"),
+    ("Git", "Git: commit, compare, pull request, review"),
+    ("Layout", "Layout: panes, zoom and hidden files"),
     ("Theme", "Change the theme or the accent color"),
+    ("Stats", "Show the project's stats"),
 ];
+
+/// The command that opens `kind`'s popover.
+pub fn popover_command(kind: Popover) -> &'static Command {
+    (COMMANDS.iter())
+        .find(|command| matches!(command.action, Action::Popover(k) if k == kind))
+        .expect("every popover has a command")
+}
 
 pub fn named(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.name == name)
