@@ -16,6 +16,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # A tag ahead of the version would be offered to every copy again after it updates, as
+      # Kalipso compares the tag with the version it was built with.
+      - name: Check the tag matches the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          for file in Cargo.toml desktop/Cargo.toml; do
+            grep -qx "version = \"${TAG#v}\"" "$file" ||
+              { echo "::error file=$file::$TAG doesn't match its version"; exit 1; }
+          done
       - run: rustup toolchain install stable --profile minimal
       - run: cargo test --locked
       - run: cargo build --release --locked
