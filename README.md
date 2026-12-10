@@ -63,7 +63,7 @@ say yes, so there's nothing to run again.
 - **Three panes** with tabs: files, editor and Claude, driven by Alt keys and the mouse.
 - **Claude Code on the right**, started as Opus 5.5 at xhigh effort, in tabs. `!` runs shell commands, and everything else is Claude Code's own.
 - **Claude sees the editor**: the open file and selection, Alt+K to mention them, and its edits shown as diffs you accept with Ctrl+S.
-- **Git next to your files**, like VS Code's Source Control: a Changes tab with every changed file and its diff, and a History tab with the branch graph and every commit.
+- **Git next to your files**, like VS Code's Source Control: a Changes tab with every changed file and its diff, and a History tab with the branch graph and every commit. Compare any two branches, cherry-pick, and let Claude write Conventional Commits and pull requests (with no AI attribution) or review your changes.
 - **Editor** with undo/redo, find, go to line, git change gutter, and fuzzy file and text search. Files Claude changes reload by themselves.
 - **Language servers** for Rust, Python, TypeScript, Go and C/C++: diagnostics and go to definition, started only with your consent.
 - **Updates itself**: it checks for a release every hour, asks, installs it, and reopens in the same folder with Claude's conversation intact.

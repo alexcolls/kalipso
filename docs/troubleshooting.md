@@ -62,6 +62,9 @@ kalipso-cli looks for `claude` on your `PATH`, then in `~/.local/bin`, then on y
 shell's `PATH` (for nvm and similar). Type `y` to run Anthropic's installer there, or install
 [Claude Code](https://claude.com/claude-code) yourself and press Alt+T in the pane, then 2.
 
+The Changes tab's `c` and `P` look for `claude` only on your `PATH` and in `~/.local/bin`, so a copy
+installed through nvm needs to be on the `PATH` kalipso-cli starts with.
+
 ## No update is offered
 
 kalipso-cli asks GitHub with `curl`, so it needs both, and it waits until you've paused for 10

@@ -34,7 +34,7 @@ These work everywhere, including inside the Claude pane.
 | Alt+Shift+←/→ | Move the focused pane's border, or the editor's border on that side |
 | Alt+Z | Zoom the focused pane to full screen and back |
 | Ctrl+B | Hide / show the Files pane (not in the Claude pane, where Claude Code uses it). Going to Files shows it |
-| Alt+T / Alt+W | New / close a tab in the focused pane. In the Claude pane, Alt+T asks what the tab runs |
+| Alt+T / Alt+W | New / close a tab in the focused pane. In the Claude pane, the new tab asks what to run |
 | Alt+PgUp / Alt+PgDn | Previous / next tab |
 | Ctrl+Q | Quit |
 
@@ -70,7 +70,8 @@ icons.
 The pane has three tabs: **Files**, **Changes** and **History**. Switch with Tab / Shift+Tab,
 Alt+PgUp / Alt+PgDn or a click. Alt+Z gives the pane the whole screen, which helps with the history graph.
 
-- **Changes** lists every changed file with its `git status --short` letters.
+- **Changes** lists every changed file with its `git status --short` letters, or compares two
+  branches.
 - **History** shows the commits on every branch, remote branch and tag, with git's branch graph.
 
 Diffs and commits open in one read-only editor tab, which each new one replaces.
@@ -79,8 +80,50 @@ Diffs and commits open in one read-only editor tab, which each new one replaces.
 |---|---|---|
 | Changes | Enter or click | Show the diff against HEAD, or open the file if it's new |
 | Changes | `o` | Open the file |
+| Changes | Space / `a` | Choose a file / all files, or none, for `c` and `r` |
+| Changes | `c` | Commit, with messages Claude writes |
+| Changes | `b` | Compare two branches |
+| Changes | `P` | Open a pull request |
+| Changes | `r` | Have Claude review the changes |
+| Changes | `R` | Reload |
 | History | Enter or click | Show the commit and its diff |
+| History | `p` | Cherry-pick the commit onto the current branch |
 | History | `R` | Reload |
+
+The Changes tab's buttons, under its title, do the same as these keys.
+
+### Commits and pull requests
+
+`c` sends the diff of the chosen files (all of them if none are chosen) to Claude Code, as
+`claude -p --model claude-sonnet-5-5`, without tools or the project's settings. Claude groups them into
+[Conventional Commits](https://www.conventionalcommits.org/), one per feature, fix, refactor and so on,
+with no `Co-Authored-By` lines or mentions of AI. Kalipso also removes any such lines Claude adds. The
+commits open in the editor, and `y` makes them with your own git and identity, hooks included. Each
+commit takes only its own files, so anything else you staged stays staged.
+
+`P` asks which branch to merge the current one into, or uses the compared branches, and Claude writes
+a Conventional title and a body with Summary, Changes and Testing sections. After you check it, `y`
+pushes the branch to `origin` and opens the pull request with the [GitHub CLI](https://cli.github.com/)
+(`gh`).
+
+`r` opens a Claude Code tab that reviews the chosen changes, or the compared branches, for bugs,
+edge cases, security problems and improvements. It only reports; ask it to fix what it finds.
+
+### Comparing branches
+
+`b` asks for a branch and then the one to compare it with, as a pull request between them would show
+it: the commits only the first has, then the files it changed since they split. Choose
+**Uncommitted changes**, or press Esc, to go back.
+
+| Key | Action |
+|---|---|
+| Enter or click | Show the commit, or how the file changed |
+| `p` | Cherry-pick the commit onto the current branch |
+| `g` | Take the file as it is on the compared branch, replacing yours |
+| `P` / `r` | Pull request / review for these branches |
+
+Each git action asks first. If a cherry-pick conflicts, the conflicted files show as `UU`: fix them,
+then run `git cherry-pick --continue`, or `--abort`, in a terminal tab.
 
 ## Editor
 
@@ -116,9 +159,10 @@ project folder, as `claude --model claude-opus-5-5 --effort xhigh`. Everything i
 `!` runs a shell command, `/model` and `/effort` change the model and effort for that session,
 Shift+Tab cycles the permission mode, and Esc interrupts.
 
-Alt+T asks what the new tab runs: **1** a terminal (your login shell), **2** Claude Code or **3**
-Codex. Press the number, or pick with ↑/↓ and Enter. If Codex isn't installed, its tab offers
-OpenAI's installer (`npm install -g @openai/codex`), as Claude's does. Shift+←/→ switch tabs.
+Alt+T opens a new tab that asks what to run in it: **1** a terminal (your login shell), **2** Claude
+Code or **3** Codex. Press the number, pick with ↑/↓ and Enter, or click one, and it starts in that
+tab. Esc closes the tab instead. If Codex isn't installed, its tab offers OpenAI's installer
+(`npm install -g @openai/codex`), as Claude's does. Shift+←/→ switch tabs.
 
 Every key goes to the tab's program except the global keys above, Shift+←/→ and Alt+S, which enters
 scroll mode (Esc or `q` leaves). Shift+Enter adds a line in the Kalipso window and in terminals with
