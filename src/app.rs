@@ -840,7 +840,7 @@ impl App {
         let stop = if self.claude.tabs.is_empty() {
             ""
         } else {
-            " Claude will be stopped."
+            " Terminal will be closed."
         };
         self.modal = Some(Modal::Confirm {
             title: format!("Kalipso {tag} is out.{stop} Update and reopen?"),
@@ -2277,11 +2277,11 @@ impl App {
             return true;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q') {
-            // Kalipso can't tell whether Claude is mid-task, so an open session always asks.
+            // Kalipso can't tell whether a tab is mid-task, so an open one always asks.
             let worry = match (self.editor.has_unsaved(), !self.claude.tabs.is_empty()) {
-                (true, true) => Some("Unsaved changes will be lost and Claude stopped. Quit?"),
-                (true, false) => Some("Unsaved changes will be lost. Quit?"),
-                (false, true) => Some("Claude will be stopped. Quit?"),
+                (true, true) => Some("Terminal will be closed, unsaved files will be lost. Quit?"),
+                (true, false) => Some("Unsaved files will be lost. Quit?"),
+                (false, true) => Some("Terminal will be closed. Quit?"),
                 (false, false) => None,
             };
             match worry {
