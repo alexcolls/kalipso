@@ -238,6 +238,12 @@ pub const COMMANDS: &[Command] = &[
     ),
     keys("Files: refresh", "R", Left(0), &[(Char('R'), NONE)]),
     keys(
+        "Files pane: next tab",
+        "Shift+→",
+        Pane(Focus::Files),
+        &[(KeyCode::Right, SHIFT)],
+    ),
+    keys(
         "Changes: commit, with messages Claude writes",
         "c",
         Left(CHANGES),

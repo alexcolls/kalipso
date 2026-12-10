@@ -1530,9 +1530,11 @@ impl App {
     }
 
     fn on_left_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Tab => return self.cycle_tab(1),
-            KeyCode::BackTab => return self.cycle_tab(-1),
+        match (key.modifiers, key.code) {
+            (KeyModifiers::SHIFT, KeyCode::Right) | (_, KeyCode::Tab) => return self.cycle_tab(1),
+            (KeyModifiers::SHIFT, KeyCode::Left) | (_, KeyCode::BackTab) => {
+                return self.cycle_tab(-1);
+            }
             _ => {}
         }
         if self.left == 0 {
@@ -4486,6 +4488,10 @@ mod tests {
         press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
         assert_eq!(app.left, 0);
         press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
+        assert_eq!(app.left, CHANGES);
+        press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
+        assert_eq!(app.left, HISTORY, "so do Shift+←/→");
+        press(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
         assert_eq!(app.left, CHANGES);
         let screen = screen_text(&mut app);
         assert!(screen.contains(" M a.txt"), "{screen}");
