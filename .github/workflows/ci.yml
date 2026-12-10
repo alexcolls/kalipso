@@ -8,9 +8,15 @@ on:
 permissions:
   contents: read
 
+# A new push makes the run for the one before it pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal -c clippy -c rustfmt
@@ -31,6 +37,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    # GitHub sometimes has no macOS runner free for 15 minutes, which failed main's CI. A push
+    # was already checked on its pull request, where macOS still has to pass.
+    continue-on-error: ${{ matrix.os == 'macos-latest' && github.event_name == 'push' }}
     defaults:
       run:
         shell: bash
