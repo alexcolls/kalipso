@@ -279,9 +279,11 @@ mod tests {
             "{}",
             term.contents()
         );
+        // The prompt can arrive a line at a time, so wait for this line too.
         assert!(
-            term.contents().contains("mkdir -p"),
-            "shows the install command"
+            wait_for(&mut term, &rx, "mkdir -p"),
+            "shows the install command: {}",
+            term.contents()
         );
         answer(&mut term, "y");
         assert!(
