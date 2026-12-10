@@ -2838,11 +2838,26 @@ impl App {
             }
             MouseEventKind::Up(MouseButton::Left) => match &mut self.selection {
                 Some(selection) if selection.start != selection.end => selection.copy = true,
-                _ => self.selection = None,
+                Some(_) => {
+                    self.selection = None;
+                    self.open_url_at(position);
+                }
+                None => {}
             },
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => self.selection = None,
             _ => {}
         }
+    }
+
+    /// A click on a URL in the Claude pane opens it, as the window can't see the click.
+    fn open_url_at(&mut self, (column, row): (u16, u16)) {
+        let Some(url) = self.claude.url_at(column, row) else {
+            return;
+        };
+        self.message = Some(match term::open_url(&url) {
+            Ok(()) => format!("Opening {url}"),
+            Err(err) => format!("Can't open {url}: {err}"),
+        });
     }
 
     fn draw_selection(&mut self, frame: &mut Frame) {

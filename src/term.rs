@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender, SyncSender};
 use std::thread;
@@ -203,6 +204,74 @@ impl Term {
         self.send(bytes.into_bytes());
     }
 
+    /// The http(s) URL at `column`, `row` of the window, if there's one. A URL too long for
+    /// its row goes on at the start of the next.
+    pub fn url_at(&self, column: u16, row: u16) -> Option<String> {
+        let screen = self.parser.screen();
+        let (rows, cols) = screen.size();
+        let (row, col) = (
+            row.checked_sub(self.origin.1)?,
+            column.checked_sub(self.origin.0)?,
+        );
+        if row >= rows || col >= cols {
+            return None;
+        }
+        // One char per cell, so a char's index is its column.
+        let text = |r: u16| -> Vec<char> {
+            (0..cols)
+                .map(|c| {
+                    let cell = screen.cell(r, c);
+                    (cell.and_then(|cell| cell.contents().chars().next())).unwrap_or(' ')
+                })
+                .collect()
+        };
+        // ponytail: a row whose text reaches the last 3 columns is taken to wrap onto the next,
+        // so a URL that ends right there may get the next row's first word.
+        let last_text = |r: u16| text(r).iter().rposition(|c| !c.is_whitespace());
+        let wraps = |r: u16| r + 1 < rows && last_text(r) >= Some(cols.saturating_sub(3) as usize);
+        let (mut first, mut last) = (row, row);
+        while first > 0 && wraps(first - 1) {
+            first -= 1;
+        }
+        while wraps(last) {
+            last += 1;
+        }
+        let (mut chars, mut at) = (Vec::new(), None);
+        for r in first..=last {
+            let line = text(r);
+            let start = match r {
+                _ if r == first => 0,
+                _ => line.iter().position(|c| !c.is_whitespace()).unwrap_or(0),
+            };
+            let end = match r {
+                _ if r == last => line.len(),
+                _ => last_text(r).map_or(start, |end| end + 1),
+            };
+            for (c, &ch) in line.iter().enumerate().take(end).skip(start) {
+                if (r, c as u16) == (row, col) {
+                    at = Some(chars.len());
+                }
+                chars.push(ch);
+            }
+        }
+        let at = at?;
+        let stop = |c: &char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`');
+        if stop(&chars[at]) {
+            return None;
+        }
+        let left = chars[..at].iter().rposition(stop).map_or(0, |i| i + 1);
+        let right = chars[at..]
+            .iter()
+            .position(stop)
+            .map_or(chars.len(), |i| at + i);
+        let word: String = chars[left..right].iter().collect();
+        let start = word.find("https://").or_else(|| word.find("http://"))?;
+        let url = word[start..].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
+        url.split_once("://")
+            .is_some_and(|(_, rest)| !rest.is_empty())
+            .then(|| url.to_owned())
+    }
+
     /// The wheel at `column`, `row` of the window.
     pub fn wheel(&mut self, up: bool, column: u16, row: u16) {
         let screen = self.parser.screen();
@@ -392,6 +461,23 @@ pub fn spawn(
     })
 }
 
+/// Opens `url` in the default browser.
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut child = Command::new(program)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    thread::spawn(move || child.wait()); // Not left a zombie.
+    Ok(())
+}
+
 /// A tab in the Claude pane. Alt+T's new tab first asks what to run, then runs it in place.
 pub enum Tab {
     Menu { number: u64, selected: usize },
@@ -566,6 +652,14 @@ impl Terminals {
             },
         }
         Ok(())
+    }
+
+    /// The URL at `column`, `row` of the window in the open tab, if there's one.
+    pub fn url_at(&self, column: u16, row: u16) -> Option<String> {
+        match self.tabs.get(self.active)? {
+            Tab::Run(term) => term.url_at(column, row),
+            Tab::Menu { .. } => None,
+        }
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -903,6 +997,36 @@ mod tests {
             size: (24, 80),
             origin: (0, 0),
         }
+    }
+
+    #[test]
+    fn a_url_is_found_under_the_mouse_even_when_it_wraps() {
+        let (input, _sent) = mpsc::channel();
+        let mut term = fake_term(input);
+        term.origin = (10, 2);
+        // An 80-column screen: the long URL fills row 2 and goes on, indented, on row 3.
+        let long = format!("  https://claude.ai/oauth?code={}", "x".repeat(49));
+        assert_eq!(long.len(), 80);
+        term.parser.process(
+            format!(
+                "PR: https://github.com/o/r/pull/42.\r\n[docs](http://x.io/a)\r\n{long}\r\n  yz&s=1 done\r\n"
+            )
+            .as_bytes(),
+        );
+        let at = |column: u16, row: u16| term.url_at(10 + column, 2 + row);
+        assert_eq!(at(10, 0).as_deref(), Some("https://github.com/o/r/pull/42"));
+        assert_eq!(at(0, 0), None, "not on a URL");
+        assert_eq!(at(3, 0), None, "a space");
+        assert_eq!(
+            at(12, 1).as_deref(),
+            Some("http://x.io/a"),
+            "a markdown link"
+        );
+        let wrapped = format!("{}yz&s=1", long.trim_start());
+        assert_eq!(at(5, 2), Some(wrapped.clone()));
+        assert_eq!(at(3, 3), Some(wrapped), "from the row it goes on in");
+        assert_eq!(at(9, 3), None, "the word after it");
+        assert_eq!(term.url_at(5, 5), None, "left of the pane");
     }
 
     #[test]
