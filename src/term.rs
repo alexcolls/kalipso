@@ -143,7 +143,24 @@ impl Term {
     pub fn on_key(&mut self, key: KeyEvent, scroll_mode: &mut bool) {
         if *scroll_mode {
             let page = self.size.0 as isize;
+            // Full-screen programs like Claude Code keep no scrollback here, so they scroll themselves.
+            let full_screen = self.parser.screen().alternate_screen();
             match key.code {
+                KeyCode::Up | KeyCode::Down if full_screen => {
+                    self.wheel(key.code == KeyCode::Up, self.origin.0, self.origin.1)
+                }
+                KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End
+                    if full_screen =>
+                {
+                    // Claude Code's top and bottom are Ctrl+Home and Ctrl+End.
+                    let modifiers = match key.code {
+                        KeyCode::Home | KeyCode::End => KeyModifiers::CONTROL,
+                        _ => KeyModifiers::NONE,
+                    };
+                    let key = KeyEvent::new(key.code, modifiers);
+                    let bytes = key_to_bytes(key, self.parser.screen().application_cursor());
+                    self.send(bytes);
+                }
                 KeyCode::Up => self.scroll(1),
                 KeyCode::Down => self.scroll(-1),
                 KeyCode::PageUp => self.scroll(page),
@@ -903,4 +920,24 @@ mod tests {
         assert_eq!(sent.try_recv().unwrap(), b"\x1b[A\x1b[A\x1b[A");
     }
 
+    #[test]
+    fn scroll_mode_moves_full_screen_programs() {
+        let (input, sent) = mpsc::channel();
+        let mut term = fake_term(input);
+        term.parser.process(b"\x1b[?1049h\x1b[?1002h\x1b[?1006h");
+        let mut scroll_mode = false;
+        let mut press = |term: &mut Term, code, modifiers| {
+            term.on_key(KeyEvent::new(code, modifiers), &mut scroll_mode)
+        };
+        press(&mut term, KeyCode::Char('s'), KeyModifiers::ALT);
+        press(&mut term, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(sent.try_recv().unwrap(), b"\x1b[<64;1;1M");
+        press(&mut term, KeyCode::PageUp, KeyModifiers::NONE);
+        assert_eq!(sent.try_recv().unwrap(), b"\x1b[5~");
+        press(&mut term, KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(sent.try_recv().unwrap(), b"\x1b[1;5H");
+        press(&mut term, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(sent.try_recv().is_err(), "Esc only leaves scroll mode");
+        assert!(!scroll_mode);
+    }
 }
