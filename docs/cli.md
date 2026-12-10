@@ -103,7 +103,11 @@ Alt+PgUp / Alt+PgDn or a click. Alt+Z gives the pane the whole screen, which hel
 
 - **Changes** lists every changed file with its `git status --short` letters, or compares two
   branches.
-- **History** shows the commits on every branch, remote branch and tag, with git's branch graph.
+- **History** shows the commits on every branch, remote branch and tag as a coloured branch graph:
+  each branch keeps its own lane and colour, `◉` marks HEAD, and names show as
+  `(HEAD -> main, origin/main, tag: v1)`. When the tab is tall enough, the selected commit's full
+  hash, author and email, date, parents and whole message show under the list. Reaching the
+  bottom reads older commits.
 
 Diffs and commits open in one read-only editor tab, which each new one replaces.
 
@@ -118,10 +122,19 @@ Diffs and commits open in one read-only editor tab, which each new one replaces.
 | Changes | `r` | Have Claude review the changes |
 | Changes | `R` | Reload |
 | History | Enter or click | Show the commit and its diff |
+| History | `c` | Check out a branch on the commit, a remote one as a new local branch, or the commit on no branch |
+| History | `b` | Make a branch at the commit and switch to it |
+| History | `t` | Tag the commit |
 | History | `p` | Cherry-pick the commit onto the current branch |
+| History | `v` | Revert the commit: a new commit that undoes it |
+| History | `x` | Reset the current branch to the commit: soft, mixed or hard (hard asks again) |
+| History | `y` | Copy the commit's full hash |
+| History | `/` / `n` | Find a commit by hash, name, message or author / the next one |
+| History | `a` | Every branch, or only the current one |
+| History | `r` | Have Claude review the commit |
 | History | `R` | Reload |
 
-The Changes tab's buttons, under its title, do the same as these keys.
+The Changes and History tabs' buttons, under their titles, do the same as these keys.
 
 ### Commits and pull requests
 
