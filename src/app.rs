@@ -1259,7 +1259,10 @@ impl App {
             .take_proposals(|p| p.client == client && p.tab == tab);
         self.answer(replaced, false);
         let path = self.root.join(text("new_file_path"));
-        let current = fs::read_to_string(self.root.join(text("old_file_path"))).unwrap_or_default();
+        // Claude names the file, so it may be a pipe or a device: one that blocks or never ends.
+        let current = editor::load_text(&self.root.join(text("old_file_path")))
+            .map(|(text, _)| text)
+            .unwrap_or_default();
         let proposal = Proposal { client, tab, call };
         self.editor
             .open_proposal(proposal, &path, &current, text("new_file_contents"));
@@ -4102,6 +4105,15 @@ mod tests {
         assert_eq!(reply["id"], 2);
         assert_eq!(reply["result"]["content"][0]["text"], "DIFF_REJECTED");
         assert!(app.editor.docs.is_empty());
+
+        // Claude names the file, and reading a pipe would block forever.
+        let pipe = dir.join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let input =
+            json!({"old_file_path": pipe, "new_file_path": pipe, "new_file_contents": "x\n"});
+        app.open_diff(1, json!({}), &input);
+        assert_eq!(app.editor.doc().unwrap().title(), "pipe (proposed)");
         fs::remove_dir_all(&dir).unwrap();
     }
 
