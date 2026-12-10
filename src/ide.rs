@@ -82,7 +82,12 @@ impl Ide {
         let clients = Clients::default();
         let shared = clients.clone();
         thread::spawn(move || {
-            for (client, stream) in (1..).zip(listener.incoming().flatten()) {
+            for (client, stream) in (1..).zip(listener.incoming()) {
+                let Ok(stream) = stream else {
+                    // Out of file descriptors, say: accept would fail again at once.
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                };
                 let (tx, clients, token) = (tx.clone(), shared.clone(), token.clone());
                 thread::spawn(move || serve(client, stream, &token, &clients, &tx));
             }
@@ -177,11 +182,14 @@ fn serve(client: u64, stream: TcpStream, token: &str, clients: &Clients, tx: &Sy
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
+    // A local program that connects and says nothing would keep this thread and its socket.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut reader = BufReader::new(stream);
     let Some((key, protocol)) = handshake(&mut reader, token) else {
         let _ = writer.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
         return;
     };
+    let _ = reader.get_ref().set_read_timeout(None);
     let accept = base64(&sha1(format!("{key}{WEBSOCKET_GUID}").as_bytes()));
     let protocol = protocol.map_or(String::new(), |p| {
         format!("Sec-WebSocket-Protocol: {p}\r\n")

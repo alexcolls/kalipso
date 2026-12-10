@@ -51,7 +51,9 @@ pub fn collect(root: &Path) -> Vec<String> {
         "--count=1",
         "--format=%(refname:short)",
     ];
-    if let Some(tag) = git(&[&newest[..], &["refs/tags"]].concat()) {
+    // A tag named like `-x` would reach git as an option.
+    let tag = git(&[&newest[..], &["refs/tags"]].concat()).filter(|tag| git::is_ref(tag));
+    if let Some(tag) = tag {
         // Commits here that it doesn't have.
         let since = git(&["rev-list", "--count", &format!("{tag}..HEAD")]);
         let at = match since.as_deref() {
