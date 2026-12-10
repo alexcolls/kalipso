@@ -1,4 +1,5 @@
 mod app;
+mod changes;
 mod claude;
 mod editor;
 mod files;
