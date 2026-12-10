@@ -14,9 +14,9 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use tui_term::widget::{Cursor, PseudoTerminal};
 
-use crate::app::{Event, TabHits, tab_line};
+use crate::app::Event;
+use crate::ui::{TabHits, tab_line};
 
-pub const HINTS: &str = "Shift+Enter newline  Alt+T new  Alt+W close  Shift+←→ tabs  Alt+S scroll mode  wheel scrolls  drag copies";
 pub const MENU_HINTS: &str = "↑↓ choose  Enter or 1-3 start  Esc close  Shift+←→ tabs";
 pub const SCROLL_HINTS: &str = "SCROLL MODE  ↑↓ PgUp/PgDn Home/End move  Esc leaves";
 
@@ -694,11 +694,12 @@ impl Terminals {
         Ok(())
     }
 
-    pub fn hints(&self) -> &'static str {
+    /// The keys of the Alt+T menu or scroll mode, for the footer while either is open.
+    pub fn hints(&self) -> Option<&'static str> {
         match self.tabs.get(self.active) {
-            Some(Tab::Menu { .. }) => MENU_HINTS,
-            _ if self.scroll_mode => SCROLL_HINTS,
-            _ => HINTS,
+            Some(Tab::Menu { .. }) => Some(MENU_HINTS),
+            _ if self.scroll_mode => Some(SCROLL_HINTS),
+            _ => None,
         }
     }
 

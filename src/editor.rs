@@ -19,9 +19,9 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{TabHits, tab_line};
 use crate::git::{Mark, line_marks};
 use crate::lsp::Diagnostic;
+use crate::ui::{TabHits, tab_line};
 
 const TAB_WIDTH: usize = 4;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -37,8 +37,6 @@ pub const SELECTED: Modifier = Modifier::REVERSED;
 
 pub const PROPOSAL_HINTS: &str =
     "Proposed by Claude, editable.  Ctrl+S accept  Alt+W reject  Ctrl+Z/Y undo  Ctrl+F find";
-const HINTS: &str = "Ctrl+S save  Alt+W close tab  Alt+T new  Alt+K mention in Claude  Ctrl+P open  Alt+F search  F12 definition  Shift+F12 back  F8 problems  Ctrl+Z/Y undo  Ctrl+F find  Ctrl+G line";
-const VIEW_HINTS: &str = "Read-only.  ↑↓ PgUp/PgDn scroll  Ctrl+F find  Ctrl+C copy  Alt+W close";
 
 /// A position in a buffer. `col` is a byte offset, always on a char boundary.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -1337,14 +1335,11 @@ impl Editor {
         taken
     }
 
-    pub fn hints(&self) -> &'static str {
-        if self.docs.get(self.active).is_some_and(Doc::is_proposal) {
-            PROPOSAL_HINTS
-        } else if self.read_only() {
-            VIEW_HINTS
-        } else {
-            HINTS
-        }
+    /// The keys of a Claude proposal, for the footer while one is open.
+    pub fn hints(&self) -> Option<&'static str> {
+        (self.docs.get(self.active))
+            .is_some_and(Doc::is_proposal)
+            .then_some(PROPOSAL_HINTS)
     }
 
     /// Whether the active tab is a view, which can be read but not changed.
