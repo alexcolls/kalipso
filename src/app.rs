@@ -130,7 +130,7 @@ impl Focus {
         match self {
             Focus::Files => " 1 Files ",
             Focus::Editor => " 2 Editor ",
-            Focus::Claude => " 3 Claude ",
+            Focus::Claude => " 3 Terminal ",
         }
     }
 }
@@ -4137,7 +4137,7 @@ mod tests {
             .iter()
             .map(|c| c.symbol())
             .collect::<String>();
-        for title in ["1 Files", "2 Editor", "3 Claude"] {
+        for title in ["1 Files", "2 Editor", "3 Terminal"] {
             assert!(text.contains(title), "missing {title}");
         }
     }

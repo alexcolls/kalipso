@@ -17,7 +17,7 @@ your Claude plan or an API key. Kalipso never sees those credentials.
 
 ## Layout
 
-Three panes: **1 Files**, **2 Editor**, **3 Claude**. Each has tabs: Files, Changes and History on
+Three panes: **1 Files**, **2 Editor**, **3 Terminal**. Each has tabs: Files, Changes and History on
 the left, open files in the editor, and Claude sessions, terminals and Codex on the right.
 A click also focuses a pane, and dragging the border between two panes resizes them. Kalipso
 remembers the sizes. The status line always lists the focused pane's keys.
