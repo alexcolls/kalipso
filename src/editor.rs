@@ -29,6 +29,9 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const CHECKPOINT_EVERY: usize = 256;
 /// Longer lines (minified bundles) render plain: syntect gets very slow on them.
 const MAX_HIGHLIGHT_LINE: usize = 4096;
+/// How far above the screen highlighting starts over when the parsed part is further up.
+/// Parsing every line to the end of a 10 MB file took 26 s (release build), on the UI thread.
+const SYNC_LINES: usize = 500;
 /// Selected text swaps its colors, which reads well in any color scheme.
 pub const SELECTED: Modifier = Modifier::REVERSED;
 
@@ -996,10 +999,23 @@ impl Highlight {
             let state = HighlightState::new(&highlighter, ScopeStack::new());
             self.checkpoints.push((ParseState::new(self.syntax), state));
         }
-        let start = (missing / CHECKPOINT_EVERY).min(self.checkpoints.len() - 1) * CHECKPOINT_EVERY;
+        let mut start =
+            (missing / CHECKPOINT_EVERY).min(self.checkpoints.len() - 1) * CHECKPOINT_EVERY;
         let (mut parse, mut high) = self.checkpoints[start / CHECKPOINT_EVERY].clone();
+        // ponytail: like vim's syntax sync, a long jump starts fresh a little above the screen,
+        // so a comment or string opened further up can be coloured wrong there. Parse on a
+        // worker thread if that ever bothers anyone.
+        let far = missing > start + SYNC_LINES;
+        if far {
+            start = missing - SYNC_LINES;
+            parse = ParseState::new(self.syntax);
+            high = HighlightState::new(&highlighter, ScopeStack::new());
+        }
         for (index, line) in lines.iter().enumerate().take(last).skip(start) {
-            if index % CHECKPOINT_EVERY == 0 && index / CHECKPOINT_EVERY == self.checkpoints.len() {
+            if !far
+                && index % CHECKPOINT_EVERY == 0
+                && index / CHECKPOINT_EVERY == self.checkpoints.len()
+            {
                 self.checkpoints.push((parse.clone(), high.clone()));
             }
             let long = line.len() > MAX_HIGHLIGHT_LINE;
@@ -2166,7 +2182,9 @@ mod tests {
         let mut lines: Vec<String> = (0..600).map(|i| format!("let x{i} = {i};")).collect();
         let syntax = syntax_for_token("rs");
         let mut hl = Highlight::new(syntax);
-        hl.prepare(&lines, 550, 560);
+        for top in [0, 400, 550] {
+            hl.prepare(&lines, top, top + 10);
+        }
         assert!(hl.cache.contains_key(&555));
         assert!(hl.checkpoints.len() >= 3, "states saved on the way down");
         // Open a block comment above the viewport: everything below must be recoloured.
@@ -2176,6 +2194,17 @@ mod tests {
         assert!(!hl.cache.contains_key(&555));
         hl.prepare(&lines, 550, 560);
         assert_ne!(hl.cache[&555], before);
+
+        // A long jump starts over a little above the screen, rather than parsing from the top.
+        let lines: Vec<String> = (0..5000).map(|i| format!("let x{i} = {i};")).collect();
+        let mut hl = Highlight::new(syntax);
+        hl.prepare(&lines, 4900, 4910);
+        assert!(hl.cache.contains_key(&4905));
+        assert_eq!(
+            hl.cache.len(),
+            SYNC_LINES + 10,
+            "only from {SYNC_LINES} lines above"
+        );
     }
 
     #[test]
