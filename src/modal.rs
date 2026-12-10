@@ -1,0 +1,437 @@
+//! Popups: what they ask, what happens with the answer, and drawing them.
+
+use std::path::PathBuf;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use unicode_width::UnicodeWidthStr;
+
+use crate::changes;
+use crate::commands::Popover;
+use crate::editor::{Buffer, col_to_display, render_line};
+use crate::theme;
+use crate::ui::TabHits;
+
+/// Rows the tallest popover shows before it scrolls.
+const POPOVER_ROWS: usize = 18;
+
+/// What to do when a popup is answered.
+pub enum Then {
+    NewFile(PathBuf),
+    NewDir(PathBuf),
+    Rename(PathBuf),
+    Delete(PathBuf),
+    SaveAs,
+    Overwrite,
+    CloseDoc(usize),
+    Find,
+    GoToLine,
+    Quit,
+    OpenFile,
+    SearchProject,
+    OpenMatch(String),
+    StartServer(usize),
+    Update(String),
+    /// The Changes tab's `b`: the branch whose changes to show, then the one to compare with.
+    CompareHead,
+    CompareBase(String),
+    /// The branch a pull request from the current one goes into.
+    PrBase,
+    Commit(changes::Plan),
+    OpenPr(changes::PrDraft),
+    CherryPick(String),
+    /// The History tab's `c`: the picked branch, or the commit on no branch.
+    Checkout,
+    /// A new branch, then a tag, at this commit.
+    Branch(String),
+    Tag(String),
+    Revert {
+        hash: String,
+        merge: bool,
+    },
+    /// How to reset the current branch to this commit. Hard asks again, with `HardReset`.
+    ResetMode(String),
+    HardReset(String),
+    FindCommit,
+    TakeFile {
+        branch: String,
+        path: String,
+        deleted: bool,
+    },
+    /// F1's list: run the picked command.
+    Command,
+    /// A footer popover: run the picked command, or change the picked setting and stay open.
+    Popover(Popover),
+}
+
+pub enum Modal {
+    Input {
+        title: String,
+        input: Buffer,
+        then: Then,
+    },
+    Confirm {
+        title: String,
+        then: Then,
+    },
+    /// Says what's happening, and closes with Esc.
+    Wait(String),
+    Pick {
+        title: String,
+        items: Vec<String>,
+        filter: String,
+        /// Indexes into `items` that match the filter, best first.
+        shown: Vec<usize>,
+        selected: usize,
+        then: Then,
+        /// For a popover, the footer button it opens above. `None` centers it.
+        anchor: Option<Rect>,
+    },
+}
+
+impl Modal {
+    /// A text prompt with `value` selected, so typing replaces it.
+    pub fn input(title: impl Into<String>, value: &str, then: Then) -> Modal {
+        let mut input = Buffer::from_text(value);
+        input.edit_key(
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            1,
+            "",
+        );
+        Modal::Input {
+            title: title.into(),
+            input,
+            then,
+        }
+    }
+
+    pub fn pick(title: impl Into<String>, items: Vec<String>, then: Then) -> Modal {
+        let shown = (0..items.len()).collect();
+        Modal::Pick {
+            title: title.into(),
+            items,
+            filter: String::new(),
+            shown,
+            selected: 0,
+            then,
+            anchor: None,
+        }
+    }
+
+    pub fn popover(
+        kind: Popover,
+        title: String,
+        items: Vec<String>,
+        anchor: Option<Rect>,
+    ) -> Modal {
+        let mut modal = Modal::pick(title, items, Then::Popover(kind));
+        if let Modal::Pick { anchor: at, .. } = &mut modal {
+            *at = anchor;
+        }
+        modal
+    }
+}
+
+/// How well `query` matches `item`, or `None` if its letters don't appear in order. Ignores
+/// case, and favours runs of letters, word starts, the file name, and short items.
+pub fn fuzzy_score(item: &str, query: &str) -> Option<i64> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let item = item.to_lowercase();
+    let query = query.to_lowercase();
+    let mut wanted = query.chars().peekable();
+    let mut score = 0;
+    let mut previous = None;
+    let mut previous_matched = false;
+    for c in item.chars() {
+        let matched = wanted.peek() == Some(&c);
+        if matched {
+            wanted.next();
+            score += 1;
+            if previous_matched {
+                score += 4;
+            }
+            if previous.is_none_or(|p: char| !p.is_alphanumeric()) {
+                score += 6;
+            }
+        }
+        previous_matched = matched;
+        previous = Some(c);
+    }
+    if wanted.peek().is_some() {
+        return None;
+    }
+    let name_start = item.rfind('/').map_or(0, |slash| slash + 1);
+    if item[name_start..].contains(&query) {
+        score += 40;
+    } else if item.contains(&query) {
+        score += 20;
+    }
+    Some(score * 16 - item.chars().count() as i64)
+}
+
+/// Indexes of the items matching `filter`, best first. Ties keep the original order.
+pub fn rank(items: &[String], filter: &str) -> Vec<usize> {
+    let mut scored: Vec<(i64, usize)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| fuzzy_score(item, filter).map(|score| (score, index)))
+        .collect();
+    scored.sort_by_key(|&(score, _)| std::cmp::Reverse(score));
+    scored.into_iter().map(|(_, index)| index).collect()
+}
+
+/// A footer popover: a list right above its button, or in the middle when F1 opened it. Its
+/// settings have a ✓ when `is_set`. Returns where it is and where each row is.
+fn draw_popover(
+    frame: &mut Frame,
+    modal: &Modal,
+    is_set: &dyn Fn(&str) -> Option<bool>,
+) -> (Rect, TabHits) {
+    let Modal::Pick {
+        title,
+        items,
+        filter,
+        shown,
+        selected,
+        anchor,
+        ..
+    } = modal
+    else {
+        return (Rect::default(), TabHits::default());
+    };
+    let screen = frame.area();
+    let rows = shown.len().clamp(1, POPOVER_ROWS) as u16;
+    let widest = (shown.iter().take(200))
+        .map(|&index| items[index].width())
+        .max()
+        .unwrap_or(0) as u16;
+    // Borders, the ✓ and a space on the right.
+    let width = (widest + 5)
+        .max(title.width() as u16 + 6)
+        .clamp(24, 76)
+        .min(screen.width);
+    let area = match anchor {
+        Some(anchor) => {
+            let bottom = anchor.y.clamp(screen.y, screen.bottom());
+            let height = (rows + 2).min(bottom - screen.y);
+            let x = (anchor.x.min(screen.right().saturating_sub(width))).max(screen.x);
+            Rect::new(x, bottom - height, width, height)
+        }
+        None => {
+            let height = (rows + 2).min(screen.height);
+            let x = screen.x + (screen.width - width) / 2;
+            Rect::new(x, screen.y + (screen.height - height) / 3, width, height)
+        }
+    };
+    let mut block = popup_block(title);
+    if !filter.is_empty() {
+        let typed = Line::styled(
+            format!(" filter: {filter} "),
+            Style::new().add_modifier(Modifier::DIM),
+        );
+        block = block.title_bottom(typed);
+    }
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let mut hits = Vec::new();
+    if inner.is_empty() {
+        return (area, TabHits(hits));
+    }
+    if shown.is_empty() {
+        let none =
+            Paragraph::new("  nothing matches").style(Style::new().add_modifier(Modifier::DIM));
+        frame.render_widget(none, inner);
+    }
+    let visible = inner.height as usize;
+    let top = (*selected + 1).saturating_sub(visible);
+    for (row, &index) in shown.iter().enumerate().skip(top).take(visible) {
+        let item = &items[index];
+        let rect = Rect {
+            y: inner.y + (row - top) as u16,
+            height: 1,
+            ..inner
+        };
+        let (style, mark) = if row == *selected {
+            let on = Style::new().fg(Color::Black).bg(theme::accent());
+            (on, on)
+        } else {
+            (Style::new(), Style::new().fg(theme::accent()))
+        };
+        let check = if is_set(item) == Some(true) {
+            "✓ "
+        } else {
+            "  "
+        };
+        let mut line = vec![Span::styled(check, mark)];
+        if row == *selected {
+            line.push(Span::raw(item.clone()));
+        } else {
+            line.extend(item_spans(item));
+        }
+        frame.render_widget(Paragraph::new(Line::from(line)).style(style), rect);
+        hits.push((row, rect));
+    }
+    (area, TabHits(hits))
+}
+
+/// A popover row's words, with those that start with ▲ or ▼ in green or red.
+fn item_spans(item: &str) -> Vec<Span<'static>> {
+    (item.split_inclusive(' '))
+        .map(|word| match word.chars().next() {
+            Some('▲') => Span::styled(word.to_owned(), Style::new().fg(theme::RISE)),
+            Some('▼') => Span::styled(word.to_owned(), Style::new().fg(theme::FALL)),
+            _ => Span::raw(word.to_owned()),
+        })
+        .collect()
+}
+
+/// The frame of every popup and popover: the accent border, a bold title and a solid
+/// background, so it stands out from the panes behind it even in a see-through terminal.
+fn popup_block(title: &str) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(theme::accent()))
+        .style(Style::new().bg(Color::Black))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::new().add_modifier(Modifier::BOLD),
+        ))
+}
+
+/// Draws the popup. Returns where it is and, for a list, where each row is.
+pub fn draw_modal(
+    frame: &mut Frame,
+    modal: &Modal,
+    is_set: &dyn Fn(&str) -> Option<bool>,
+) -> (Rect, TabHits) {
+    if let Modal::Pick {
+        then: Then::Popover(_),
+        ..
+    } = modal
+    {
+        return draw_popover(frame, modal, is_set);
+    }
+    let screen = frame.area();
+    // Fade what's behind, so the eye goes to the popup. Popovers are small menus and don't.
+    frame
+        .buffer_mut()
+        .set_style(screen, Style::new().add_modifier(Modifier::DIM));
+    let (title, list_rows) = match modal {
+        Modal::Input { title, .. } | Modal::Confirm { title, .. } | Modal::Wait(title) => {
+            (title, 0)
+        }
+        Modal::Pick { title, shown, .. } => (title, shown.len().clamp(1, 14) as u16 + 1),
+    };
+    // Only rows that can be visible, because a file picker may hold thousands of items.
+    let wanted = match modal {
+        Modal::Pick { items, shown, .. } => shown
+            .iter()
+            .take(100)
+            .map(|&index| items[index].width().min(200) as u16 + 4)
+            .max()
+            .unwrap_or(0),
+        _ => 0,
+    };
+    let width = (title.width() as u16 + 6)
+        .max(wanted)
+        .clamp(44, 96)
+        .min(screen.width);
+    let height = (3 + list_rows).min(screen.height);
+    let area = Rect {
+        x: screen.x + (screen.width - width) / 2,
+        y: screen.y + (screen.height - height) / 3,
+        width,
+        height,
+    };
+    // The keys it takes, on the bottom border. A question and a wait say theirs inside.
+    let keys: &[(&str, &str)] = match modal {
+        Modal::Input { .. } => &[("Enter", "ok"), ("Esc", "cancel")],
+        Modal::Pick { .. } => &[("↑↓", "move"), ("Enter", "choose"), ("Esc", "close")],
+        _ => &[],
+    };
+    let mut hints = vec![Span::raw(" ")];
+    for (key, what) in keys {
+        let style = Style::new()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD);
+        hints.push(Span::styled(*key, style));
+        hints.push(Span::raw(format!(" {what}  ")));
+    }
+    let block = popup_block(title).title_bottom(Line::from(hints).right_aligned());
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let mut hits = Vec::new();
+    if inner.is_empty() {
+        return (area, TabHits(hits)); // Too small to show anything inside the border.
+    }
+    match modal {
+        Modal::Confirm { .. } => {
+            frame.render_widget(Paragraph::new("y yes    n no"), inner);
+        }
+        Modal::Wait(_) => {
+            frame.render_widget(
+                Paragraph::new("Esc to keep working while it carries on."),
+                inner,
+            );
+        }
+        Modal::Input { input, .. } => {
+            let line = &input.lines()[0];
+            let display = col_to_display(line, input.cursor.col);
+            let left = (display + 1).saturating_sub(inner.width as usize);
+            let selected = input.selection().map(|(start, end)| (start.col, end.col));
+            frame.render_widget(
+                Paragraph::new(render_line(line, &[], selected, left, inner.width as usize)),
+                inner,
+            );
+            frame.set_cursor_position((inner.x + (display - left) as u16, inner.y));
+        }
+        Modal::Pick {
+            items,
+            filter,
+            shown,
+            selected,
+            ..
+        } => {
+            let rows = inner.height.saturating_sub(1) as usize;
+            let top = (*selected + 1).saturating_sub(rows);
+            let mut lines = vec![Line::from(vec![
+                Span::styled("filter: ", Style::new().add_modifier(Modifier::DIM)),
+                Span::raw(filter.clone()),
+            ])];
+            if shown.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "(no matches)",
+                    Style::new().add_modifier(Modifier::DIM),
+                )));
+            }
+            for (row, &index) in shown.iter().enumerate().skip(top).take(rows) {
+                let style = if row == *selected {
+                    Style::new().fg(Color::Black).bg(theme::accent())
+                } else {
+                    Style::new()
+                };
+                let y = inner.y + (row - top) as u16 + 1;
+                hits.push((
+                    row,
+                    Rect {
+                        y,
+                        height: 1,
+                        ..inner
+                    },
+                ));
+                lines.push(Line::from(Span::styled(items[index].clone(), style)));
+            }
+            frame.render_widget(Paragraph::new(lines), inner);
+            frame.set_cursor_position((inner.x + 8 + filter.width() as u16, inner.y));
+        }
+    }
+    (area, TabHits(hits))
+}

@@ -44,6 +44,8 @@ fn latest() -> Option<String> {
     let out = Command::new("curl")
         .args([
             "-fsSLI",
+            "-m",
+            "30", // A stalled request would end the checks for the session.
             "-o",
             "/dev/null",
             "-w",
