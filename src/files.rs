@@ -14,11 +14,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::git::Change;
 
-pub const HINTS: &str = "Enter open  Ctrl+P find  Alt+F search  ←→ fold  n file  N folder  r rename  d delete  . hidden  R refresh  Tab tabs";
-pub const CHANGES_HINTS: &str = "Enter diff  o open  Space pick  a all  c commit  b compare  P pull request  r review  Tab tabs";
 pub const COMPARE_HINTS: &str =
     "Enter show  o open  p cherry-pick  g take file  P pull request  r review  R reload  Esc back";
-pub const HISTORY_HINTS: &str = "Enter show commit  p cherry-pick  R reload  Alt+Z zoom  Tab tabs";
 
 const MAX_LISTED_FILES: usize = 100_000;
 

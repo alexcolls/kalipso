@@ -7,6 +7,7 @@ mod files;
 mod git;
 mod ide;
 mod lsp;
+mod market;
 mod search;
 mod stats;
 mod term;
@@ -137,6 +138,7 @@ fn run(
 
     thread::spawn(editor::syntax); // Slow to load, so have it ready before the first file opens.
     let mut app = App::new(root, tx.clone());
+    market::watch(tx.clone());
     update::watch(tx); // After the settings say whether to.
     app.claude.resume = resume && claude::has_conversation(&ide::claude_dir(), &app.root);
     app.start_ide();
