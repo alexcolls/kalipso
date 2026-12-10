@@ -312,6 +312,15 @@ pub fn range_diff(root: &Path, base: &str, head: &str, paths: &[&str]) -> Option
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// How many commits HEAD is ahead of its upstream branch and behind it, if it has one.
+pub fn upstream(root: &Path) -> Option<(usize, usize)> {
+    let out =
+        output(git(root).args(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]))?;
+    let text = String::from_utf8(out).ok()?;
+    let (ahead, behind) = text.trim().split_once('\t')?;
+    Some((ahead.parse().ok()?, behind.parse().ok()?))
+}
+
 /// Whether HEAD already has `commit`, or a copy of its changes, as from an earlier cherry-pick.
 pub fn applied(root: &Path, commit: &str) -> bool {
     if commit.is_empty() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {

@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
 use crate::changes;
+use crate::commands::{self, Action, Place};
 use crate::editor::{
     self, Buffer, Doc, Editor, EditorCmd, Proposal, SELECTED, col_to_display, render_line,
 };
@@ -27,6 +28,7 @@ use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
 use crate::search;
 use crate::term::{Kind, Terminals};
+use crate::theme;
 use crate::update;
 
 const MAX_SEARCH_HITS: usize = 1000;
@@ -34,8 +36,8 @@ const MAX_SEARCH_HITS: usize = 1000;
 const GIT_CHECK_EVERY: u32 = 2;
 /// The tabs of the Files pane, and the indexes of the git ones.
 const LEFT_TABS: [&str; 3] = ["Files", "Changes", "History"];
-const CHANGES: usize = 1;
-const HISTORY: usize = 2;
+pub const CHANGES: usize = 1;
+pub const HISTORY: usize = 2;
 /// The first choice of the Changes tab's `b`, back to what isn't committed yet.
 const UNCOMMITTED: &str = "Uncommitted changes";
 /// Seconds without input before an update is offered, so a popup doesn't catch keys meant for a pane.
@@ -55,8 +57,9 @@ pub enum Event {
         id: u64,
     },
     Git(Option<git::Snapshot>),
-    /// The checked-out branch, for the status line.
-    Branch(Option<String>),
+    /// The checked-out branch, for the footer, and how many commits it is ahead of its
+    /// upstream and behind it.
+    Branch(Option<String>, Option<(usize, usize)>),
     History(Option<Vec<git::LogLine>>),
     Lsp {
         server: usize,
@@ -141,7 +144,7 @@ impl Areas {
     /// `files` and `claude` are those panes' shares of the width, from 0 to 1.
     pub fn compute(area: Rect, zoomed: Option<Focus>, files: f32, claude: f32) -> Areas {
         let [main, status] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(area);
         let mut areas = Areas {
             status,
             ..Areas::default()
@@ -306,6 +309,10 @@ pub enum Then {
         path: String,
         deleted: bool,
     },
+    /// F1's list: run the picked command.
+    Command,
+    /// A theme or an accent color.
+    Appearance,
 }
 
 pub enum Modal {
@@ -572,6 +579,15 @@ pub struct App {
     update: Option<String>,
     /// Seconds since the last input.
     idle: u32,
+    /// Escape sequences for the terminal itself, such as a theme's colors, to write before the
+    /// next frame.
+    pub to_terminal: String,
+    /// Whether a theme changed the terminal's colors, which then go back on quitting.
+    pub themed: bool,
+    /// Commits ahead of the upstream branch and behind it.
+    upstream: Option<(usize, usize)>,
+    /// The footer's buttons from the last draw.
+    footer: TabHits,
 }
 
 impl App {
@@ -622,6 +638,73 @@ impl App {
             told_selection: None,
             update: None,
             idle: 0,
+            to_terminal: String::new(),
+            themed: false,
+            upstream: None,
+            footer: TabHits::default(),
+        }
+        .with_saved_colors()
+    }
+
+    /// Applies the theme and accent chosen in an earlier session.
+    fn with_saved_colors(mut self) -> App {
+        if let Some(accent) = self.servers.config["accent"].as_str() {
+            theme::set_accent(accent);
+        }
+        if let Some(name) = self.servers.config["theme"].as_str().map(str::to_owned) {
+            self.set_theme(&name);
+        }
+        self
+    }
+
+    fn set_theme(&mut self, name: &str) {
+        if let Some(sequence) = theme::sequence(name) {
+            self.to_terminal += &sequence;
+            self.themed = name != theme::OWN;
+        }
+    }
+
+    fn appearance_menu(&mut self) {
+        let themes = (theme::THEMES.iter().map(|theme| theme.0)).chain([theme::OWN]);
+        let mut items: Vec<String> = themes.map(|name| format!("Theme: {name}")).collect();
+        items.extend(
+            theme::ACCENTS
+                .iter()
+                .map(|(name, _)| format!("Accent: {name}")),
+        );
+        self.modal = Some(Modal::pick(
+            "Theme and accent color",
+            items,
+            Then::Appearance,
+        ));
+    }
+
+    fn command_menu(&mut self) {
+        let items = commands::COMMANDS
+            .iter()
+            .map(|command| command.item())
+            .collect();
+        let title = "Every command: type to filter, Enter runs it";
+        self.modal = Some(Modal::pick(title, items, Then::Command));
+    }
+
+    /// Presses `command`'s keys where they belong.
+    fn run_command(&mut self, command: &commands::Command) {
+        match command.place {
+            Place::Here => {}
+            Place::Pane(pane) => self.set_focus(pane),
+            Place::Left(tab) => {
+                self.set_focus(Focus::Files);
+                self.set_left(tab);
+            }
+        }
+        match command.action {
+            Action::Keys(keys) => {
+                for &(code, modifiers) in keys {
+                    self.on_key(KeyEvent::new(code, modifiers));
+                }
+            }
+            Action::Appearance => self.appearance_menu(),
         }
     }
 
@@ -1037,7 +1120,7 @@ impl App {
             self.editor.known_bases(),
         );
         thread::spawn(move || {
-            let _ = tx.send(Event::Branch(branch(&root)));
+            let _ = tx.send(Event::Branch(branch(&root), git::upstream(&root)));
             let _ = tx.send(Event::Git(git::snapshot(&root, &known)));
         });
     }
@@ -1644,9 +1727,10 @@ impl App {
                 self.offer_update();
             }
             Event::Git(snapshot) => self.on_git(snapshot),
-            Event::Branch(branch) => {
-                self.needs_draw |= branch != self.branch;
+            Event::Branch(branch, upstream) => {
+                self.needs_draw |= branch != self.branch || upstream != self.upstream;
                 self.branch = branch;
+                self.upstream = upstream;
             }
             Event::History(log) => self.on_history(log),
             Event::Lsp { server, message } => self.on_lsp(server, message),
@@ -1731,6 +1815,10 @@ impl App {
 
     /// Keys handled before the focused pane sees them, including the Claude pane.
     fn on_global_key(&mut self, key: KeyEvent) -> bool {
+        if key.code == KeyCode::F(1) && key.modifiers.is_empty() {
+            self.command_menu();
+            return true;
+        }
         // Not in the Claude pane, where Ctrl+P belongs to Claude Code.
         if key.modifiers == KeyModifiers::CONTROL
             && key.code == KeyCode::Char('p')
@@ -2047,6 +2135,24 @@ impl App {
                 self.modal = Some(Modal::Wait(title));
                 update::install(self.tx.clone());
             }
+            Then::Command => {
+                let command = (commands::COMMANDS.iter())
+                    .find(|command| command.item() == value)
+                    .ok_or("No such command")?;
+                self.run_command(command);
+            }
+            Then::Appearance => {
+                if let Some(name) = value.strip_prefix("Theme: ") {
+                    self.set_theme(name);
+                    self.servers.config["theme"] = json!(name);
+                } else if let Some(name) = value.strip_prefix("Accent: ")
+                    && theme::set_accent(name)
+                {
+                    self.servers.config["accent"] = json!(name);
+                }
+                (self.servers.save_config())
+                    .map_err(|err| format!("Can't save the colors: {err}"))?;
+            }
             Then::CompareHead if value == UNCOMMITTED => {
                 self.compare = None;
                 self.refresh_changes();
@@ -2224,6 +2330,12 @@ impl App {
             return;
         }
         self.needs_draw = true;
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some(index) = self.footer.at(mouse.column, mouse.row)
+            && let Some(command) = commands::named(commands::FOOTER[index].1)
+        {
+            return self.run_command(command);
+        }
         if self.drag_border(mouse) {
             return;
         }
@@ -2381,18 +2493,76 @@ impl App {
             }
         }
         self.draw_selection(frame);
-        let branch = (self.branch.as_ref()).map_or(String::new(), |branch| format!(" ⎇ {branch} "));
-        let [status, branch_area] = Layout::horizontal([
-            Constraint::Min(0),
-            Constraint::Length(branch.width() as u16),
-        ])
-        .areas(self.areas.status);
-        frame.render_widget(Paragraph::new(self.status_line()), status);
-        let branch = Span::styled(branch, Style::new().fg(Color::Magenta));
-        frame.render_widget(Paragraph::new(branch), branch_area);
+        let status = self.areas.status;
+        let hints = Rect {
+            height: status.height.min(1),
+            ..status
+        };
+        frame.render_widget(Paragraph::new(self.status_line()), hints);
+        let footer = Rect {
+            y: status.y + hints.height,
+            height: status.height - hints.height,
+            ..status
+        };
+        self.draw_footer(frame, footer);
         if let Some(modal) = &self.modal {
             draw_modal(frame, modal);
         }
+    }
+
+    /// The bottom row: buttons for frequent commands, then the project, its branch and its state.
+    fn draw_footer(&mut self, frame: &mut Frame, area: Rect) {
+        self.footer = TabHits::default();
+        if area.is_empty() {
+            return;
+        }
+        let info = self.project_info();
+        let info_width = (info.width() as u16).min(area.width);
+        let [buttons, info_area] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(info_width)]).areas(area);
+        let (rows, hits) = button_rows(commands::FOOTER.iter().map(|(label, _)| *label), buttons);
+        // Only the buttons that fit on the one row.
+        self.footer = TabHits(
+            (hits.0.into_iter())
+                .take_while(|(_, rect)| rect.y == area.y)
+                .map(|(index, rect)| (index, rect.intersection(buttons)))
+                .collect(),
+        );
+        let first = rows.into_iter().next().unwrap_or_default();
+        frame.render_widget(Paragraph::new(first), buttons);
+        frame.render_widget(Paragraph::new(info).right_aligned(), info_area);
+    }
+
+    fn project_info(&self) -> Line<'static> {
+        let name = (self.root.file_name()).map_or_else(
+            || self.root.display().to_string(),
+            |name| name.to_string_lossy().into(),
+        );
+        let accent = Style::new()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD);
+        let mut spans = vec![Span::styled(format!(" {name} "), accent)];
+        let magenta = Style::new().fg(Color::Magenta);
+        if let Some(branch) = &self.branch {
+            spans.push(Span::styled(format!(" ⎇ {branch}"), magenta));
+            if let Some((ahead, behind)) = self.upstream
+                && (ahead, behind) != (0, 0)
+            {
+                spans.push(Span::styled(format!(" ↑{ahead} ↓{behind}"), magenta));
+            }
+        }
+        if self.repo {
+            spans.push(match self.status.len() {
+                0 => Span::styled("  ✓ clean", Style::new().fg(Color::Green)),
+                count => Span::styled(
+                    format!("  ● {count} changed"),
+                    Style::new().fg(Color::Yellow),
+                ),
+            });
+        }
+        let version = format!("  v{} ", env!("CARGO_PKG_VERSION"));
+        spans.push(Span::styled(version, Style::new().fg(Color::DarkGray)));
+        Line::from(spans)
     }
 
     fn status_line(&self) -> Line<'static> {
@@ -2415,7 +2585,7 @@ impl App {
         Line::from(vec![
             Span::styled(
                 self.focus.title(),
-                Style::new().fg(Color::Black).bg(Color::Cyan),
+                Style::new().fg(Color::Black).bg(theme::accent()),
             ),
             Span::styled(format!(" {text}"), style),
         ])
@@ -2450,7 +2620,7 @@ fn change_rows(
                 "  "
             };
             let line = Line::from(vec![
-                Span::styled(mark, Style::new().fg(Color::Cyan)),
+                Span::styled(mark, Style::new().fg(theme::accent())),
                 Span::styled(code.clone(), Style::new().fg(status_color(code))),
                 Span::raw(format!(" {relative}")),
             ]);
@@ -2533,8 +2703,10 @@ fn history_rows(log: &[git::LogLine]) -> Vec<(Line<'static>, String)> {
 pub fn pane_block(pane: Focus, focused: bool) -> Block<'static> {
     let (border, title) = if focused {
         (
-            Style::new().fg(Color::Cyan),
-            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::new().fg(theme::accent()),
+            Style::new()
+                .fg(theme::accent())
+                .add_modifier(Modifier::BOLD),
         )
     } else {
         (
@@ -2995,6 +3167,78 @@ mod tests {
     }
 
     #[test]
+    fn f1_lists_every_command_and_runs_the_one_picked() {
+        let mut app = test_app();
+        app.set_focus(Focus::Claude);
+        press(&mut app, KeyCode::F(1), KeyModifiers::NONE);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("expected the commands")
+        };
+        assert_eq!(items.len(), commands::COMMANDS.len());
+        assert!(
+            items
+                .iter()
+                .any(|item| item.contains("Close the focused tab") && item.ends_with("Alt+W"))
+        );
+        type_text(&mut app, "go to the editor");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.modal.is_none());
+        assert_eq!(app.focus, Focus::Editor, "the command ran");
+
+        press(&mut app, KeyCode::F(1), KeyModifiers::NONE);
+        type_text(&mut app, "changes: compare");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(
+            (app.focus, app.left),
+            (Focus::Files, CHANGES),
+            "it went where its key works"
+        );
+    }
+
+    #[test]
+    fn the_footer_shows_the_project_and_its_buttons_run_commands_and_pick_colors() {
+        let (mut app, dir) = app_in("footer");
+        app.branch = Some("feat/x".into());
+        app.upstream = Some((2, 1));
+        app.repo = true;
+        app.status = vec![(" M".into(), dir.join("a.txt"))];
+        let screen = screen_text(&mut app);
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+        for text in [
+            name.as_str(),
+            "⎇ feat/x ↑2 ↓1",
+            "● 1 changed",
+            "F1 Commands",
+            "Theme",
+        ] {
+            assert!(screen.contains(text), "{text}");
+        }
+
+        let theme = find_on_screen(&mut app, "Theme ");
+        click(&mut app, theme);
+        let Some(Modal::Pick { items, .. }) = &app.modal else {
+            panic!("expected the themes and accents")
+        };
+        assert!(items.contains(&"Theme: Netrunner".to_owned()));
+        assert!(items.contains(&"Accent: Magenta".to_owned()));
+        type_text(&mut app, "netrunner");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.to_terminal, theme::sequence("Netrunner").unwrap());
+        assert!(app.themed, "the terminal's colors go back on quitting");
+        assert_eq!(
+            app.servers.config["theme"], "Netrunner",
+            "and it's remembered"
+        );
+
+        app.modal = None;
+        app.finish(Then::Appearance, format!("Theme: {}", theme::OWN));
+        assert!(!app.themed);
+        assert!(app.to_terminal.ends_with(theme::RESET));
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn tab_line_keeps_the_active_tab_visible_when_crowded() {
         let titles: Vec<String> = (0..10).map(|i| format!("tab-number-{i}")).collect();
         let area = Rect::new(5, 2, 40, 1);
@@ -3044,10 +3288,10 @@ mod tests {
     }
 
     #[test]
-    fn zoom_gives_focused_pane_everything_except_the_status_line() {
+    fn zoom_gives_focused_pane_everything_except_the_status_line_and_footer() {
         let area = Rect::new(0, 0, 100, 40);
         let areas = Areas::compute(area, Some(Focus::Claude), 0.18, 0.4);
-        assert_eq!(areas.claude, Rect::new(0, 0, 100, 39));
+        assert_eq!(areas.claude, Rect::new(0, 0, 100, 38));
         assert!(areas.files.is_empty() && areas.editor.is_empty());
     }
 

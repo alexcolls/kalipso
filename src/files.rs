@@ -184,7 +184,11 @@ fn scrollbar(frame: &mut Frame, area: Rect, rows: usize, top: usize, focused: bo
     }
     let thumb = (height * height / rows).max(1);
     let start = top.min(rows - height) * (height - thumb) / (rows - height);
-    let color = if focused { Color::Cyan } else { Color::Gray };
+    let color = if focused {
+        crate::theme::accent()
+    } else {
+        Color::Gray
+    };
     for y in start..start + thumb {
         if let Some(cell) = frame
             .buffer_mut()
@@ -545,7 +549,7 @@ impl FileTree {
 
 fn selected_style(focused: bool) -> Style {
     if focused {
-        Style::new().bg(Color::Cyan).fg(Color::Black)
+        Style::new().bg(crate::theme::accent()).fg(Color::Black)
     } else {
         Style::new().add_modifier(Modifier::REVERSED)
     }

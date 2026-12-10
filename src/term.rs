@@ -613,7 +613,7 @@ fn draw_menu(frame: &mut Frame, area: Rect, selected: usize) -> TabHits {
     for (index, choice) in choices.iter().enumerate() {
         let row = Rect::new(x, y + 2 + index as u16, width, 1).intersection(area);
         let style = if index == selected {
-            (Style::new().bg(Color::Cyan).fg(Color::Black)).add_modifier(Modifier::BOLD)
+            (Style::new().bg(crate::theme::accent()).fg(Color::Black)).add_modifier(Modifier::BOLD)
         } else {
             Style::new().fg(Color::White)
         };
