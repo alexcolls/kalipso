@@ -38,6 +38,9 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal -c clippy
       - run: cargo clippy -p kalipso --locked -- -D warnings
+      # kalipso-cli's tests already run on Linux in `check`; the release runs them on macOS too.
+      - if: runner.os == 'macOS'
+        run: cargo test --locked
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb libegl1 libgl1-mesa-dri libxkbcommon0 libxkbcommon-x11-0
       - run: desktop/bundle.sh dev
