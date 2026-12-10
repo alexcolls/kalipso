@@ -3287,7 +3287,7 @@ fn draw_popover(
     if !filter.is_empty() {
         let typed = Line::styled(
             format!(" filter: {filter} "),
-            Style::new().fg(Color::DarkGray),
+            Style::new().add_modifier(Modifier::DIM),
         );
         block = block.title_bottom(typed);
     }
@@ -3299,7 +3299,8 @@ fn draw_popover(
         return (area, TabHits(hits));
     }
     if shown.is_empty() {
-        let none = Paragraph::new("  nothing matches").style(Style::new().fg(Color::DarkGray));
+        let none =
+            Paragraph::new("  nothing matches").style(Style::new().add_modifier(Modifier::DIM));
         frame.render_widget(none, inner);
     }
     let visible = inner.height as usize;
@@ -3356,6 +3357,10 @@ fn draw_modal(
         return draw_popover(frame, modal, is_set);
     }
     let screen = frame.area();
+    // Fade what's behind, so the eye goes to the popup. Popovers are small menus and don't.
+    frame
+        .buffer_mut()
+        .set_style(screen, Style::new().add_modifier(Modifier::DIM));
     let (title, list_rows) = match modal {
         Modal::Input { title, .. } | Modal::Confirm { title, .. } | Modal::Wait(title) => {
             (title, 0)
@@ -3383,7 +3388,21 @@ fn draw_modal(
         width,
         height,
     };
-    let block = popup_block(title);
+    // The keys it takes, on the bottom border. A question and a wait say theirs inside.
+    let keys: &[(&str, &str)] = match modal {
+        Modal::Input { .. } => &[("Enter", "ok"), ("Esc", "cancel")],
+        Modal::Pick { .. } => &[("↑↓", "move"), ("Enter", "choose"), ("Esc", "close")],
+        _ => &[],
+    };
+    let mut hints = vec![Span::raw(" ")];
+    for (key, what) in keys {
+        let style = Style::new()
+            .fg(theme::accent())
+            .add_modifier(Modifier::BOLD);
+        hints.push(Span::styled(*key, style));
+        hints.push(Span::raw(format!(" {what}  ")));
+    }
+    let block = popup_block(title).title_bottom(Line::from(hints).right_aligned());
     let inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
@@ -3422,13 +3441,13 @@ fn draw_modal(
             let rows = inner.height.saturating_sub(1) as usize;
             let top = (*selected + 1).saturating_sub(rows);
             let mut lines = vec![Line::from(vec![
-                Span::styled("filter: ", Style::new().fg(Color::DarkGray)),
+                Span::styled("filter: ", Style::new().add_modifier(Modifier::DIM)),
                 Span::raw(filter.clone()),
             ])];
             if shown.is_empty() {
                 lines.push(Line::from(Span::styled(
                     "(no matches)",
-                    Style::new().fg(Color::DarkGray),
+                    Style::new().add_modifier(Modifier::DIM),
                 )));
             }
             for (row, &index) in shown.iter().enumerate().skip(top).take(rows) {
@@ -4267,6 +4286,26 @@ mod tests {
             assert_eq!(buffer[position].bg, Color::Black, "{position:?}");
         }
         assert_eq!(buffer[(area.x, area.y)].fg, theme::accent());
+        let bottom: String = (area.x..area.right())
+            .map(|x| buffer[(x, area.bottom() - 1)].symbol())
+            .collect();
+        assert!(bottom.contains("Enter ok  Esc cancel"), "{bottom}");
+        let behind = buffer[(0, 0)].modifier;
+        assert!(behind.contains(Modifier::DIM), "the panes behind fade");
+        assert!(!buffer[(area.x, area.y)].modifier.contains(Modifier::DIM));
+
+        // A footer popover is a small menu, so it leaves the panes as they are.
+        let anchor = Some(Rect::new(10, 39, 8, 1));
+        let items = vec!["one".to_owned()];
+        app.modal = Some(Modal::popover(
+            Popover::Theme,
+            "Theme".into(),
+            items,
+            anchor,
+        ));
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(!buffer[(0, 0)].modifier.contains(Modifier::DIM));
         fs::remove_dir_all(&dir).unwrap();
     }
 
