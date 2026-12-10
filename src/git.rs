@@ -144,6 +144,9 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
     })
 }
 
+/// `--format` for [`LogLine`]s: hash, refs, subject, author and age, each after a NUL.
+const LOG_FORMAT: &str = "--format=%x00%h%x00%D%x00%s%x00%an%x00%ar";
+
 /// The commits on every branch, remote branch and tag, newest first, with git's graph drawing.
 // ponytail: the newest 1000 only. Load more on scroll if anyone needs older ones.
 pub fn log(root: &Path) -> Option<Vec<LogLine>> {
@@ -154,16 +157,19 @@ pub fn log(root: &Path) -> Option<Vec<LogLine>> {
         "--color=never",
         // Checking a signature runs gpg.program, which the repository's config can name.
         "--no-show-signature",
-        "--format=%x00%h%x00%D%x00%s%x00%an%x00%ar",
+        LOG_FORMAT,
         "--branches",
         "--remotes",
         "--tags",
         "HEAD",
         "--",
     ]))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let rows = text
-        .lines()
+    Some(log_lines(&bytes))
+}
+
+fn log_lines(bytes: &[u8]) -> Vec<LogLine> {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines()
         .map(|line| {
             let mut fields = line.split('\0').map(str::to_owned);
             let mut next = || fields.next().unwrap_or_default();
@@ -176,8 +182,154 @@ pub fn log(root: &Path) -> Option<Vec<LogLine>> {
                 date: next(),
             }
         })
-        .collect();
-    Some(rows)
+        .collect()
+}
+
+/// Whether `name` can go to git as a branch: never an option, a range or a revision expression.
+pub fn is_ref(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || ":^~?*[\\".contains(c))
+}
+
+/// The local branches, then the remote ones as `remote/branch`.
+pub fn branches(root: &Path) -> (Vec<String>, Vec<String>) {
+    let bytes = output(git(root).args([
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/heads",
+        "refs/remotes",
+    ]))
+    .unwrap_or_default();
+    let (mut local, mut remote) = (Vec::new(), Vec::new());
+    for name in String::from_utf8_lossy(&bytes).lines() {
+        if let Some(name) = name.strip_prefix("refs/heads/") {
+            local.push(name.to_owned());
+        } else if let Some(name) = name.strip_prefix("refs/remotes/")
+            && !name.ends_with("/HEAD")
+        {
+            remote.push(name.to_owned());
+        }
+    }
+    local.retain(|name| is_ref(name));
+    remote.retain(|name| is_ref(name));
+    (local, remote)
+}
+
+/// What `head` has that `base` doesn't, as a pull request from `head` into `base` would show it.
+pub struct Comparison {
+    pub base: String,
+    pub head: String,
+    /// The commits on `head` that aren't on `base`, newest first.
+    pub commits: Vec<LogLine>,
+    /// Each file changed since the two branches split, with its status letter, relative to
+    /// the project.
+    pub files: Vec<(String, String)>,
+}
+
+pub fn compare(root: &Path, base: &str, head: &str) -> Option<Comparison> {
+    if !is_ref(base) || !is_ref(head) {
+        return None;
+    }
+    let commits = output(git(root).args([
+        "log",
+        "--max-count=1000",
+        "--color=never",
+        "--no-show-signature",
+        LOG_FORMAT,
+        &format!("{base}..{head}"),
+        "--",
+    ]))?;
+    let names = output(git(root).args([
+        "diff",
+        "--name-status",
+        "-z",
+        "--no-renames",
+        "--relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=all",
+        &format!("{base}...{head}"),
+        "--",
+    ]))?;
+    let names = String::from_utf8_lossy(&names);
+    let mut fields = names.split('\0');
+    let mut files = Vec::new();
+    while let (Some(code), Some(path)) = (fields.next(), fields.next()) {
+        files.push((code.to_owned(), path.to_owned()));
+    }
+    Some(Comparison {
+        base: base.to_owned(),
+        head: head.to_owned(),
+        commits: log_lines(&commits),
+        files,
+    })
+}
+
+/// The commits on `head` that aren't on `base`, oldest first, with their whole messages.
+pub fn range_log(root: &Path, base: &str, head: &str) -> Option<String> {
+    if !is_ref(base) || !is_ref(head) {
+        return None;
+    }
+    let bytes = output(git(root).args([
+        "log",
+        "--reverse",
+        "--no-show-signature",
+        "--format=%h %B",
+        &format!("{base}..{head}"),
+        "--",
+    ]))?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// How `head` changed since it split from `base`, with a summary of the files first. Only
+/// `paths` (relative to the project) if any are given.
+pub fn range_diff(root: &Path, base: &str, head: &str, paths: &[&str]) -> Option<String> {
+    if !is_ref(base) || !is_ref(head) {
+        return None;
+    }
+    let bytes = output(
+        git(root)
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args([
+                "diff",
+                "--stat",
+                "--patch",
+                "--relative",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--ignore-submodules=all",
+                &format!("{base}...{head}"),
+                "--",
+            ])
+            .args(paths),
+    )?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// How many commits HEAD is ahead of its upstream branch and behind it, if it has one.
+pub fn upstream(root: &Path) -> Option<(usize, usize)> {
+    let out =
+        output(git(root).args(["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]))?;
+    let text = String::from_utf8(out).ok()?;
+    let (ahead, behind) = text.trim().split_once('\t')?;
+    Some((ahead.parse().ok()?, behind.parse().ok()?))
+}
+
+/// Whether HEAD already has `commit`, or a copy of its changes, as from an earlier cherry-pick.
+pub fn applied(root: &Path, commit: &str) -> bool {
+    if commit.is_empty() || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return false;
+    }
+    let parent = format!("{commit}~1");
+    output(git(root).args(["merge-base", "--is-ancestor", commit, "HEAD"])).is_some()
+        || output(git(root).args(["cherry", "HEAD", commit, &parent]))
+            .is_some_and(|out| out.starts_with(b"- "))
 }
 
 /// How a file differs from HEAD, as a unified diff. Empty if it doesn't, or isn't tracked.
@@ -736,6 +888,68 @@ mod tests {
         assert_eq!(history[0].subject, "first");
         let commit = show(&dir, &history[0].hash).unwrap();
         assert!(commit.contains("+one"), "{commit}");
+        assert!(
+            !marker.exists(),
+            "a program named in the repository's config ran"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn branches_compare_like_a_pull_request_and_never_run_repository_programs() {
+        let dir = repo("compare");
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        fs::write(dir.join("gone.txt"), "x\n").unwrap();
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "first"]);
+        run(&dir, &["branch", "-M", "main"]);
+        run(&dir, &["checkout", "-qb", "side"]);
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+        fs::write(dir.join("new.txt"), "n\n").unwrap();
+        fs::remove_file(dir.join("gone.txt")).unwrap();
+        run(&dir, &["add", "-A"]);
+        run(&dir, &["commit", "-qm", "on side"]);
+        run(&dir, &["checkout", "-q", "main"]);
+        fs::write(dir.join("main.txt"), "m\n").unwrap();
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "on main"]);
+        let (script, marker) = tripwire(&dir);
+        fs::create_dir_all(dir.join(".git/info")).unwrap();
+        fs::write(dir.join(".git/info/attributes"), "*.txt diff=evil\n").unwrap();
+        for key in ["diff.external", "diff.evil.textconv", "diff.evil.command"] {
+            run(&dir, &["config", key, &script]);
+        }
+
+        assert_eq!(branches(&dir), (vec!["main".into(), "side".into()], vec![]));
+        let subjects = |c: &Comparison| -> Vec<String> {
+            c.commits
+                .iter()
+                .map(|commit| commit.subject.clone())
+                .collect()
+        };
+        let side = compare(&dir, "main", "side").unwrap();
+        assert_eq!(subjects(&side), ["on side"]);
+        assert_eq!(
+            side.files,
+            [("M", "a.txt"), ("D", "gone.txt"), ("A", "new.txt")]
+                .map(|(code, path)| (code.to_owned(), path.to_owned()))
+        );
+        let main = compare(&dir, "side", "main").unwrap();
+        assert_eq!(subjects(&main), ["on main"]);
+        assert_eq!(main.files, [("A".to_owned(), "main.txt".to_owned())]);
+
+        let diff = range_diff(&dir, "main", "side", &["a.txt"]).unwrap();
+        assert!(
+            diff.contains("1 file changed") && diff.contains("-one\n+two"),
+            "{diff}"
+        );
+        assert!(range_log(&dir, "main", "side").unwrap().contains("on side"));
+        assert!(!applied(&dir, &side.commits[0].hash));
+        assert!(applied(&dir, &main.commits[0].hash));
+        for bad in ["--output=x", "main..side", "a b", "HEAD@{1}", "x:y", ""] {
+            assert!(compare(&dir, bad, "side").is_none(), "{bad}");
+            assert!(range_diff(&dir, "main", bad, &[]).is_none(), "{bad}");
+        }
         assert!(
             !marker.exists(),
             "a program named in the repository's config ran"
