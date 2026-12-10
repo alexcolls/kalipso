@@ -25,16 +25,15 @@ pub struct Snapshot {
     pub bases: Vec<(PathBuf, Option<String>)>,
     /// Each changed path with its two status letters, as `git status --short` shows them.
     pub status: Vec<(String, PathBuf)>,
+    /// Lines added and removed in each changed text file since HEAD.
+    pub counts: HashMap<PathBuf, (usize, usize)>,
 }
 
-/// One row of `git log --graph`. `hash` is empty on rows that only continue the graph.
+/// One commit of a branch comparison.
 #[derive(Clone)]
 pub struct LogLine {
-    pub graph: String,
     pub hash: String,
-    pub refs: String,
     pub subject: String,
-    pub author: String,
     pub date: String,
 }
 
@@ -119,7 +118,8 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
     let top = text_line(output(git(root).args(["rev-parse", "--show-toplevel"]))?)?;
     let top = Path::new(&top).canonicalize().ok()?;
     let head = output(git(root).args(["rev-parse", "--verify", "-q", "HEAD"])).and_then(text_line);
-    let status = output(git(root).args(filter_overrides(root)?).args([
+    let overrides = filter_overrides(root)?;
+    let status = output(git(root).args(&overrides).args([
         "status",
         "--porcelain=v1",
         "-z",
@@ -127,6 +127,13 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
         "--ignore-submodules=all",
     ]))?;
     let (changes, status) = parse_status(&status, &top);
+    let counts = match &head {
+        Some(_) => numstat(git(root).args(&overrides).args(["diff", "HEAD"])),
+        None => Vec::new(),
+    };
+    let counts = (counts.into_iter())
+        .map(|(path, count)| (top.join(path), count))
+        .collect();
     let mut bases = Vec::new();
     if let Some(head) = &head {
         for (path, loaded_at) in known {
@@ -146,31 +153,38 @@ pub fn snapshot(root: &Path, known: &[(PathBuf, Option<String>)]) -> Option<Snap
         changes,
         bases,
         status,
+        counts,
     })
 }
 
-/// `--format` for [`LogLine`]s: hash, refs, subject, author and age, each after a NUL.
-const LOG_FORMAT: &str = "--format=%x00%h%x00%D%x00%s%x00%an%x00%ar";
-
-/// The commits on every branch, remote branch and tag, newest first, with git's graph drawing.
-// ponytail: the newest 1000 only. Load more on scroll if anyone needs older ones.
-pub fn log(root: &Path) -> Option<Vec<LogLine>> {
-    let bytes = output(git(root).args([
-        "log",
-        "--graph",
-        "--max-count=1000",
-        "--color=never",
-        // Checking a signature runs gpg.program, which the repository's config can name.
-        "--no-show-signature",
-        LOG_FORMAT,
-        "--branches",
-        "--remotes",
-        "--tags",
-        "HEAD",
-        "--",
-    ]))?;
-    Some(log_lines(&bytes))
+/// Lines added and removed per text file, from a `git diff` command that gets the rest of the
+/// arguments here. Paths are as git prints them.
+fn numstat(command: &mut Command) -> Vec<(String, (usize, usize))> {
+    let args = [
+        "--numstat",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=all",
+    ];
+    // The arguments so far end in the revisions, so the options go after them, then `--`.
+    let Some(bytes) = output(command.args(args).arg("--")) else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&bytes)
+        .split('\0')
+        .filter_map(|record| {
+            let mut fields = record.trim_start_matches('\n').splitn(3, '\t');
+            let added = fields.next()?.parse().ok()?; // `-` for a binary file.
+            let removed = fields.next()?.parse().ok()?;
+            Some((fields.next()?.to_owned(), (added, removed)))
+        })
+        .collect()
 }
+
+/// `--format` for [`LogLine`]s: hash, subject and age, NUL between them.
+const LOG_FORMAT: &str = "--format=%h%x00%s%x00%ar";
 
 fn log_lines(bytes: &[u8]) -> Vec<LogLine> {
     let text = String::from_utf8_lossy(bytes);
@@ -179,15 +193,118 @@ fn log_lines(bytes: &[u8]) -> Vec<LogLine> {
             let mut fields = line.split('\0').map(str::to_owned);
             let mut next = || fields.next().unwrap_or_default();
             LogLine {
-                graph: next(),
                 hash: next(),
-                refs: next(),
                 subject: next(),
-                author: next(),
                 date: next(),
             }
         })
         .collect()
+}
+
+/// One commit of the History tab.
+#[derive(Clone, Default)]
+pub struct Commit {
+    pub hash: String,
+    pub short: String,
+    pub parents: Vec<String>,
+    pub refs: Vec<Ref>,
+    pub author: String,
+    pub email: String,
+    /// `YYYY-MM-DD HH:MM`, in the author's time zone.
+    pub date: String,
+    /// How long ago, as `3 hours ago`.
+    pub age: String,
+    pub subject: String,
+    pub body: String,
+}
+
+/// A name on a commit.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Ref {
+    /// HEAD, on the named branch or on none.
+    Head(Option<String>),
+    Branch(String),
+    /// A remote branch, as `origin/main`.
+    Remote(String),
+    Tag(String),
+}
+
+impl Ref {
+    /// The name, as `git log` shows it.
+    pub fn label(&self) -> String {
+        match self {
+            Ref::Head(Some(branch)) => format!("HEAD -> {branch}"),
+            Ref::Head(None) => "HEAD".to_owned(),
+            Ref::Branch(name) | Ref::Remote(name) => name.clone(),
+            Ref::Tag(name) => format!("tag: {name}"),
+        }
+    }
+}
+
+/// `%D` with `--decorate=full`: `HEAD -> refs/heads/main, refs/remotes/origin/main, tag: refs/tags/v1`.
+/// Other refs, such as the stash and `origin/HEAD`, stay out.
+fn parse_refs(decoration: &str) -> Vec<Ref> {
+    let decoration = decoration.split(", ").filter(|name| !name.is_empty());
+    (decoration.filter_map(|name| {
+        let local = |name: &str| name.strip_prefix("refs/heads/").map(str::to_owned);
+        if let Some(branch) = name.strip_prefix("HEAD -> ") {
+            Some(Ref::Head(Some(
+                local(branch).unwrap_or_else(|| branch.to_owned()),
+            )))
+        } else if name == "HEAD" {
+            Some(Ref::Head(None))
+        } else if let Some(tag) = name.strip_prefix("tag: refs/tags/") {
+            Some(Ref::Tag(tag.to_owned()))
+        } else if let Some(remote) = name.strip_prefix("refs/remotes/") {
+            (!remote.ends_with("/HEAD")).then(|| Ref::Remote(remote.to_owned()))
+        } else {
+            local(name).map(Ref::Branch)
+        }
+    }))
+    .collect()
+}
+
+/// The newest `limit` commits, children before their parents: on every branch, remote branch
+/// and tag, or only HEAD's unless `all`.
+pub fn history(root: &Path, all: bool, limit: usize) -> Option<Vec<Commit>> {
+    let mut command = git(root);
+    command.args([
+        "log",
+        "--topo-order",
+        &format!("--max-count={limit}"),
+        "--color=never",
+        // Checking a signature runs gpg.program, which the repository's config can name.
+        "--no-show-signature",
+        "--date=format:%Y-%m-%d %H:%M",
+        "--decorate=full",
+        // A record separator first, because bodies span lines.
+        "--format=%x1e%H%x00%h%x00%P%x00%D%x00%an%x00%ae%x00%ad%x00%ar%x00%s%x00%b",
+    ]);
+    if all {
+        command.args(["--branches", "--remotes", "--tags"]);
+    }
+    let bytes = output(command.args(["HEAD", "--"]))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let commits = text.split('\x1e').skip(1).map(|record| {
+        let mut fields = record.split('\0');
+        let mut next = || fields.next().unwrap_or_default().to_owned();
+        let (hash, short, parents, refs) = (next(), next(), next(), next());
+        let (author, email, date, age, subject, body) =
+            (next(), next(), next(), next(), next(), next());
+        Commit {
+            hash,
+            short,
+            parents: parents.split_whitespace().map(str::to_owned).collect(),
+            refs: parse_refs(&refs),
+            author,
+            email,
+            date,
+            age,
+            subject,
+            body: body.trim().to_owned(),
+        }
+    });
+    Some(commits.collect())
 }
 
 /// Whether `name` can go to git as a branch: never an option, a range or a revision expression.
@@ -234,6 +351,8 @@ pub struct Comparison {
     /// Each file changed since the two branches split, with its status letter, relative to
     /// the project.
     pub files: Vec<(String, String)>,
+    /// Lines added and removed in each of `files` that is text.
+    pub counts: HashMap<String, (usize, usize)>,
 }
 
 pub fn compare(root: &Path, base: &str, head: &str) -> Option<Comparison> {
@@ -267,11 +386,14 @@ pub fn compare(root: &Path, base: &str, head: &str) -> Option<Comparison> {
     while let (Some(code), Some(path)) = (fields.next(), fields.next()) {
         files.push((code.to_owned(), path.to_owned()));
     }
+    let range = format!("{base}...{head}");
+    let counts = numstat(git(root).args(["diff", "--relative", &range]));
     Some(Comparison {
         base: base.to_owned(),
         head: head.to_owned(),
         commits: log_lines(&commits),
         files,
+        counts: counts.into_iter().collect(),
     })
 }
 
@@ -888,7 +1010,7 @@ pub mod tests {
 
         let changed = diff(&dir, &dir.join("a.txt")).unwrap();
         assert!(changed.contains("-one\n+two"), "{changed}");
-        let history = log(&dir).unwrap();
+        let history = history(&dir, true, 1000).unwrap();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].subject, "first");
         let commit = show(&dir, &history[0].hash).unwrap();
@@ -963,36 +1085,52 @@ pub mod tests {
     }
 
     #[test]
-    fn history_has_the_graph_and_refs_and_status_keeps_both_letters() {
+    fn history_has_parents_refs_and_bodies_and_status_keeps_both_letters() {
         let dir = repo("history");
         fs::write(dir.join("a.txt"), "one\n").unwrap();
         run(&dir, &["add", "."]);
         run(&dir, &["commit", "-qm", "first"]);
+        run(&dir, &["branch", "-M", "main"]);
         run(&dir, &["checkout", "-qb", "side"]);
         fs::write(dir.join("b.txt"), "b\n").unwrap();
         run(&dir, &["add", "."]);
-        run(&dir, &["commit", "-qm", "on side"]);
+        run(
+            &dir,
+            &["commit", "-qm", "on side", "-m", "line one\nline two"],
+        );
         run(&dir, &["checkout", "-q", "-"]);
         fs::write(dir.join("c.txt"), "c\n").unwrap();
         run(&dir, &["add", "."]);
         run(&dir, &["commit", "-qm", "on main"]);
         run(&dir, &["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+        run(&dir, &["tag", "v1"]);
+        run(&dir, &["checkout", "-qb", "later"]);
+        fs::write(dir.join("d.txt"), "d\n").unwrap();
+        run(&dir, &["add", "."]);
+        run(&dir, &["commit", "-qm", "later"]);
+        run(&dir, &["checkout", "-q", "-"]);
 
-        let rows = log(&dir).unwrap();
-        assert_eq!(rows[0].subject, "merged");
-        assert!(rows[0].refs.starts_with("HEAD -> "), "{}", rows[0].refs);
-        assert!(rows[0].graph.starts_with('*'));
-        let commits: Vec<&str> = rows
-            .iter()
-            .filter(|row| !row.hash.is_empty())
-            .map(|row| row.subject.as_str())
-            .collect();
-        assert_eq!(commits.len(), 4, "{commits:?}");
-        assert!(
-            rows.iter()
-                .any(|row| row.hash.is_empty() && row.graph.contains('\\')),
-            "the branch shows as a graph-only row"
+        let all = history(&dir, true, 1000).unwrap();
+        let subjects: Vec<&str> = all.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["later", "merged", "on side", "on main", "first"]);
+        let merged = &all[1];
+        assert_eq!(
+            merged.refs,
+            [Ref::Head(Some("main".into())), Ref::Tag("v1".into())]
         );
+        assert_eq!(all[0].refs, [Ref::Branch("later".into())]);
+        assert_eq!(merged.parents, [all[3].hash.clone(), all[2].hash.clone()]);
+        assert!(merged.hash.starts_with(&merged.short) && merged.hash.len() == 40);
+        assert_eq!(all[2].body, "line one\nline two");
+        assert_eq!(all[4].parents.len(), 0);
+        assert_eq!(
+            (all[4].author.as_str(), all[4].email.as_str()),
+            ("t", "t@example.com")
+        );
+        assert_eq!(all[4].date.len(), "2026-12-10 12:00".len());
+        let mine = history(&dir, false, 1000).unwrap();
+        assert_eq!(mine.len(), 4, "only HEAD's");
+        assert_eq!(history(&dir, true, 2).unwrap().len(), 2);
         assert!(show(&dir, "--help").is_none(), "only hashes reach git");
 
         fs::write(dir.join("a.txt"), "two\n").unwrap();
