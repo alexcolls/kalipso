@@ -4,7 +4,7 @@
 
 # >_ Kalipso
 
-**Multi-agent open-source IDE for the terminal, built with WezTerm and Ratatui. Alternative to Cursor and VS Code: run Claude Code, Codex, Antigravity CLI, OpenCode, Copilot CLI and seven more coding agents side by side.**
+**Multi-agent open-source IDE for the terminal, built with [WezTerm](https://wezterm.org) and [Ratatui](https://ratatui.rs). Alternative to Cursor and VS Code: run Claude Code, Codex, Antigravity CLI, OpenCode, Copilot CLI and seven more coding agents side by side.**
 
 Files, editor, git and as many agent sessions as you like in one keyboard-driven window, each with
 the tool, model and skills that suit its task.
@@ -17,7 +17,8 @@ the tool, model and skills that suit its task.
 [Keys](#keys-to-know) ·
 [Features](#features) ·
 [Documentation](https://kalipso.sh/) ·
-[Releases](https://github.com/alexcolls/kalipso/releases)
+[Releases](https://github.com/alexcolls/kalipso/releases) ·
+[Built with](#built-with)
 
 </div>
 
@@ -225,6 +226,27 @@ Browse it at **<https://kalipso.sh/>**, or read the Markdown in [`docs/`](docs/)
 - **Updates are checked before they install.** kalipso-cli asks github.com for the latest release
   once an hour, and installs one only when you say yes, with the installer from this repository's
   `main` branch. That installer checks each release archive against its published SHA-256.
+
+## Built with
+
+<table>
+<tr>
+<td align="center" width="50%">
+<a href="https://ratatui.rs"><img src="docs/ratatui.svg" width="72" alt="Ratatui logo"></a><br>
+<a href="https://ratatui.rs"><b>Ratatui</b></a><br>
+The Rust library for terminal user interfaces. kalipso-cli draws every pane, tab, popover and the footer with it.
+</td>
+<td align="center" width="50%">
+<a href="https://wezterm.org"><img src="docs/wezterm.svg" width="72" alt="WezTerm logo"></a><br>
+<a href="https://wezterm.org"><b>WezTerm</b></a><br>
+Wez Furlong's GPU-accelerated terminal emulator. The Kalipso desktop program is WezTerm, with its own configuration, themes and font.
+</td>
+</tr>
+</table>
+
+Both are MIT-licensed open source ([Ratatui](https://github.com/ratatui/ratatui),
+[WezTerm](https://github.com/wezterm/wezterm)), and their logos belong to their projects. Thank you
+to their authors and contributors.
 
 ## Contributing
 

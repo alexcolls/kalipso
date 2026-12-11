@@ -264,7 +264,7 @@ function build() {
 
   writeFileSync(join(OUT, 'search.json'), JSON.stringify(searchIndex(all)));
   writeFileSync(join(OUT, 'agents.json'), JSON.stringify(f.agents));
-  cpSync(join(DOCS, 'logo.svg'), join(OUT, 'logo.svg'));
+  for (const f of ['logo.svg', 'ratatui.svg', 'wezterm.svg']) cpSync(join(DOCS, f), join(OUT, f));
   cpSync(join(HERE, 'src', 'style.css'), join(OUT, 'style.css'));
   for (const name of ['main', 'home'])
     writeFileSync(join(OUT, `${name}.js`), stripTypeScriptTypes(readFileSync(join(HERE, 'src', `${name}.ts`), 'utf8')));

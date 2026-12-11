@@ -385,6 +385,15 @@ export function home(f: Facts, root: string) {
   </div>
 </section>
 
+<section class="block" id="credits">
+  <b class="ptitle"><span>6</span> credits</b>
+  <header class="head"><h2>Built with<br>Ratatui &amp; WezTerm.</h2><p>Kalipso stands on two open-source projects, both MIT-licensed. Thank you to their authors and contributors.</p></header>
+  <div class="programs credits">
+    <article><a href="https://ratatui.rs"><img src="${root}ratatui.svg" width="64" height="64" alt="Ratatui logo"></a><h3><a href="https://ratatui.rs">Ratatui</a></h3><p>The Rust library for terminal user interfaces. kalipso-cli draws every pane, tab, popover and the footer with it.</p><p class="links"><a href="https://ratatui.rs">ratatui.rs ↗</a> <a href="https://github.com/ratatui/ratatui">GitHub ↗</a></p></article>
+    <article><a href="https://wezterm.org"><img src="${root}wezterm.svg" width="64" height="64" alt="WezTerm logo"></a><h3><a href="https://wezterm.org">WezTerm</a></h3><p>Wez Furlong’s GPU-accelerated terminal emulator. The Kalipso desktop program is WezTerm, with its own configuration, themes and font.</p><p class="links"><a href="https://wezterm.org">wezterm.org ↗</a> <a href="https://github.com/wezterm/wezterm">GitHub ↗</a></p></article>
+  </div>
+</section>
+
 <section class="finale">
   <h2>Stay a while.</h2>
   <p>Kalipso is MIT-licensed and made in the open.</p>

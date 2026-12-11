@@ -1,6 +1,7 @@
 # Kalipso documentation
 
-**>_ Kalipso** is a multi-agent open-source IDE for the terminal, built with WezTerm and Ratatui:
+**>_ Kalipso** is a multi-agent open-source IDE for the terminal, built with [WezTerm](https://wezterm.org) and
+[Ratatui](https://ratatui.rs):
 an alternative to Cursor and VS Code where Claude Code, Codex, Antigravity CLI, OpenCode, Copilot CLI
 and seven more coding agents work side by side, in as many sessions as you like, mixing tools,
 models and skills.

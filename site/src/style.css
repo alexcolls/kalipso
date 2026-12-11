@@ -611,6 +611,9 @@ body.docs { height: 100dvh; overflow: hidden; padding-bottom: 0; }
 .programs dd::before { content: '○ '; }
 .programs dd.ok { color: var(--green); }
 .programs dd.ok::before { content: '● '; }
+.credits img { display: block; margin-bottom: 1.2rem; }
+.credits h3 a { color: inherit; text-decoration: none; }
+.credits .links { display: flex; gap: 2.2ch; margin: 1rem 0 0; }
 
 .finale { padding: 5rem 1rem 9rem; text-align: center; }
 .finale h2 { margin: 0; font: italic 400 clamp(3.6rem, 11vw, 8.5rem)/.9 var(--serif); }
