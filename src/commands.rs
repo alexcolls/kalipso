@@ -272,6 +272,12 @@ pub const COMMANDS: &[Command] = &[
         Pane(Focus::Editor),
         &[(Char('k'), ALT)],
     ),
+    keys(
+        "Editor: Markdown or SVG preview, or its code",
+        "Alt+V",
+        Pane(Focus::Editor),
+        &[(Char('v'), ALT)],
+    ),
     keys("Files: new file", "n", Left(0), &[(Char('n'), NONE)]),
     keys("Files: new folder", "N", Left(0), &[(Char('N'), NONE)]),
     keys(
