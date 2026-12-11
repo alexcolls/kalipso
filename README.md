@@ -16,7 +16,7 @@ coding agents a tab away.
 [Install](#install) ·
 [Keys](#keys-to-know) ·
 [Features](#features) ·
-[Documentation](https://alexcolls.github.io/kalipso/) ·
+[Documentation](https://kalipso.sh/) ·
 [Releases](https://github.com/alexcolls/kalipso/releases)
 
 </div>
@@ -183,7 +183,7 @@ mouse forwarding to the Claude pane, and a Vim mode.
 
 ## Documentation
 
-Browse it at **<https://alexcolls.github.io/kalipso/>**, or read the Markdown in [`docs/`](docs/).
+Browse it at **<https://kalipso.sh/>**, or read the Markdown in [`docs/`](docs/).
 
 | Guide | Covers |
 |---|---|
