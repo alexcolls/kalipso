@@ -1,3 +1,6 @@
+//! Unit tests for `src/app.rs`. Compiled as its `tests` module through the `#[path]` there, so
+//! they reach private items.
+
 use super::*;
 use crate::modal::fuzzy_score;
 use ratatui::Terminal;
