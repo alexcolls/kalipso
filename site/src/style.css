@@ -468,11 +468,11 @@ body.docs { height: 100dvh; overflow: hidden; padding-bottom: 0; }
 .head h2 { margin: 0; font: italic 400 clamp(2.7rem, 5.6vw, 4.8rem)/.95 var(--serif); letter-spacing: -.015em; }
 .head p { margin: 0; color: var(--muted); font-size: 14.5px; }
 
-/* The replay of kalipso-cli: 120 columns by 24 rows, whatever the width. */
+/* The replay of kalipso-cli: 122 columns by 24 rows, whatever the width. */
 .demo { container-type: inline-size; }
 .screen {
-  /* 120 columns, but never smaller than readable: phones scroll it sideways. */
-  --cell: max(8.5px, calc(min(100cqw, 1120px) / 120 / .6));
+  /* 122 columns that fill the frame, but never smaller than readable: phones scroll it sideways. */
+  --cell: max(8.5px, calc(min(100cqw, 1120px) / 122 / .6));
   width: max(100%, calc(var(--cell) * .6 * 122));
   position: relative;
   display: grid;
