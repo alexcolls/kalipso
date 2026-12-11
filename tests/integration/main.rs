@@ -6,3 +6,4 @@ mod cli;
 mod ide;
 mod session;
 mod support;
+mod welcome;

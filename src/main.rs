@@ -19,6 +19,7 @@ mod term;
 mod theme;
 mod ui;
 mod update;
+mod welcome;
 
 use std::io::{self, IsTerminal, stdout};
 use std::path::PathBuf;
@@ -63,6 +64,14 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // With no folder from home or `/`, as the app's icon starts it: the project worked in last,
+    // or else the welcome. `None` is the welcome.
+    let config = lsp::default_config_path();
+    let start = if arg.is_none() && session::nowhere(&root) {
+        session::recent(&config).into_iter().next()
+    } else {
+        Some(root)
+    };
     if !stdout().is_terminal() {
         eprintln!("kalipso-cli must run in a terminal");
         return ExitCode::from(2);
@@ -96,13 +105,20 @@ fn main() -> ExitCode {
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
-        let result = run(terminal, root.clone(), resume);
+        let root = match start {
+            Some(root) => Ok(Some(root)),
+            None => welcome::run(terminal, &config),
+        };
+        let result = match root {
+            Ok(Some(root)) => run(terminal, root.clone(), resume).map(|next| Some((root, next))),
+            other => other.map(|_| None),
+        };
         release_terminal()?;
         result
     });
-    let result = result.and_then(|reopen| match reopen {
-        Some(resume) => update::reopen(&root, resume),
-        None => Ok(()),
+    let result = result.and_then(|next| match next {
+        Some((root, Some(resume))) => update::reopen(&root, resume),
+        _ => Ok(()),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
