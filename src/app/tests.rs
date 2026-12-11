@@ -841,12 +841,22 @@ fn tab_line_keeps_the_active_tab_visible_when_crowded() {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     assert!(text.contains("tab-number-9"));
     assert!(!text.contains("tab-number-0"));
+    assert!(text.starts_with('…') && !text.ends_with('…'), "{text}");
+    assert_eq!(hits.at(5, 2), Some(7), "the … goes to the tab just before");
     assert_eq!(
-        hits.at(5, 2),
+        hits.at(6, 2),
         Some(8),
-        "14-column tabs: only 8 and 9 fit in 40 columns"
+        "14-column tabs: only 8 and 9 fit in 40 columns, after the …"
     );
     assert_eq!(hits.at(5, 3), None);
+
+    let (line, hits) = tab_line(&titles, 0, area);
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(
+        text, " tab-number-0  tab-number-1 …",
+        "the rest are cut off"
+    );
+    assert_eq!(hits.at(5 + 28, 2), Some(2));
 }
 
 fn alt(code: KeyCode) -> Event {
