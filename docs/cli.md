@@ -51,8 +51,9 @@ outside closes it. A setting stays open so you can try another; a ✓ marks the 
 - **Git**: commit, compare branches, open a pull request, review, cherry-pick.
 - **Layout**: go to a pane, zoom, hide or show the Files and Terminal panes (a ✓ on those shown),
   and a layout: default (which also brings back hidden panes and ends a zoom), wide editor, wide
-  terminal, or editor and terminal half each. Also whether the Files pane shows dotfiles and
-  ignored files, and whether the footer shows market quotes.
+  terminal, or editor and terminal half each. In the Kalipso window, also the window's opacity,
+  from 40% to 100% (70% by default). Also whether the Files pane shows dotfiles and ignored files,
+  and whether the footer shows market quotes.
 - **Theme**: themes and accent colors, tried out as you move over them.
 - **Stats**: files, lines by language, TODOs, problems in open files, commits, the latest tag,
   contributors, branches, stashes and the remote.
