@@ -16,6 +16,7 @@ ratatui = "0.30"
 regex = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+trash = "5"
 tui-term = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
