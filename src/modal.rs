@@ -46,6 +46,8 @@ pub enum Then {
     Find,
     GoToLine,
     Quit,
+    /// Quit to the welcome, to open another folder.
+    Welcome,
     OpenFile,
     SearchProject,
     OpenMatch(String),

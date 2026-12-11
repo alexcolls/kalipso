@@ -1,11 +1,14 @@
-//! The welcome: what kalipso-cli shows when the app's icon starts it with no project to reopen. It opens a project (a recent one, a git repository found in the home folder,
+//! The welcome: what kalipso-cli shows when the app's icon starts it with no project to reopen,
+//! and after Alt+O. It opens a project (a recent one, a git repository found in the home folder,
 //! or any folder typed in), or a page of kalipso.sh in the browser.
 
 use std::env;
 use std::fs;
 use std::io;
 use std::ops::ControlFlow::{self, Break, Continue};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crossterm::event::{
     self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -20,6 +23,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::editor::{Buffer, col_to_display, render_line};
 use crate::{modal, session, term, theme};
+
+/// Set to show the welcome whatever the folder: how Alt+O reopens kalipso-cli.
+pub const VAR: &str = "KALIPSO_WELCOME";
 
 /// kalipso.sh's tutorials and docs, and the code: (kind, title, URL).
 pub const LINKS: [(&str, &str, &str); 12] = [
@@ -134,6 +140,15 @@ pub fn run(terminal: &mut DefaultTerminal, config: &Path) -> io::Result<Option<P
             return Ok(choice);
         }
     }
+}
+
+/// Starts kalipso-cli again in this terminal, on the welcome. Returns only if that fails.
+pub fn reexec() -> io::Error {
+    // By the name it was started with, so PATH finds a newer kalipso-cli if one was installed since.
+    let program = env::args_os()
+        .next()
+        .unwrap_or_else(|| "kalipso-cli".into());
+    Command::new(program).env(VAR, "1").exec()
 }
 
 /// Git repositories in `dir`, down to `depth` folders deep, skipping hidden folders and those
