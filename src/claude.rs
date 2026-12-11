@@ -142,9 +142,12 @@ start() {
 }
 
 start "$@"
-printf "%s isn't installed. Its official installer is:\n\n    %s\n\nType y and press Enter to run it here. Anything else closes this tab.\n" "$name" "$install"
+printf "%s isn't installed. Its official installer is:\n\n    %s\n\nClick Install, or type y and press Enter, to run it here. Anything else closes this tab.\n" "$name" "$install"
+# Kalipso shows an Install button while this is on, and a click on it types y.
+printf '\033]kalipso-install;on\007'
 # Only an explicit yes runs it: an Enter typed ahead, while picking the tab, must not.
 read -r answer || exit 1
+printf '\033]kalipso-install;off\007'
 case $answer in
 y | Y | yes | Yes) ;;
 *) exit 1 ;;

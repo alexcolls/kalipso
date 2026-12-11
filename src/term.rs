@@ -67,12 +67,21 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 struct Hooks {
     reply: Vec<u8>,
     title: Option<String>,
+    /// Whether the launch script is asking to install the tab's program.
+    asks_install: bool,
 }
 
 impl vt100::Callbacks for Hooks {
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
         let text = String::from_utf8_lossy(title);
         self.title = Some(text.chars().filter(|c| !c.is_control()).take(24).collect());
+    }
+
+    /// The launch script's own sequence, on while it waits to hear whether to install.
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        if let [b"kalipso-install", state] = params {
+            self.asks_install = *state == b"on";
+        }
     }
 
     fn unhandled_csi(
@@ -111,6 +120,8 @@ pub struct Term {
     origin: (u16, u16),
     /// A Claude tab's conversation id, to resume it when Kalipso reopens.
     session: Option<String>,
+    /// Where the Install button was drawn, while the launch script asks.
+    install: Option<Rect>,
 }
 
 impl Drop for Term {
@@ -330,6 +341,27 @@ impl Term {
                 area.y + row.min(area.height - 1),
             ));
         }
+        self.install = None;
+        if self.parser.callbacks().asks_install && screen.scrollback() == 0 {
+            // Below the line the answer is typed on.
+            let row = (screen.cursor_position().0 + 1).min(area.height - 1);
+            let label = format!(" Install {} ", self.kind.label());
+            let button = Rect::new(area.x + 4, area.y + row, label.len() as u16, 1);
+            let button = button.intersection(area);
+            frame.render_widget(Paragraph::new(label).style(button_style()), button);
+            self.install = Some(button);
+        }
+    }
+
+    /// Answers the launch script's question with yes if `column`, `row` is on the Install
+    /// button. Returns whether it was.
+    fn click_install(&mut self, column: u16, row: u16) -> bool {
+        let hit = (self.install).is_some_and(|button| button.contains((column, row).into()));
+        if hit {
+            self.install = None;
+            self.send(b"y\r".to_vec());
+        }
+        hit
     }
 
     fn resize(&mut self, rows: u16, cols: u16) {
@@ -468,6 +500,7 @@ pub fn spawn(
         size,
         origin: (0, 0),
         session: None,
+        install: None,
     })
 }
 
@@ -773,6 +806,11 @@ impl Terminals {
             {
                 return self.pick(choice);
             }
+            if let Some(Tab::Run(term)) = self.tabs.get_mut(self.active)
+                && term.click_install(mouse.column, mouse.row)
+            {
+                return Ok(());
+            }
         }
         if let Some(Tab::Run(term)) = self.tabs.get_mut(self.active) {
             match mouse.kind {
@@ -833,6 +871,11 @@ impl Terminals {
     }
 }
 
+/// The menu's chosen row and the Install button.
+fn button_style() -> Style {
+    (Style::new().bg(crate::theme::accent()).fg(Color::Black)).add_modifier(Modifier::BOLD)
+}
+
 /// The new tab's question, in the middle of where the program will run. Returns where each
 /// choice is, for clicks.
 fn draw_menu(frame: &mut Frame, area: Rect, selected: usize) -> TabHits {
@@ -852,7 +895,7 @@ fn draw_menu(frame: &mut Frame, area: Rect, selected: usize) -> TabHits {
     for (index, choice) in choices.iter().enumerate() {
         let row = Rect::new(x, y + 2 + index as u16, width, 1).intersection(area);
         let style = if index == selected {
-            (Style::new().bg(crate::theme::accent()).fg(Color::Black)).add_modifier(Modifier::BOLD)
+            button_style()
         } else {
             Style::new().fg(Color::White)
         };
@@ -1016,6 +1059,69 @@ mod tests {
         assert_eq!(p.callbacks().title.as_deref(), Some("hello"));
     }
 
+    #[test]
+    fn the_launch_script_turns_the_install_question_on_and_off() {
+        let mut p = parser();
+        p.process(b"\x1b]kalipso-install;on\x07");
+        assert!(p.callbacks().asks_install);
+        p.process(b"\x1b]kalipso-install;off\x07");
+        assert!(!p.callbacks().asks_install);
+        p.process(b"\x1b]9;on\x07");
+        assert!(!p.callbacks().asks_install, "only its own sequence");
+    }
+
+    #[test]
+    fn a_click_on_install_runs_the_installer() {
+        static FAKE: crate::claude::Agent = crate::claude::Agent {
+            label: "Fake",
+            program: "kalipso-fake-agent",
+            install: "mkdir -p \"$HOME/.local/bin\" && printf '#!/bin/sh\\necho fake agent $((40+2)); sleep 5\\n' >\"$HOME/.local/bin/kalipso-fake-agent\" && chmod +x \"$HOME/.local/bin/kalipso-fake-agent\"",
+            args: &[],
+            resume: &[],
+        };
+        let home = std::env::temp_dir().join(format!("kalipso-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let env = [("HOME", home.to_str().unwrap()), ("PATH", "/usr/bin:/bin")]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        let command = crate::claude::agent(&FAKE, &home, &env, false);
+        let (tx, rx) = mpsc::sync_channel(256);
+        let mut term = spawn(command, Kind::Agent(&FAKE), 1, (24, 80), tx).unwrap();
+        let read_until = |term: &mut Term, done: &dyn Fn(&Term) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done(term) && Instant::now() < deadline {
+                if let Ok(Event::PtyOutput { bytes, .. }) =
+                    rx.recv_timeout(Duration::from_millis(100))
+                {
+                    term.feed(&bytes);
+                }
+            }
+            done(term)
+        };
+        let asks = |term: &Term| term.parser.callbacks().asks_install;
+        assert!(read_until(&mut term, &asks), "{}", term.contents());
+
+        let mut screen =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        screen
+            .draw(|frame| term.draw(frame, frame.area(), true, false))
+            .unwrap();
+        let button = term.install.expect("the button is drawn");
+        let row: String = (0..80)
+            .map(|x| screen.backend().buffer()[(x, button.y)].symbol().to_owned())
+            .collect();
+        assert!(row.contains(" Install Fake "), "{row}");
+        assert!(
+            !term.click_install(0, 0),
+            "a click elsewhere doesn't answer"
+        );
+        assert!(term.click_install(button.x + 2, button.y));
+        let runs = |term: &Term| term.contents().contains("fake agent 42");
+        assert!(read_until(&mut term, &runs), "{}", term.contents());
+        assert!(!asks(&term), "the question is over");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     /// Spawns the real shell and reads until `wanted` is on screen.
     fn wait_for(terms: &mut Terminals, rx: &mpsc::Receiver<Event>, wanted: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1102,6 +1208,7 @@ mod tests {
             size: (24, 80),
             origin: (0, 0),
             session: None,
+            install: None,
         }
     }
 
