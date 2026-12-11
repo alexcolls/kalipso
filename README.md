@@ -110,6 +110,9 @@ key is in [Using kalipso-cli](docs/cli.md#global-keys). If Alt keys don't arrive
   mentions them as `@path#L5-10`.
 - Claude's edits can open as `(proposed)` diff tabs: Ctrl+S accepts one, Alt+W rejects it, and you
   can edit it first.
+- Ctrl+K in the editor asks about the selection in a popover by the cursor, has Claude rewrite it,
+  or fixes the problem on the line. Alt+K carries the thread on in a Claude Code tab, and optional
+  suggestions as you type are taken with Tab.
 - Files Claude changes reload in the editor by themselves.
 - After an update, Claude carries on with the conversation it had open.
 

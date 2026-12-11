@@ -2561,3 +2561,120 @@ fn the_files_tab_has_buttons_and_a_click_below_the_rows_makes_new_files_at_the_r
     assert!(dir.join("top.txt").is_file());
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The app with `a.rs` open in the editor, holding `text`.
+fn app_editing(name: &str, text: &str) -> (App, PathBuf) {
+    let (mut app, dir) = app_in(name);
+    let path = dir.join("a.rs");
+    fs::write(&path, text).unwrap();
+    app.open_file(&path);
+    (app, dir)
+}
+
+#[test]
+fn ctrl_k_asks_about_the_selection_and_esc_puts_it_away() {
+    let (mut app, dir) = app_editing("ask", "fn main() {\n    let x = 1;\n}\n");
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut app, KeyCode::End, KeyModifiers::SHIFT);
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    let ask = app.ask.as_ref().expect("the popover opens");
+    assert_eq!(ask.mode, Mode::Ask);
+    assert_eq!(ask.place, "a.rs:2");
+    assert!(screen_text(&mut app).contains("Ask Claude · a.rs:2"));
+
+    // Typing goes to the popover, not the file.
+    type_text(&mut app, "why?");
+    assert_eq!(app.ask.as_ref().unwrap().input.text(), "why?");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let ask = app.ask.as_ref().unwrap();
+    let (id, _) = ask.busy.expect("asking");
+    assert_eq!(ask.turns[0].question, "why?");
+
+    // The answer streams in, and a stale request's is dropped.
+    app.handle(Event::Assist(id, assist::Reply::Chunk("Because ".into())));
+    app.handle(Event::Assist(id + 99, assist::Reply::Chunk("nope".into())));
+    app.handle(Event::Assist(id, assist::Reply::Chunk("x is one.".into())));
+    assert_eq!(
+        app.ask.as_ref().unwrap().turns[0].answer,
+        "Because x is one."
+    );
+    app.handle(Event::Assist(id, assist::Reply::Done(Ok("x is 1.".into()))));
+    let ask = app.ask.as_ref().unwrap();
+    assert!(ask.busy.is_none());
+    assert_eq!(ask.turns[0].answer, "x is 1.");
+    assert!(screen_text(&mut app).contains("x is 1."));
+
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.ask.is_none());
+    assert_eq!(
+        app.editor.docs[0].buf.text(),
+        "fn main() {\n    let x = 1;\n}\n"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn ctrl_k_on_a_problem_offers_to_fix_it_and_applies_the_edit() {
+    let (mut app, dir) = app_editing("fix", "fn main() {\n    let x = 1\n}\n");
+    let path = app.editor.docs[0].path.clone().unwrap();
+    app.editor.diagnostics.insert(
+        path,
+        vec![lsp::Diagnostic {
+            line: 1,
+            severity: 1,
+            message: "expected `;`\nmore detail".into(),
+        }],
+    );
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    let ask = app.ask.as_ref().expect("the popover opens");
+    assert_eq!(ask.mode, Mode::Edit);
+    assert_eq!(ask.input.text(), "Fix: expected `;`");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let (id, _) = app.ask.as_ref().unwrap().busy.expect("editing");
+    app.handle(Event::Assist(
+        id,
+        assist::Reply::Edit(Ok("    let x = 1;".into())),
+    ));
+    assert!(app.ask.is_none());
+    let buf = &app.editor.docs[0].buf;
+    assert_eq!(buf.text(), "fn main() {\n    let x = 1;\n}\n");
+    assert_eq!(buf.selected_text().as_deref(), Some("    let x = 1;"));
+    assert!(app.message.as_deref().unwrap().contains("Ctrl+Z"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_edit_is_not_applied_once_the_file_has_changed() {
+    let (mut app, dir) = app_editing("stale-edit", "one\n");
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    type_text(&mut app, "two");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let (id, _) = app.ask.as_ref().unwrap().busy.expect("editing");
+    app.editor.docs[0].buf.insert("zero ");
+    app.handle(Event::Assist(id, assist::Reply::Edit(Ok("2".into()))));
+    let ask = app.ask.as_ref().expect("still open, with the code as text");
+    assert!(ask.turns[0].answer.contains("wasn't applied"));
+    assert_eq!(app.editor.docs[0].buf.text(), "zero one\n");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn suggestions_are_asked_for_only_when_turned_on_and_shown_where_asked() {
+    let (mut app, dir) = app_editing("suggest", "");
+    type_text(&mut app, "fn ma");
+    assert!(app.asked_ghost.is_none(), "off by default");
+    app.ai_complete = true;
+    type_text(&mut app, "i");
+    let (id, _) = app.asked_ghost.as_ref().expect("asked");
+    let id = *id;
+    app.handle(Event::Assist(
+        id,
+        assist::Reply::Complete(Ok("n() {}\n".into())),
+    ));
+    assert_eq!(app.editor.ghost_here(), Some("n() {}"));
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.editor.docs[0].buf.text(), "fn main() {}");
+    fs::remove_dir_all(&dir).unwrap();
+}
