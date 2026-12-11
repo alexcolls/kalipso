@@ -49,7 +49,7 @@
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut(
         (Join-Path ([Environment]::GetFolderPath('Programs')) 'Kalipso.lnk'))
     $shortcut.TargetPath = Join-Path $app 'kalipso.exe'
-    $shortcut.IconLocation = (Join-Path $app 'wezterm\wezterm-gui.exe') + ',0'
+    $shortcut.IconLocation = (Join-Path $app 'kalipso.ico') + ',0'
     $shortcut.WorkingDirectory = $env:USERPROFILE
     $shortcut.Description = 'Futuristic open-source terminal'
     $shortcut.Save()
