@@ -260,6 +260,23 @@ VS Code-style.
 | F8 | Next problem |
 | Alt+K | Mention the file in Claude's prompt, as `@path`, with `#L5-10` for the selected lines |
 | Ctrl+K | Ask Claude about the file or the selection, or have it edit them (below) |
+| Alt+V | A Markdown or SVG file's preview, or its code |
+
+### Languages, previews and images
+
+Code is highlighted in over 180 languages and file formats, from bat's grammars: Rust, Python,
+TypeScript and TSX, Go, C and C++, Java, Kotlin, Swift, Zig, TOML, YAML, Dockerfile, Terraform, Nix,
+Vue, Svelte and many more. Files such as `Dockerfile`, `Makefile` and `.gitignore` are recognized by
+name.
+
+Markdown and SVG files open as a preview: Markdown as GitHub renders it, with headings, lists,
+task lists, tables, quotes, alerts and highlighted code blocks; SVG as a picture. The **Preview**
+and **Code** buttons at the top right of the editor, or Alt+V, switch to the text to edit it. The
+preview follows unsaved edits, and ↑/↓, PgUp/PgDn, Home/End and the wheel scroll it.
+
+PNG, JPEG, GIF, WebP, BMP and ICO files open as pictures, fitted to the pane, with their size
+underneath. Terminals that can draw pictures (WezTerm, kitty, iTerm2 and those with sixel) show
+real pixels, and others show them in half-height blocks. A GIF shows its first frame.
 
 ### Ask Claude in the editor
 
