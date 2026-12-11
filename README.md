@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/logo.svg" width="128" alt="Kalipso logo">
+
 # >_ Kalipso
 
 **Agentic open-source IDE for the terminal, built with WezTerm and Ratatui. Alternative to Cursor and VS Code, with Claude Code, Codex and Gravity CLI.**
