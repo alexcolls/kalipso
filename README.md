@@ -104,8 +104,8 @@ tested by hand either. See [Kalipso desktop](docs/desktop.md#whats-been-tried).
 ## Contributing
 
 ```sh
-cargo test          # offline unit and integration tests
-tests/e2e.sh        # drives the real binary in tmux, with a fake claude and language server
+tests/run.sh        # unit, integration, installer and e2e tests, offline
+tests/e2e/e2e.sh    # just the e2e: drives the real binary in tmux, with a fake claude and language server
 ```
 
 CI also runs `cargo fmt --check`, `cargo clippy` and the installer tests. See
