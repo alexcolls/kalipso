@@ -9,6 +9,19 @@ config.default_prog = nil -- The login shell. /bin/bash isn't everywhere.
 -- Lets kalipso-cli tell Shift+Enter from Enter, for new lines in Claude. Only programs that ask get it.
 config.enable_kitty_keyboard = true
 
+-- kalipso-cli's Layout popover sets the window's opacity, in percent, through a user variable.
+-- Also read on each status update: one set as the window opens comes before it listens.
+local function follow_opacity(window, pane)
+  local percent = tonumber(pane:get_user_vars().KALIPSO_OPACITY)
+  local overrides = window:get_config_overrides() or {}
+  if percent and overrides.window_background_opacity ~= percent / 100 then
+    overrides.window_background_opacity = percent / 100
+    window:set_config_overrides(overrides)
+  end
+end
+wezterm.on('user-var-changed', follow_opacity)
+wezterm.on('update-status', follow_opacity)
+
 if wezterm.target_triple:find 'windows' then
   config.default_prog = { 'powershell.exe', '-NoLogo' }
 end
