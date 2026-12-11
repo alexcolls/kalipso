@@ -59,8 +59,9 @@ It only runs in WSL terminals (or Git Bash, which hands over to WSL), not in Pow
 ## The Claude pane says Claude Code isn't installed
 
 kalipso-cli looks for `claude` on your `PATH`, then in `~/.local/bin`, then on your interactive
-shell's `PATH` (for nvm and similar). Type `y` to run Anthropic's installer there, or install
-[Claude Code](https://claude.com/claude-code) yourself and press Alt+T in the pane, then 2.
+shell's `PATH` (for nvm and similar). Click **Install**, or type `y`, to run Anthropic's installer
+there, or install [Claude Code](https://claude.com/claude-code) yourself and press Alt+T in the
+pane, then 2.
 
 The Changes tab's `c` and `P` look for `claude` only on your `PATH` and in `~/.local/bin`, so a copy
 installed through nvm needs to be on the `PATH` kalipso-cli starts with.
