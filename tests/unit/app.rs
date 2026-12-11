@@ -95,12 +95,31 @@ fn test_app() -> App {
 }
 
 fn app_in(name: &str) -> (App, PathBuf) {
+    let (app, dir, _events) = app_with_events(name);
+    (app, dir)
+}
+
+/// An app in a fresh folder, with the events its background work sends.
+fn app_with_events(name: &str) -> (App, PathBuf, mpsc::Receiver<Event>) {
     let dir = std::env::temp_dir().join(format!("kalipso-app-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let dir = dir.canonicalize().unwrap();
-    let (tx, _rx) = mpsc::sync_channel(8);
-    (App::new(dir.clone(), tx), dir)
+    let (tx, rx) = mpsc::sync_channel(8);
+    (App::new(dir.clone(), tx), dir, rx)
+}
+
+/// Handles the app's events until a copy in the Files tab finishes.
+fn wait_for_copy(app: &mut App, events: &mpsc::Receiver<Event>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Ok(event) = events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        let copied = matches!(event, Event::Copied { .. });
+        app.handle(event);
+        if copied {
+            return;
+        }
+    }
+    panic!("the copy didn't finish");
 }
 
 fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
@@ -2469,7 +2488,7 @@ fn a_right_click_opens_the_files_menu_whose_rows_act_on_that_row() {
 
 #[test]
 fn copy_cut_paste_and_duplicate_and_open_files_follow_a_move() {
-    let (mut app, dir) = app_in("file-clipboard");
+    let (mut app, dir, events) = app_with_events("file-clipboard");
     fs::create_dir(dir.join("sub")).unwrap();
     fs::write(dir.join("a.txt"), "a").unwrap();
     app.files.refresh();
@@ -2480,7 +2499,12 @@ fn copy_cut_paste_and_duplicate_and_open_files_follow_a_move() {
     app.files.reveal(&dir.join("a.txt"));
     ctrl(&mut app, 'c');
     ctrl(&mut app, 'v');
+    wait_for_copy(&mut app, &events);
     assert_eq!(fs::read_to_string(dir.join("a copy.txt")).unwrap(), "a");
+    assert_eq!(
+        app.files.rows[app.files.selected].name, "a copy.txt",
+        "the tree shows the copy"
+    );
 
     app.files.reveal(&dir.join("a.txt"));
     ctrl(&mut app, 'x');
@@ -2494,6 +2518,7 @@ fn copy_cut_paste_and_duplicate_and_open_files_follow_a_move() {
     assert!(app.files.clip.is_empty(), "what was cut is pasted once");
 
     type_text(&mut app, "D");
+    wait_for_copy(&mut app, &events);
     assert!(dir.join("sub/a copy.txt").is_file());
     fs::remove_dir_all(&dir).unwrap();
 }

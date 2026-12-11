@@ -492,7 +492,6 @@ pub fn copy_all(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// Copies or moves `sources` into `dir`, adding each source and where it went to `done`. A
 /// copy gets a free name, as VS Code does, but a move never replaces anything. Stops at the
 /// first failure; what came before it stays done.
-// ponytail: copies on the UI thread. Move to App::in_background if big folders freeze it.
 pub fn paste(
     sources: &[PathBuf],
     dir: &Path,

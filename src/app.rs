@@ -132,6 +132,11 @@ pub enum Event {
     IdeGone(u64),
     /// A newer release's tag.
     Update(String),
+    /// A copy in the Files tab finished: the last thing made, and what stopped it, if anything.
+    Copied {
+        last: Option<PathBuf>,
+        error: Option<String>,
+    },
     /// The installer finished, or why it failed.
     Installed(Result<(), String>),
     /// The commits Claude wrote for the chosen changes.
@@ -2482,6 +2487,13 @@ impl App {
                     self.refresh_skills();
                 }
             }
+            Event::Copied { last, error } => {
+                if let Some(last) = last {
+                    self.files.reveal(&last);
+                }
+                self.message = error;
+                self.needs_draw = true;
+            }
             Event::Installed(result) => self.on_installed(result),
             Event::CommitPlan(plan) => self.on_commit_plan(plan),
             Event::PrDraft(draft) => self.on_pr_draft(draft),
@@ -2826,18 +2838,27 @@ impl App {
         }
     }
 
-    /// Copies or moves files into `dir`. Open files follow a move, the tree shows the last
-    /// one, and what was cut leaves the clipboard.
+    /// Copies or moves files into `dir`. A copy runs in the background, since a folder may be
+    /// big, and the tree shows what it made. Open files follow a move, and what was cut leaves
+    /// the clipboard.
     fn paste_files(&mut self, sources: &[PathBuf], dir: &Path, cut: bool) -> Result<(), String> {
         let mut done = Vec::new();
-        let result = files::paste(sources, dir, cut, &mut done);
-        if cut {
-            for (old, new) in &done {
-                self.editor.path_renamed(old, new);
-            }
-            let clip = &mut self.files.clip;
-            clip.retain(|path| !done.iter().any(|(old, _)| old == path));
+        if !cut {
+            let (sources, dir, tx) = (sources.to_vec(), dir.to_path_buf(), self.tx.clone());
+            self.message = Some("Copying...".to_owned());
+            thread::spawn(move || {
+                let error = files::paste(&sources, &dir, false, &mut done).err();
+                let last = done.pop().map(|(_, new)| new);
+                let _ = tx.send(Event::Copied { last, error });
+            });
+            return Ok(());
         }
+        let result = files::paste(sources, dir, true, &mut done);
+        for (old, new) in &done {
+            self.editor.path_renamed(old, new);
+        }
+        let clip = &mut self.files.clip;
+        clip.retain(|path| !done.iter().any(|(old, _)| old == path));
         match done.last() {
             Some((_, last)) => self.files.reveal(last),
             None => self.files.refresh(),
