@@ -19,6 +19,8 @@ const read = (path: string) => readFileSync(join(REPO, path), 'utf8');
 
 /** Docs in the order the Files pane lists them; other docs/*.md follow alphabetically. */
 const DOC_ORDER = ['index', 'installation', 'desktop', 'cli', 'language-servers', 'troubleshooting', 'development'];
+/** Where the site is served from: GitHub Pages' /kalipso/ by default, / on kalipso.sh. Only 404.html needs it. */
+const BASE = process.env.SITE_BASE ?? '/kalipso/';
 const TAGLINE =
   'Agentic open-source IDE for the terminal, built with WezTerm and Ratatui. Alternative to Cursor and VS Code, with Claude Code, Codex and eleven more coding agents.';
 
@@ -257,7 +259,7 @@ function build() {
   // A 404 that GitHub Pages serves from any depth, so it links absolutely.
   writeFileSync(
     join(OUT, '404.html'),
-    layout({ f, root: '/kalipso/', title: 'Not found · Kalipso', desc: TAGLINE, tab: 'home', mode: '404', bodyClass: 'deck', body: `<main id="main" class="lost"><pre aria-hidden="true">  ~  ~   ~ ~    ~\n ~   ~ ~    ~  ~</pre><h1 class="big">Lost at sea.</h1><p class="lede">bash: no such page. Try <a href="/kalipso/docs/">the docs</a>, or press <kbd>Ctrl</kbd><kbd>P</kbd>.</p></main>` }),
+    layout({ f, root: BASE, title: 'Not found · Kalipso', desc: TAGLINE, tab: 'home', mode: '404', bodyClass: 'deck', body: `<main id="main" class="lost"><pre aria-hidden="true">  ~  ~   ~ ~    ~\n ~   ~ ~    ~  ~</pre><h1 class="big">Lost at sea.</h1><p class="lede">bash: no such page. Try <a href="${BASE}docs/">the docs</a>, or press <kbd>Ctrl</kbd><kbd>P</kbd>.</p></main>` }),
   );
 
   writeFileSync(join(OUT, 'search.json'), JSON.stringify(searchIndex(all)));
