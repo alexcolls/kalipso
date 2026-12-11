@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::git;
 
 /// Writes the commit messages and pull requests: fast, and good at short text.
-const MODEL: &str = "claude-sonnet-5-5";
+pub(crate) const MODEL: &str = "claude-sonnet-5-5";
 /// Characters of diff Claude gets to read. Past this it gets the summary and a cut diff.
 const MAX_DIFF: usize = 150_000;
 
@@ -81,25 +81,17 @@ impl PrDraft {
     }
 }
 
-/// Runs `program` in `root`. Never waits for a terminal: no prompts, no editor. Returns its
-/// output, or what it said went wrong.
-fn run(program: &str, root: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
+/// `program` set up to run in `root` without a terminal: no prompts, no editor, and a
+/// `claude` found where its installer puts it.
+pub(crate) fn command(program: &str, root: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .current_dir(root)
-        .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
         .env("GH_PROMPT_DISABLED", "1")
         // A file named `*` or `:(top)` is just a name.
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("GIT_LITERAL_PATHSPECS", "1");
     // Without a terminal, ssh's host-key and passphrase questions fail with an error, instead of
     // drawing over the screen and taking keys from it. ponytail: pinentry-curses still finds
     // the terminal through GPG_TTY, for a commit signed with a passphrase-protected key.
@@ -119,6 +111,22 @@ fn run(program: &str, root: &Path, args: &[&str], input: Option<&str>) -> Result
         command.env("PATH", format!("{path}:{home}/.local/bin"));
         command.env_remove("CLAUDECODE");
     }
+    command
+}
+
+/// Runs `program` in `root`. Never waits for a terminal: no prompts, no editor. Returns its
+/// output, or what it said went wrong.
+fn run(program: &str, root: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    let mut command = command(program, root);
+    command
+        .args(args)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => format!("{program} isn't installed"),
         _ => format!("Can't run {program}: {err}"),
@@ -377,7 +385,13 @@ pub fn open_pr(root: &Path, draft: &PrDraft) -> Result<String, String> {
 }
 
 /// Asks Claude for JSON matching `schema`, with no tools, no project settings and nothing saved.
-fn ask_claude(root: &Path, prompt: &str, schema: &Value) -> Result<Value, String> {
+/// `extra` goes on the command line, such as an effort.
+pub(crate) fn ask_claude(
+    root: &Path,
+    prompt: &str,
+    schema: &Value,
+    extra: &[&str],
+) -> Result<Value, String> {
     if cfg!(test) {
         return Err("Tests never ask the real Claude".to_owned());
     }
@@ -397,7 +411,7 @@ fn ask_claude(root: &Path, prompt: &str, schema: &Value) -> Result<Value, String
         "user",
         "--strict-mcp-config",
     ];
-    match run("claude", root, &args, Some(prompt)) {
+    match run("claude", root, &[&args[..], extra].concat(), Some(prompt)) {
         Ok(out) => parse_reply(&out),
         // It reports errors, such as being signed out, as JSON too.
         Err(err) => Err(err
@@ -507,7 +521,7 @@ Files:\n{}\n\nChanges:\n{}",
         }}},
         "required": ["commits"]
     });
-    clean_plan(&ask_claude(root, &prompt, &schema)?, files)
+    clean_plan(&ask_claude(root, &prompt, &schema, &[])?, files)
 }
 
 /// Checks Claude's plan, which is untrusted: each message is a Conventional Commit without
@@ -570,7 +584,7 @@ Commits, oldest first:\n{log}\n\nDiff:\n{diff}"
         "properties": {"title": {"type": "string"}, "body": {"type": "string"}},
         "required": ["title", "body"]
     });
-    let raw = ask_claude(root, &prompt, &schema)?;
+    let raw = ask_claude(root, &prompt, &schema, &[])?;
     let title = strip_attribution(raw["title"].as_str().unwrap_or_default());
     let title = title.lines().next().unwrap_or_default().to_owned();
     if title.is_empty() {
