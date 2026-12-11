@@ -530,9 +530,10 @@ fn the_ticker_opens_markets_where_a_quote_opens_its_page_and_quotes_turn_off() {
     type_text(&mut app, "bitcoin");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert!(app.modal.is_none());
-    assert_eq!(
-        app.message.as_deref(),
-        Some("Opening https://finance.yahoo.com/quote/BTC-USD")
+    assert_eq!(app.message, None, "the browser opening is enough");
+    assert!(
+        screen_text(&mut app).contains("BTC 48,111.61"),
+        "the quotes stay in view"
     );
 
     let markets = commands::popover_command(Popover::Markets);

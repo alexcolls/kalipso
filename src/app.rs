@@ -3023,11 +3023,12 @@ impl App {
         }
     }
 
+    /// Opens `url` in the browser, which is all it says. A message would stay in the footer,
+    /// over the quotes, until the next key, though the click that opened it was the mouse's.
     fn open_url(&mut self, url: String) {
-        self.message = Some(match term::open_url(&url) {
-            Ok(()) => format!("Opening {url}"),
-            Err(err) => format!("Can't open {url}: {err}"),
-        });
+        if let Err(err) = term::open_url(&url) {
+            self.message = Some(format!("Can't open {url}: {err}"));
+        }
     }
 
     fn draw_selection(&mut self, frame: &mut Frame) {
