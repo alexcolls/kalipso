@@ -1227,6 +1227,49 @@ fn open_files_and_tabs_are_saved_as_they_change_and_reopened() {
 }
 
 #[test]
+fn actions_that_dont_fit_their_row_wait_behind_its_ellipsis() {
+    let (mut app, dir) = app_in("ellipsis");
+    let out = std::process::Command::new("git")
+        .current_dir(&dir)
+        .args(["init", "-q", "-b", "main"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    app.handle(Event::Git(git::snapshot(&dir, &[])));
+    app.set_focus(Focus::Files);
+    app.set_left(CHANGES);
+
+    // A narrow pane shows the first actions on one row, then a … for the rest.
+    let screen = screen_text(&mut app);
+    assert!(screen.contains("c Commit  P PR  …"), "{screen}");
+    assert!(!screen.contains("Compare"), "{screen}");
+    let (x, y) = find_on_screen(&mut app, "P PR  …");
+    let (x, y) = (x + "P PR  ".len() as u16, y);
+    click(&mut app, (x, y));
+    let Some(Modal::Pick { items, then, .. }) = &app.modal else {
+        panic!("the … opens a popover")
+    };
+    assert!(matches!(then, Then::Popover(Popover::Actions)));
+    let rest: Vec<&str> = items
+        .iter()
+        .map(|item| item.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(rest, ["Review", "Compare"]);
+
+    // Picking one runs it, as its key would, beside the ….
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let Some(Modal::Pick { items, .. }) = &app.modal else {
+        panic!("Compare asks for a branch")
+    };
+    assert_eq!(items, &[UNCOMMITTED], "no commits yet, so no branches");
+    screen_text(&mut app);
+    assert_eq!(app.modal_area.y, y + 1);
+    drop(app);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn buttons_open_their_popups_beside_them_and_keys_do_the_same() {
     let (mut app, dir) = app_in("beside");
     let out = std::process::Command::new("git")
@@ -1239,10 +1282,11 @@ fn buttons_open_their_popups_beside_them_and_keys_do_the_same() {
     app.handle(Event::Git(git::snapshot(&dir, &[])));
     app.set_focus(Focus::Files);
     app.set_left(CHANGES);
+    app.files_width = 0.3; // Room for every action, Compare last.
 
     // A button high in a pane opens its popup below it, and the panes don't fade.
-    let (x, y) = find_on_screen(&mut app, " b  Compare");
-    click(&mut app, (x + 1, y));
+    let (x, y) = find_on_screen(&mut app, "b Compare");
+    click(&mut app, (x, y));
     assert!(matches!(app.modal, Some(Modal::Pick { .. })));
     screen_text(&mut app);
     assert_eq!((app.modal_area.x, app.modal_area.y), (x, y + 1));
@@ -1341,6 +1385,7 @@ fn the_changes_tab_picks_files_compares_branches_and_runs_git_actions_once_confi
     app.handle(Event::Git(git::snapshot(&dir, &[])));
     app.branch = Some("main".into());
     app.set_left(CHANGES);
+    app.files_width = 0.3; // Room for every action, Compare last.
 
     press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
     assert_eq!(app.picked, BTreeSet::from(["a.txt".to_owned()]));
@@ -1356,7 +1401,7 @@ fn the_changes_tab_picks_files_compares_branches_and_runs_git_actions_once_confi
     press(&mut app, KeyCode::Char('p'), KeyModifiers::NONE);
     assert!(app.modal.is_none(), "nothing to cherry-pick here");
 
-    let button = find_on_screen(&mut app, "b  Compare");
+    let button = find_on_screen(&mut app, "b Compare");
     click(&mut app, button);
     let Some(Modal::Pick { items, .. }) = &app.modal else {
         panic!("expected the branches")
@@ -1377,7 +1422,7 @@ fn the_changes_tab_picks_files_compares_branches_and_runs_git_actions_once_confi
         "add b",
         "Files 1 ─",
         "b.txt",
-        "p  Cherry-pick",
+        "p Cherry-pick",
     ] {
         assert!(screen.contains(text), "{text}: {screen}");
     }
