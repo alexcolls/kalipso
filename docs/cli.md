@@ -38,7 +38,8 @@ outside closes it. A setting stays open so you can try another; a ✓ marks the 
 - **Stats**: files, lines by language, TODOs, problems in open files, commits, the latest tag,
   contributors, branches, stashes and the remote.
 
-Next come market quotes: the VIX, S&P 500, Nasdaq, gold, oil, bitcoin, ether, Solana, and the
+Next come market quotes: the VIX, S&P 500, Nasdaq, DAX, Euro Stoxx 50, Nikkei 225, the US 10-year
+Treasury yield, the US dollar index, gold, silver, WTI and Brent oil, bitcoin, ether, Solana, and the
 pound, euro, Australian dollar and yen against the US dollar. Each has its last price and today's
 change with ▲ or ▼, in green or red. A market outside its session has a gray price, and all of
 them turn gray when Yahoo Finance hasn't answered for a few minutes. Quotes that don't fit take
