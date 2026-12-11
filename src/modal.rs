@@ -88,7 +88,7 @@ pub enum Modal {
         shown: Vec<usize>,
         selected: usize,
         then: Then,
-        /// For a popover, the footer button it opens above. `None` centers it.
+        /// For a footer popover, the button it opens above. `None` centers it.
         anchor: Option<Rect>,
     },
 }
@@ -217,12 +217,7 @@ fn draw_popover(
         .clamp(24, 76)
         .min(screen.width);
     let area = match anchor {
-        Some(anchor) => {
-            let bottom = anchor.y.clamp(screen.y, screen.bottom());
-            let height = (rows + 2).min(bottom - screen.y);
-            let x = (anchor.x.min(screen.right().saturating_sub(width))).max(screen.x);
-            Rect::new(x, bottom - height, width, height)
-        }
+        Some(anchor) => beside(*anchor, width, rows + 2, screen),
         None => {
             let height = (rows + 2).min(screen.height);
             let x = screen.x + (screen.width - width) / 2;
@@ -281,6 +276,20 @@ fn draw_popover(
     (area, TabHits(hits))
 }
 
+/// Where a popup `width` by `height` opens by the button at `at`: lined up with its left edge,
+/// above it when it's in the lower half of the screen, as the footer is, and below it otherwise.
+fn beside(at: Rect, width: u16, height: u16, screen: Rect) -> Rect {
+    let x = (at.x.min(screen.right().saturating_sub(width))).max(screen.x);
+    if at.y > screen.y + screen.height / 2 {
+        let bottom = at.y.clamp(screen.y, screen.bottom());
+        let height = height.min(bottom - screen.y);
+        Rect::new(x, bottom - height, width, height)
+    } else {
+        let top = at.bottom().clamp(screen.y, screen.bottom());
+        Rect::new(x, top, width, height.min(screen.bottom() - top))
+    }
+}
+
 /// A popover row's words, with those that start with ▲ or ▼ in green or red.
 fn item_spans(item: &str) -> Vec<Span<'static>> {
     (item.split_inclusive(' '))
@@ -305,10 +314,12 @@ fn popup_block(title: &str) -> Block<'static> {
         ))
 }
 
-/// Draws the popup. Returns where it is and, for a list, where each row is.
+/// Draws the popup, by the button at `anchor` that opened it, or else in the middle of the
+/// screen. Returns where it is and, for a list, where each row is.
 pub fn draw_modal(
     frame: &mut Frame,
     modal: &Modal,
+    anchor: Option<Rect>,
     is_set: &dyn Fn(&str) -> Option<bool>,
 ) -> (Rect, TabHits) {
     if let Modal::Pick {
@@ -319,10 +330,12 @@ pub fn draw_modal(
         return draw_popover(frame, modal, is_set);
     }
     let screen = frame.area();
-    // Fade what's behind, so the eye goes to the popup. Popovers are small menus and don't.
-    frame
-        .buffer_mut()
-        .set_style(screen, Style::new().add_modifier(Modifier::DIM));
+    // Fade what's behind, so the eye goes to the popup. Popovers stay by their button and don't.
+    if anchor.is_none() {
+        frame
+            .buffer_mut()
+            .set_style(screen, Style::new().add_modifier(Modifier::DIM));
+    }
     let (title, list_rows) = match modal {
         Modal::Input { title, .. } | Modal::Confirm { title, .. } | Modal::Wait(title) => {
             (title, 0)
@@ -344,11 +357,14 @@ pub fn draw_modal(
         .clamp(44, 96)
         .min(screen.width);
     let height = (3 + list_rows).min(screen.height);
-    let area = Rect {
-        x: screen.x + (screen.width - width) / 2,
-        y: screen.y + (screen.height - height) / 3,
-        width,
-        height,
+    let area = match anchor {
+        Some(anchor) => beside(anchor, width, height, screen),
+        None => Rect {
+            x: screen.x + (screen.width - width) / 2,
+            y: screen.y + (screen.height - height) / 3,
+            width,
+            height,
+        },
     };
     // The keys it takes, on the bottom border. A question and a wait say theirs inside.
     let keys: &[(&str, &str)] = match modal {
