@@ -908,7 +908,8 @@ pub fn syntax() -> &'static Syntax {
     SYNTAX.get_or_init(|| {
         let mut themes = ThemeSet::load_defaults();
         Syntax {
-            set: SyntaxSet::load_defaults_newlines(),
+            // bat's grammars: about 180 languages and file formats, against syntect's 50.
+            set: two_face::syntax::extra_newlines(),
             theme: themes
                 .themes
                 .remove("base16-ocean.dark")
@@ -937,9 +938,10 @@ fn ansi(color: syntect::highlighting::Color) -> Color {
 /// The syntax for a language name or file extension, or plain text.
 pub fn syntax_for_token(token: &str) -> &'static SyntaxReference {
     let set = &syntax().set;
-    // ponytail: syntect's bundled grammars lack TypeScript and TOML. Add two-face if that matters.
+    // Names Markdown code fences use that no grammar lists.
     let token = match token {
-        "ts" | "tsx" | "mts" | "cts" | "jsx" | "typescript" => "js",
+        "jsonc" | "json5" => "json",
+        "shell" | "console" | "shellsession" => "bash",
         other => other,
     };
     set.find_syntax_by_token(token)
@@ -948,13 +950,14 @@ pub fn syntax_for_token(token: &str) -> &'static SyntaxReference {
 
 fn syntax_for(path: Option<&Path>, first_line: &str) -> &'static SyntaxReference {
     let set = &syntax().set;
-    let by_path = path
-        .and_then(|p| p.extension())
-        .and_then(|e| e.to_str())
-        .map(syntax_for_token);
-    match by_path {
-        Some(found) if found.name != "Plain Text" => found,
-        _ => set
+    // The whole name first, for files such as Dockerfile, Makefile, Cargo.lock and .gitignore.
+    let found = |part: Option<&std::ffi::OsStr>| {
+        let found = syntax_for_token(part?.to_str()?);
+        (found.name != "Plain Text").then_some(found)
+    };
+    match path.and_then(|p| found(p.file_name()).or_else(|| found(p.extension()))) {
+        Some(found) => found,
+        None => set
             .find_syntax_by_first_line(first_line)
             .unwrap_or_else(|| set.find_syntax_plain_text()),
     }

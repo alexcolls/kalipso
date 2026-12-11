@@ -449,3 +449,22 @@ fn a_suggestion_is_taken_with_tab_and_goes_away_with_any_other_key() {
     editor.docs[0].buf.insert("x");
     assert_eq!(editor.ghost_here(), None);
 }
+
+#[test]
+fn bats_grammars_find_files_by_name_and_by_extension() {
+    let name = |path: &str| syntax_for(Some(Path::new(path)), "").name.as_str();
+    assert_eq!(name("src/app.ts"), "TypeScript");
+    assert_eq!(name("Cargo.toml"), "TOML");
+    assert_eq!(name("Dockerfile"), "Dockerfile");
+    assert_eq!(name("build.gradle.kts"), "Kotlin");
+    assert_eq!(name("App.svelte"), "Svelte");
+    assert_eq!(name("main.zig"), "Zig");
+    assert_eq!(name(".gitignore"), "Git Ignore");
+    assert_eq!(name("main.rs"), "Rust");
+    assert_eq!(syntax_for_token("jsonc").name, "JSON");
+    // kalipso.sh says 180+: grammars that open files, Plain Text aside.
+    let languages = (syntax().set.syntaxes().iter())
+        .filter(|s| !s.file_extensions.is_empty() && s.name != "Plain Text")
+        .count();
+    assert!(languages >= 180, "{languages} languages");
+}
