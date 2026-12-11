@@ -236,6 +236,12 @@ pub const COMMANDS: &[Command] = &[
         &[(F(8), NONE)],
     ),
     keys(
+        "Editor: ask Claude, or have it edit (Tab) or fix",
+        "Ctrl+K",
+        Pane(Focus::Editor),
+        &[(Char('k'), CTRL)],
+    ),
+    keys(
         "Editor: mention the file in Claude's prompt",
         "Alt+K",
         Pane(Focus::Editor),

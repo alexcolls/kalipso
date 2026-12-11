@@ -21,6 +21,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::git::{Mark, line_marks};
 use crate::lsp::Diagnostic;
+use crate::theme;
 use crate::ui::{TabHits, tab_line};
 
 const TAB_WIDTH: usize = 4;
@@ -32,11 +33,15 @@ const MAX_HIGHLIGHT_LINE: usize = 4096;
 /// How far above the screen highlighting starts over when the parsed part is further up.
 /// Parsing every line to the end of a 10 MB file took 26 s (release build), on the UI thread.
 const SYNC_LINES: usize = 500;
+/// The most lines of a suggestion drawn under its first.
+const GHOST_ROWS: usize = 7;
 /// Selected text swaps its colors, which reads well in any color scheme.
 pub const SELECTED: Modifier = Modifier::REVERSED;
 
 pub const PROPOSAL_HINTS: &str =
     "Proposed by Claude, editable.  Ctrl+S accept  Alt+W reject  Ctrl+Z/Y undo  Ctrl+F find";
+
+pub const GHOST_HINTS: &str = "Claude suggests.  Tab accept  Esc dismiss";
 
 /// A position in a buffer. `col` is a byte offset, always on a char boundary.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -351,6 +356,15 @@ impl Buffer {
         self.apply(Pos::default(), end, text, EditKind::Other);
         self.sealed = true;
         self.cursor = self.clamp(cursor);
+    }
+
+    /// Replaces `start..end` as one undo step and selects the new text, so it shows.
+    pub fn replace_range(&mut self, start: Pos, end: Pos, text: &str) {
+        let (start, end) = (self.clamp(start), self.clamp(end));
+        self.sealed = true;
+        self.apply(start, end, text, EditKind::Other);
+        self.sealed = true;
+        self.anchor = Some(start);
     }
 
     fn clamp(&self, pos: Pos) -> Pos {
@@ -1143,6 +1157,11 @@ impl Doc {
         }
     }
 
+    /// The name of the language it's highlighted as, such as `Rust`.
+    pub fn language(&self) -> &'static str {
+        &self.highlight.syntax.name
+    }
+
     pub fn is_proposal(&self) -> bool {
         self.proposal.is_some()
     }
@@ -1263,6 +1282,8 @@ pub enum EditorCmd {
     Message(String),
     Definition,
     NextProblem,
+    /// Ctrl+K: ask Claude about the file or the selection.
+    Ask,
 }
 
 #[derive(Default)]
@@ -1277,6 +1298,21 @@ pub struct Editor {
     pub diagnostics: HashMap<PathBuf, Vec<Diagnostic>>,
     /// Where go-to-definition came from, for going back.
     jumps: Vec<(PathBuf, Pos)>,
+    /// Where the cursor was on screen in the last draw, for Ctrl+K's popover to open by.
+    pub cursor_at: Option<Rect>,
+    /// Claude's suggestion at the cursor, drawn dim after it until Tab takes it.
+    pub ghost: Option<Ghost>,
+    /// The line the last draw showed a suggestion's extra rows under, and how many.
+    ghost_rows: Option<(usize, usize)>,
+}
+
+/// A completion Claude suggested. It only shows while its tab, text and cursor are as they
+/// were when it was asked for.
+pub struct Ghost {
+    pub doc: usize,
+    pub revision: u64,
+    pub at: Pos,
+    pub text: String,
 }
 
 impl Editor {
@@ -1337,13 +1373,27 @@ impl Editor {
 
     /// The keys of a Claude proposal, for the footer while one is open.
     pub fn hints(&self) -> Option<&'static str> {
+        if self.ghost_here().is_some() {
+            return Some(GHOST_HINTS);
+        }
         (self.docs.get(self.active))
             .is_some_and(Doc::is_proposal)
             .then_some(PROPOSAL_HINTS)
     }
 
+    /// The suggestion's text, if it still fits where the cursor is.
+    pub fn ghost_here(&self) -> Option<&str> {
+        let ghost = self.ghost.as_ref()?;
+        let doc = self.docs.get(self.active)?;
+        let fits = ghost.doc == self.active
+            && ghost.revision == doc.buf.revision()
+            && ghost.at == doc.buf.cursor
+            && doc.buf.selection().is_none();
+        fits.then_some(ghost.text.as_str())
+    }
+
     /// Whether the active tab is a view, which can be read but not changed.
-    fn read_only(&self) -> bool {
+    pub fn read_only(&self) -> bool {
         self.docs
             .get(self.active)
             .is_some_and(|doc| doc.view.is_some())
@@ -1581,6 +1631,15 @@ impl Editor {
         text
     }
 
+    /// Replaces `start..end` in tab `index` as one undo step, and shows the new text selected.
+    pub fn apply_edit(&mut self, index: usize, start: Pos, end: Pos, text: &str) {
+        if let Some(doc) = self.docs.get_mut(index) {
+            doc.buf.replace_range(start, end, text);
+            doc.follow_cursor = true;
+            self.active = index;
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         if self.read_only() {
             return;
@@ -1595,6 +1654,22 @@ impl Editor {
     pub fn on_key(&mut self, key: KeyEvent, clipboard: &str) -> EditorCmd {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let page = self.view.height as usize;
+        // Any key puts a suggestion away. Tab takes it first, and Esc only puts it away.
+        let ghost = self.ghost_here().map(str::to_owned);
+        self.ghost = None;
+        if let Some(text) = ghost {
+            match key.code {
+                KeyCode::Tab if key.modifiers.is_empty() => {
+                    self.paste(&text);
+                    return EditorCmd::None;
+                }
+                KeyCode::Esc => return EditorCmd::None,
+                _ => {}
+            }
+        }
+        if ctrl && key.code == KeyCode::Char('k') {
+            return EditorCmd::Ask; // In views too: a diff is worth asking about.
+        }
         if self.read_only() {
             let moves = matches!(
                 key.code,
@@ -1651,13 +1726,20 @@ impl Editor {
             self.active = index;
             return;
         }
-        let (view, gutter) = (self.view, self.gutter);
+        let (view, gutter, extra) = (self.view, self.gutter, self.ghost_rows);
         let Some(doc) = self.docs.get_mut(self.active) else {
             return;
         };
         let last = doc.buf.lines().len().saturating_sub(1);
         let position = |doc: &Doc| {
-            let line = (doc.top + mouse.row.saturating_sub(view.y) as usize).min(last);
+            let mut line = doc.top + mouse.row.saturating_sub(view.y) as usize;
+            // Rows under a suggestion's first line belong to it, not to the file.
+            if let Some((after, rows)) = extra
+                && line > after
+            {
+                line = (line.saturating_sub(rows)).max(after);
+            }
+            let line = line.min(last);
             let display = doc.left + mouse.column.saturating_sub(view.x + gutter) as usize;
             Pos {
                 line,
@@ -1690,6 +1772,8 @@ impl Editor {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        self.cursor_at = None;
+        self.ghost_rows = None;
         if self.docs.is_empty() {
             let hint = Paragraph::new("Ctrl+P finds a file by name. Alt+T starts a new one.")
                 .style(Style::new().fg(Color::DarkGray));
@@ -1706,6 +1790,8 @@ impl Editor {
             ..area
         };
 
+        // Tabs as spaces, as `render_line` draws them.
+        let ghost = (self.ghost_here()).map(|text| text.replace('\t', &" ".repeat(TAB_WIDTH)));
         let doc = &mut self.docs[self.active];
         if let Some(conflict) = doc.conflict {
             let text = match conflict {
@@ -1785,6 +1871,14 @@ impl Editor {
                 .get(&index)
                 .map_or(&[][..], Vec::as_slice);
             let mut row = render_line(text, runs, selected, doc.left, width);
+            let ghost_lines: Vec<&str> = match &ghost {
+                Some(ghost) if index == cursor.line => ghost.split('\n').collect(),
+                _ => Vec::new(),
+            };
+            let ghost_style = Style::new().fg(theme::MUTED).add_modifier(Modifier::ITALIC);
+            if let Some(first) = ghost_lines.first() {
+                row.spans.push(Span::styled(first.to_string(), ghost_style));
+            }
             let problem = doc
                 .path
                 .as_ref()
@@ -1822,6 +1916,24 @@ impl Editor {
                 ),
             );
             rows.push(row);
+            // The suggestion's other lines, as rows of their own under it.
+            let blank = " ".repeat(gutter as usize);
+            let more: Vec<&str> = ghost_lines
+                .iter()
+                .skip(1)
+                .take(GHOST_ROWS)
+                .copied()
+                .collect();
+            if !more.is_empty() {
+                self.ghost_rows = Some((index, more.len()));
+            }
+            for line in more {
+                let shown: String = line.chars().skip(doc.left).collect();
+                rows.push(Line::from(vec![
+                    Span::raw(blank.clone()),
+                    Span::styled(shown, ghost_style),
+                ]));
+            }
         }
         frame.render_widget(Paragraph::new(rows), body);
 
@@ -1835,6 +1947,11 @@ impl Editor {
                 body.x + gutter + (cursor_display - doc.left) as u16,
                 body.y + (cursor.line - doc.top) as u16,
             ));
+        }
+        if cursor.line >= doc.top && cursor.line < last {
+            let x = (body.x + gutter + cursor_display.saturating_sub(doc.left) as u16)
+                .min(body.right().saturating_sub(1));
+            self.cursor_at = Some(Rect::new(x, body.y + (cursor.line - doc.top) as u16, 1, 1));
         }
     }
 }

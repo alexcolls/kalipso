@@ -401,3 +401,51 @@ fn render_line_expands_tabs_and_hides_control_characters() {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(text, " 本");
 }
+
+#[test]
+fn replace_range_selects_the_new_text_and_undoes_in_one_step() {
+    let mut buf = Buffer::from_text("let x = 1;\nlet y = 2;");
+    let (start, end) = (Pos { line: 0, col: 4 }, Pos { line: 0, col: 5 });
+    buf.replace_range(start, end, "width");
+    assert_eq!(buf.text(), "let width = 1;\nlet y = 2;");
+    assert_eq!(buf.selected_text().as_deref(), Some("width"));
+    buf.undo();
+    assert_eq!(buf.text(), "let x = 1;\nlet y = 2;");
+}
+
+#[test]
+fn a_suggestion_is_taken_with_tab_and_goes_away_with_any_other_key() {
+    let mut editor = Editor::default();
+    editor.new_untitled();
+    editor.paste("fn ma");
+    let suggest = |editor: &mut Editor| {
+        let doc = &editor.docs[0];
+        editor.ghost = Some(Ghost {
+            doc: 0,
+            revision: doc.buf.revision(),
+            at: doc.buf.cursor,
+            text: "in() {}".into(),
+        });
+    };
+    suggest(&mut editor);
+    assert_eq!(editor.hints(), Some(GHOST_HINTS));
+    editor.on_key(plain(KeyCode::Tab), "");
+    assert_eq!(editor.docs[0].buf.text(), "fn main() {}");
+    assert!(editor.ghost.is_none());
+
+    // Another key types as usual, and the suggestion is gone.
+    suggest(&mut editor);
+    editor.on_key(plain(KeyCode::Char(';')), "");
+    assert_eq!(editor.docs[0].buf.text(), "fn main() {};");
+    assert!(editor.ghost.is_none());
+    editor.on_key(plain(KeyCode::Tab), "");
+    assert_eq!(editor.docs[0].buf.text(), "fn main() {};   ");
+
+    // Esc only puts it away, and a stale one never shows.
+    suggest(&mut editor);
+    editor.on_key(plain(KeyCode::Esc), "");
+    assert_eq!(editor.docs[0].buf.text(), "fn main() {};   ");
+    suggest(&mut editor);
+    editor.docs[0].buf.insert("x");
+    assert_eq!(editor.ghost_here(), None);
+}

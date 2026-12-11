@@ -18,6 +18,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
+use crate::assist::{self, Ask, AskCmd, Mode, Turn};
 use crate::changes;
 use crate::claude;
 use crate::commands::{self, Action, Command, Place, Popover};
@@ -63,6 +64,7 @@ const SHOW_HIDDEN: &str = "Show dotfiles and ignored files";
 const AUTO_UPDATE: &str = "Check for updates every hour";
 const RESET_PANES: &str = "Reset the pane sizes";
 const SHOW_QUOTES: &str = "Show market quotes in the footer";
+const AI_COMPLETE: &str = "Suggest code as you type (uses Claude quota)";
 /// Followed by a release's tag.
 const UPDATE_TO: &str = "Update and reopen: ";
 /// Seconds before the footer's quotes move on by one, when they don't all fit.
@@ -133,6 +135,8 @@ pub enum Event {
     },
     /// The footer's market quotes from `market::watch`, or `None` when the request failed.
     Quotes(Option<Vec<market::Quote>>),
+    /// What Claude wrote for the editor's request with this id.
+    Assist(u64, assist::Reply),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -442,6 +446,13 @@ pub struct App {
     show_quotes: bool,
     /// Where the mouse is over a footer item, to light it up.
     hover: Option<(u16, u16)>,
+    /// Ctrl+K's popover, and where it was last drawn.
+    ask: Option<Ask>,
+    ask_area: Rect,
+    /// Whether Claude suggests code while typing, and the suggestion asked for last: its id,
+    /// and where it goes.
+    ai_complete: bool,
+    asked_ghost: Option<(u64, editor::Ghost)>,
 }
 
 impl App {
@@ -519,6 +530,10 @@ impl App {
             quotes_failed: false,
             show_quotes: true,
             hover: None,
+            ask: None,
+            ask_area: Rect::default(),
+            ai_complete: false,
+            asked_ghost: None,
         }
         .with_saved_settings()
     }
@@ -541,6 +556,7 @@ impl App {
             self.files.show_hidden = show;
             self.files.refresh();
         }
+        self.ai_complete = config["ai_complete"].as_bool().unwrap_or(false);
         let auto_update = config["auto_update"].as_bool().unwrap_or(true);
         let show_quotes = config["market_quotes"].as_bool().unwrap_or(true);
         let theme = config["theme"].as_str().map(str::to_owned);
@@ -614,6 +630,7 @@ impl App {
                     commands_where(&|command| matches!(command.place, Place::Pane(Focus::Claude)));
                 items.extend(claude::MODELS.map(|model| format!("{MODEL}{model}")));
                 items.extend(claude::EFFORTS.map(|effort| format!("{EFFORT}{effort}")));
+                items.push(AI_COMPLETE.to_owned());
                 (
                     "Claude pane: model and effort are for new tabs".to_owned(),
                     items,
@@ -882,6 +899,8 @@ impl App {
             Some(self.auto_update)
         } else if item == SHOW_QUOTES {
             Some(self.show_quotes)
+        } else if item == AI_COMPLETE {
+            Some(self.ai_complete)
         } else {
             None
         }
@@ -911,6 +930,10 @@ impl App {
         } else if item == SHOW_QUOTES {
             self.set_show_quotes(!self.show_quotes);
             ("market_quotes", json!(self.show_quotes))
+        } else if item == AI_COMPLETE {
+            self.ai_complete = !self.ai_complete;
+            self.editor.ghost = None;
+            ("ai_complete", json!(self.ai_complete))
         } else if let Some(quote) = self.quote_in(item) {
             let url = quote.url();
             self.modal = None;
@@ -1302,6 +1325,245 @@ impl App {
             self.message = Some(format!("Can't start Claude Code: {err}"));
         }
         self.claude.paste(&format!("{mention} "));
+    }
+
+    /// Ctrl+K: the popover by the cursor, about the selection. Without one, a problem on the
+    /// cursor's line is offered to fix, or else it's about the cursor.
+    fn open_ask(&mut self) {
+        let index = self.editor.active;
+        let editable = !self.editor.read_only();
+        let Some(doc) = self.editor.docs.get(index) else {
+            return;
+        };
+        let cursor = doc.buf.cursor;
+        let problem = (doc.path.as_ref())
+            .and_then(|path| self.editor.diagnostics.get(path))
+            .and_then(|list| list.iter().find(|problem| problem.line == cursor.line))
+            .filter(|_| editable && doc.buf.selection().is_none());
+        let line_end = editor::Pos {
+            line: cursor.line,
+            col: doc.buf.lines()[cursor.line].len(),
+        };
+        let (start, end) = match problem {
+            Some(_) => (
+                editor::Pos {
+                    line: cursor.line,
+                    col: 0,
+                },
+                line_end,
+            ),
+            None => doc.buf.selection().unwrap_or((cursor, cursor)),
+        };
+        let name = (doc.path.as_deref())
+            .and_then(Path::file_name)
+            .map_or_else(|| doc.title(), |name| name.to_string_lossy().into_owned());
+        // A selection ending at the start of a line doesn't take that line.
+        let last = match end.col == 0 && end.line > start.line {
+            true => end.line,
+            false => end.line + 1,
+        };
+        let place = match last == start.line + 1 {
+            true => format!("{name}:{last}"),
+            false => format!("{name}:{}-{last}", start.line + 1),
+        };
+        let mut ask = Ask::new(index, doc.buf.revision(), (start, end), place);
+        ask.editable = editable;
+        if let Some(problem) = problem {
+            let message = problem.message.lines().next().unwrap_or_default();
+            ask = ask.with_request(&format!("Fix: {message}"));
+        }
+        self.ask = Some(ask);
+    }
+
+    fn on_ask_key(&mut self, key: KeyEvent) {
+        let Some(ask) = &mut self.ask else {
+            return;
+        };
+        match ask.on_key(key, &self.clipboard) {
+            AskCmd::None => {}
+            AskCmd::Send => self.send_ask(),
+            AskCmd::Close => self.close_ask(),
+            AskCmd::Handoff => self.hand_off(),
+        }
+    }
+
+    /// Sends what's typed in the popover: a question, or an edit to make.
+    fn send_ask(&mut self) {
+        let Some(ask) = &self.ask else {
+            return;
+        };
+        let question = ask.input.text().trim().to_owned();
+        if ask.busy.is_some() || question.is_empty() {
+            return;
+        }
+        let current =
+            (self.editor.docs.get(ask.doc)).filter(|doc| doc.buf.revision() == ask.revision);
+        let Some(doc) = current else {
+            self.close_ask();
+            self.message = Some("The file changed. Press Ctrl+K to ask again.".to_owned());
+            return;
+        };
+        let path = match &doc.path {
+            Some(path) => self.display_path(path),
+            None => doc.title(),
+        };
+        let place = assist::Place {
+            path: &path,
+            language: doc.language(),
+            lines: doc.buf.lines(),
+            start: ask.start,
+            end: ask.end,
+        };
+        let (mode, prompt) = match ask.mode {
+            Mode::Ask => (Mode::Ask, assist::ask_prompt(&place, &ask.turns, &question)),
+            Mode::Edit => (
+                Mode::Edit,
+                assist::edit_prompt(&place, &ask.turns, &question),
+            ),
+        };
+        let id = assist::next_id();
+        let (root, tx) = (self.root.clone(), self.tx.clone());
+        let Some(ask) = &mut self.ask else {
+            return;
+        };
+        ask.take_question();
+        ask.busy = Some((id, Instant::now()));
+        ask.turns.push(Turn {
+            question,
+            answer: String::new(),
+            failed: false,
+        });
+        match mode {
+            Mode::Ask => assist::stream(id, root, prompt, tx),
+            Mode::Edit => assist::edit(id, root, prompt, tx),
+        }
+    }
+
+    /// Puts the popover away, stopping Claude if it's still writing.
+    fn close_ask(&mut self) {
+        self.ask = None;
+        assist::cancel();
+    }
+
+    /// Alt+K in the popover: the thread goes on in a Claude Code tab, which can use tools.
+    fn hand_off(&mut self) {
+        let Some(ask) = self.ask.take() else {
+            return;
+        };
+        assist::cancel();
+        let typed = ask.input.text().trim().to_owned();
+        let transcript = ask.transcript();
+        if transcript.is_empty() && typed.is_empty() {
+            return self.mention_in_claude();
+        }
+        let path = (self.editor.docs.get(ask.doc))
+            .and_then(|doc| doc.path.as_deref())
+            .map(|path| self.display_path(path));
+        let mut prompt = String::new();
+        if let Some(path) = path {
+            let selection = (ask.start != ask.end).then_some((ask.start, ask.end));
+            prompt += &format!("{} ", mention(&path, selection));
+        }
+        if !transcript.is_empty() {
+            prompt += &format!("\nI asked about this in the editor:\n\n{transcript}");
+        }
+        prompt += &typed;
+        self.ask_claude(prompt.trim());
+    }
+
+    /// What Claude wrote for the popover or a suggestion. Replies to requests that have since
+    /// gone are dropped.
+    fn on_assist(&mut self, id: u64, reply: assist::Reply) {
+        use assist::Reply;
+        self.needs_draw = true;
+        if let Reply::Complete(result) = reply {
+            return self.on_suggestion(id, result);
+        }
+        let Some(ask) =
+            (self.ask.as_mut()).filter(|ask| ask.busy.is_some_and(|(busy, _)| busy == id))
+        else {
+            return;
+        };
+        let Some(turn) = ask.turns.last_mut() else {
+            return;
+        };
+        match reply {
+            Reply::Chunk(text) => turn.answer.push_str(&text),
+            Reply::Done(Ok(text)) => {
+                ask.busy = None;
+                if !text.trim().is_empty() {
+                    turn.answer = text;
+                }
+            }
+            Reply::Done(Err(err)) | Reply::Edit(Err(err)) => {
+                ask.busy = None;
+                turn.answer = err;
+                turn.failed = true;
+            }
+            Reply::Edit(Ok(code)) => {
+                ask.busy = None;
+                let (index, start, end) = (ask.doc, ask.start, ask.end);
+                let unchanged = (self.editor.docs.get(index))
+                    .is_some_and(|doc| doc.buf.revision() == ask.revision);
+                if !unchanged {
+                    turn.answer = format!(
+                        "The file changed meanwhile, so this wasn't applied:\n```\n{code}\n```"
+                    );
+                    return;
+                }
+                self.editor
+                    .apply_edit(index, start, end, &assist::fit(start, end, code));
+                self.ask = None;
+                self.set_focus(Focus::Editor);
+                self.message = Some("Claude's edit is selected. Ctrl+Z undoes it.".to_owned());
+            }
+            Reply::Complete(_) => {}
+        }
+    }
+
+    /// Shows Claude's suggestion, if it's for the last place one was asked for.
+    fn on_suggestion(&mut self, id: u64, result: Result<String, String>) {
+        let latest = (self.asked_ghost.as_ref()).is_some_and(|(asked, _)| *asked == id);
+        if !latest || !assist::is_latest_completion(id) || !self.ai_complete {
+            return;
+        }
+        let Some((_, ghost)) = self.asked_ghost.take() else {
+            return;
+        };
+        match result {
+            Ok(text) if !text.trim().is_empty() => {
+                let text = text.trim_end().to_owned();
+                self.editor.ghost = Some(editor::Ghost { text, ..ghost });
+            }
+            Ok(_) => {}
+            Err(err) => self.message = Some(format!("No suggestion: {err}")),
+        }
+    }
+
+    /// After typing, asks Claude for a suggestion at the cursor, when they're on and it's at
+    /// the end of a line.
+    fn suggest(&mut self) {
+        let index = self.editor.active;
+        let Some(doc) = self.editor.docs.get(index).filter(|_| self.ai_complete) else {
+            return;
+        };
+        let cursor = doc.buf.cursor;
+        if doc.buf.selection().is_some() || cursor.col != doc.buf.lines()[cursor.line].len() {
+            return;
+        }
+        let path = match &doc.path {
+            Some(path) => self.display_path(path),
+            None => doc.title(),
+        };
+        let prompt = assist::complete_prompt(&path, doc.language(), doc.buf.lines(), cursor);
+        let ghost = editor::Ghost {
+            doc: index,
+            revision: doc.buf.revision(),
+            at: cursor,
+            text: String::new(),
+        };
+        let id = assist::complete_later(self.root.clone(), prompt, self.tx.clone());
+        self.asked_ghost = Some((id, ghost));
     }
 
     /// The running server for the active file. If there isn't one, this explains why or asks
@@ -2313,6 +2575,8 @@ impl App {
                 // The quotes that don't fit take turns.
                 self.needs_draw |= !self.quotes.is_empty() && self.ticks.is_multiple_of(QUOTE_TURN);
                 self.expire_message();
+                // The popover counts the seconds Claude takes.
+                self.needs_draw |= self.ask.as_ref().is_some_and(|ask| ask.busy.is_some());
             }
             Event::Quotes(quotes) => {
                 self.quotes_failed = quotes.is_none();
@@ -2415,6 +2679,7 @@ impl App {
                 head,
                 comparison,
             } => self.on_compared(base, head, comparison),
+            Event::Assist(id, reply) => self.on_assist(id, reply),
         }
         if input {
             self.idle = 0;
@@ -2463,12 +2728,18 @@ impl App {
         self.selection = None;
         if self.modal.is_some() {
             self.on_modal_key(key);
+        } else if self.ask.is_some() {
+            self.on_ask_key(key);
         } else if !self.on_global_key(key) {
             match self.focus {
                 Focus::Files => self.on_left_key(key),
                 Focus::Editor => {
+                    let before = self.editor.doc().map(|doc| doc.buf.revision());
                     let cmd = self.editor.on_key(key, &self.clipboard);
                     self.run_editor_cmd(cmd);
+                    if self.editor.doc().map(|doc| doc.buf.revision()) != before {
+                        self.suggest();
+                    }
                 }
                 Focus::Claude => {
                     if let Err(err) = self.claude.on_key(key) {
@@ -2683,6 +2954,7 @@ impl App {
             EditorCmd::Message(text) => self.message = Some(text),
             EditorCmd::Definition => self.go_to_definition(),
             EditorCmd::NextProblem => self.next_problem(),
+            EditorCmd::Ask => self.open_ask(),
             EditorCmd::Copied(text) => self.copy(text),
             EditorCmd::SaveAs => {
                 self.modal = Some(Modal::input(
@@ -3136,6 +3408,11 @@ impl App {
                 *selected = 0;
             }
             Some(Modal::Confirm { .. } | Modal::Wait(_)) => {}
+            None if self.ask.is_some() => {
+                if let Some(ask) = &mut self.ask {
+                    ask.input.insert(&text.replace(['\r', '\n'], " "));
+                }
+            }
             None if self.focus == Focus::Editor => self.editor.paste(text),
             None if self.focus == Focus::Claude => self.claude.paste(text),
             None => {}
@@ -3151,6 +3428,22 @@ impl App {
         }
         if mouse.kind == MouseEventKind::Moved {
             return;
+        }
+        if self.ask.is_some() {
+            let inside = (self.ask_area).contains(Position::new(mouse.column, mouse.row));
+            self.needs_draw = true;
+            match mouse.kind {
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if inside => {
+                    let code = match mouse.kind {
+                        MouseEventKind::ScrollUp => KeyCode::Up,
+                        _ => KeyCode::Down,
+                    };
+                    return self.on_ask_key(KeyEvent::new(code, KeyModifiers::NONE));
+                }
+                // A click elsewhere puts it away, and then does what it does.
+                MouseEventKind::Down(_) if !inside => self.close_ask(),
+                _ => return,
+            }
         }
         self.needs_draw = true;
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -3350,6 +3643,11 @@ impl App {
                     }
                 }
             }
+        }
+        if let Some(ask) = &mut self.ask {
+            let editor = self.areas.get(Focus::Editor);
+            let anchor = (self.editor.cursor_at).unwrap_or(Rect::new(editor.x, editor.y, 1, 1));
+            self.ask_area = assist::draw(frame, ask, anchor);
         }
         self.draw_selection(frame);
         self.draw_footer(frame, self.areas.status);
