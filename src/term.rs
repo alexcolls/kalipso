@@ -547,6 +547,16 @@ impl Tab {
     }
 }
 
+/// A tab that runs a program, as the Skills popover lists it.
+pub struct Running {
+    pub number: u64,
+    pub title: String,
+    pub kind: Kind,
+    /// A Claude tab's conversation id.
+    pub session: Option<String>,
+    pub active: bool,
+}
+
 pub struct Terminals {
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -665,6 +675,31 @@ impl Terminals {
             }
         }
         (tabs, active)
+    }
+
+    /// The tabs that run a program, in order.
+    pub fn programs(&self) -> Vec<Running> {
+        (self.tabs.iter().enumerate())
+            .filter_map(|(index, tab)| match tab {
+                Tab::Run(term) => Some(Running {
+                    number: term.number,
+                    title: term.title(),
+                    kind: term.kind,
+                    session: term.session.clone(),
+                    active: index == self.active,
+                }),
+                Tab::Menu { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Makes tab `number` the active one.
+    pub fn show(&mut self, number: u64) {
+        let running = |tab: &Tab| matches!(tab, Tab::Run(term) if term.number == number);
+        if let Some(index) = self.tabs.iter().position(running) {
+            self.active = index;
+            self.scroll_mode = false;
+        }
     }
 
     /// Reopens tabs as `saved` gave them. Claude tabs resume their conversations, each other
