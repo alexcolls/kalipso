@@ -45,7 +45,7 @@ const DAY: u64 = 24 * HOUR;
 pub const TIMEFRAMES: [(&str, u64, &str); 11] = [
     ("H1", HOUR, "range=2d&interval=5m"),
     ("H4", 4 * HOUR, "range=2d&interval=5m"),
-    ("D1", 0, "range=1d&interval=1d"),
+    ("D1", 0, "range=1d&interval=5m"),
     ("WK", 7 * DAY, "range=1mo&interval=1d"),
     ("MN", 30 * DAY, "range=3mo&interval=1d"),
     ("QT", 90 * DAY, "range=6mo&interval=1d"),
@@ -76,12 +76,20 @@ pub struct Quote {
     pub change: f64,
     /// Whether its market is in its regular session.
     pub open: bool,
+    /// Its prices over the timeframe, as (unix time, price), from the one the change is from to
+    /// now's.
+    pub chart: Vec<(f64, f64)>,
 }
 
 impl Quote {
     /// The price with thousands separators: `48,111.61`.
     pub fn price_text(&self) -> String {
-        let text = format!("{:.*}", self.decimals, self.price.abs());
+        self.format(self.price)
+    }
+
+    /// A price of this one's as Yahoo shows them: with its decimals, and thousands separators.
+    pub fn format(&self, price: f64) -> String {
+        let text = format!("{:.*}", self.decimals, price.abs());
         let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
         let mut grouped = String::new();
         for (i, digit) in whole.chars().enumerate() {
@@ -90,7 +98,7 @@ impl Quote {
             }
             grouped.push(digit);
         }
-        let sign = if self.price < 0.0 { "-" } else { "" };
+        let sign = if price < 0.0 { "-" } else { "" };
         match fraction {
             "" => format!("{sign}{grouped}"),
             _ => format!("{sign}{grouped}.{fraction}"),
@@ -198,20 +206,26 @@ fn parse(json: &Value, now: u64, timeframe: usize) -> Vec<Quote> {
             let price = meta["regularMarketPrice"]
                 .as_f64()
                 .filter(|p| p.is_finite())?;
-            let change = match back {
-                0 => meta["regularMarketChangePercent"].as_f64(),
-                // The last close at or before then: then to within one bar.
+            let times = response["timestamp"].as_array().map_or(&[][..], |t| t);
+            let closes =
+                (response["indicators"]["quote"][0]["close"].as_array()).map_or(&[][..], |c| c);
+            let bars: Vec<(u64, f64)> = (times.iter().zip(closes))
+                .filter_map(|(time, close)| Some((time.as_u64()?, close.as_f64()?)))
+                .collect();
+            let (change, start) = match back {
+                0 => (meta["regularMarketChangePercent"].as_f64(), 0),
+                // From the last close at or before then: then to within one bar.
                 _ => {
                     let then = now.saturating_sub(back);
-                    let times = response["timestamp"].as_array()?;
-                    let closes = response["indicators"]["quote"][0]["close"].as_array()?;
-                    (times.iter().zip(closes).rev())
-                        .filter(|(time, _)| time.as_u64().is_some_and(|time| time <= then))
-                        .find_map(|(_, close)| close.as_f64())
-                        .map(|base| (price / base - 1.0) * 100.0)
+                    let start = bars.iter().rposition(|&(time, _)| time <= then)?;
+                    (Some((price / bars[start].1 - 1.0) * 100.0), start)
                 }
-            }
-            .filter(|c| c.is_finite())?;
+            };
+            let change = change.filter(|c| c.is_finite())?;
+            let chart = (bars[start..].iter())
+                .map(|&(time, close)| (time as f64, close))
+                .chain([(now as f64, price)])
+                .collect();
             let session = &meta["currentTradingPeriod"]["regular"];
             let open = match (session["start"].as_u64(), session["end"].as_u64()) {
                 (Some(start), Some(end)) => (start..end).contains(&now),
@@ -225,6 +239,7 @@ fn parse(json: &Value, now: u64, timeframe: usize) -> Vec<Quote> {
                 decimals: meta["priceHint"].as_u64().unwrap_or(2).min(6) as usize,
                 change,
                 open,
+                chart,
             })
         })
         .collect()
@@ -243,6 +258,7 @@ pub fn quote(label: &'static str, price: f64, change: f64) -> Quote {
         decimals: 2,
         change,
         open: true,
+        chart: Vec::new(),
     }
 }
 

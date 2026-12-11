@@ -117,4 +117,19 @@ fn changes_reach_back_to_the_last_close_before_their_timeframe() {
         [("BTC", "▲1.50%".to_owned()), ("SOL", "▲1.50%".to_owned())],
         "D1's is Yahoo's change since the last close"
     );
+    assert_eq!(
+        parse(&json, 10_000, h1)[0].chart,
+        [
+            (6000.0, 100.0),
+            (6500.0, 120.0),
+            (9900.0, 110.0),
+            (10_000.0, 110.0)
+        ],
+        "from the close the change is from, to now's price"
+    );
+    assert_eq!(
+        parse(&json, 10_000, D1)[1].chart,
+        [(7000.0, 100.0), (9900.0, 110.0), (10_000.0, 110.0)],
+        "all of D1's"
+    );
 }

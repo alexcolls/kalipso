@@ -29,7 +29,7 @@ use crate::graph;
 use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
 use crate::market;
-use crate::modal::{Modal, Then, draw_modal, rank};
+use crate::modal::{Modal, Then, draw_chart, draw_modal, rank};
 use crate::search;
 use crate::session;
 use crate::skills;
@@ -481,6 +481,9 @@ pub struct App {
     show_quotes: bool,
     /// The quotes' timeframe, an index into `market::TIMEFRAMES`: the Markets popover's tabs.
     timeframe: usize,
+    /// The quote picked in the Markets popover when the timeframe changed, to pick again when
+    /// the new quotes come.
+    repick: Option<&'static str>,
     /// Where the mouse is over a footer item, to light it up.
     hover: Option<(u16, u16)>,
     /// Ctrl+K's popover, and where it was last drawn.
@@ -568,6 +571,7 @@ impl App {
             quotes_failed: false,
             show_quotes: true,
             timeframe: market::D1,
+            repick: None,
             hover: None,
             ask: None,
             ask_area: Rect::default(),
@@ -633,6 +637,7 @@ impl App {
         self.timeframe = timeframe;
         market::TIMEFRAME.store(timeframe, std::sync::atomic::Ordering::Relaxed);
         market::refresh();
+        self.repick = self.picked_quote().map(|quote| quote.label).or(self.repick);
         self.quotes.clear();
         self.quotes_at = None;
         self.quotes_failed = false;
@@ -3950,6 +3955,14 @@ impl App {
             (self.modal_area, self.modal_hits, self.modal_tabs) =
                 draw_modal(frame, modal, self.anchor, &is_set, tabs);
         }
+        // The chart of the quote under the mouse, or picked by the keys.
+        if let Some(quote) = self.picked_quote()
+            && let Some(Modal::Pick { selected, .. }) = &self.modal
+            && let Some(row) = self.modal_hits.rect(*selected)
+        {
+            let timeframe = market::TIMEFRAMES[self.timeframe].0;
+            draw_chart(frame, quote, timeframe, self.modal_area, row);
+        }
     }
 
     /// The bottom row: the focused pane, the buttons, market quotes (or instead a message, or
@@ -4179,6 +4192,10 @@ impl App {
     /// Rebuilds the open Markets popover's title and rows, keeping what was typed.
     fn refresh_markets(&mut self) {
         let (title, rows) = (self.markets_title(), self.markets_rows());
+        let repick = match self.quotes.is_empty() {
+            true => None,
+            false => self.repick.take(),
+        };
         if let Some(Modal::Pick {
             then: Then::Popover(Popover::Markets),
             title: open_title,
@@ -4192,9 +4209,30 @@ impl App {
             *open_title = title;
             *shown = rank(&rows, filter);
             *items = rows;
+            let label = |&index: &usize| items[index].split(' ').next();
+            if let Some(row) =
+                repick.and_then(|pick| shown.iter().position(|i| label(i) == Some(pick)))
+            {
+                *selected = row;
+            }
             *selected = (*selected).min(shown.len().saturating_sub(1));
         }
         self.needs_draw = true;
+    }
+
+    /// The quote picked in the open Markets popover: under the mouse, or by the keys.
+    fn picked_quote(&self) -> Option<&market::Quote> {
+        let Some(Modal::Pick {
+            then: Then::Popover(Popover::Markets),
+            items,
+            shown,
+            selected,
+            ..
+        }) = &self.modal
+        else {
+            return None;
+        };
+        (shown.get(*selected)).and_then(|&index| self.quote_in(&items[index]))
     }
 
     /// The Markets popover's title: how old the quotes are.

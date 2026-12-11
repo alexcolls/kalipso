@@ -665,6 +665,55 @@ fn the_markets_tabs_pick_the_timeframe_of_the_changes() {
 }
 
 #[test]
+fn the_quote_under_the_mouse_in_markets_shows_its_chart_beside_it() {
+    let mut app = test_app();
+    let mut quotes = some_quotes();
+    quotes[0].chart = vec![(0.0, 50_000.0), (1800.0, 47_000.0), (3600.0, 48_111.61)];
+    quotes[1].chart = vec![(0.0, 1.08), (3600.0, 1.085)];
+    app.handle(Event::Quotes(app.timeframe, Some(quotes)));
+    app.run_command(commands::popover_command(Popover::Markets));
+    let screen = screen_text(&mut app);
+    assert!(
+        screen.contains("Bitcoin in US dollars · D1 ▼2.99%"),
+        "{screen}"
+    );
+    for label in ["50,000.00", "47,000.00", "1 h ago", "now"] {
+        assert!(screen.contains(label), "{label}: {screen}");
+    }
+    assert!(
+        screen
+            .chars()
+            .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
+        "a line of braille dots"
+    );
+
+    let eur = find_on_screen(&mut app, "EUR      1.0850");
+    mouse(&mut app, MouseEventKind::Moved, eur);
+    let screen = screen_text(&mut app);
+    assert!(screen.contains("EUR/USD · D1 ▲0.10%"), "{screen}");
+    assert!(!screen.contains("Bitcoin in US dollars · D1"));
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    let mut quotes = some_quotes();
+    quotes[1].chart = vec![(0.0, 1.0), (7.0 * 86400.0, 1.085)];
+    app.handle(Event::Quotes(app.timeframe, Some(quotes)));
+    let screen = screen_text(&mut app);
+    assert!(
+        screen.contains("EUR/USD · WK ▲0.10%") && screen.contains("7 d ago"),
+        "EUR stays picked through the switch: {screen}"
+    );
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert!(
+        !screen_text(&mut app).contains(" · WK "),
+        "SP500 has no prices to draw"
+    );
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert!(
+        !screen_text(&mut app).contains(" · WK "),
+        "nor does the setting"
+    );
+}
+
+#[test]
 fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
     let (mut app, dir) = app_in("footer-widths");
     app.branch = Some("feature/a-rather-long-branch-name-for-the-footer".into());
