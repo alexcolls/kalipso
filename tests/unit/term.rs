@@ -76,6 +76,67 @@ fn window_titles_are_stripped_of_control_characters() {
     assert_eq!(p.callbacks().title.as_deref(), Some("hello"));
 }
 
+#[test]
+fn the_launch_script_turns_the_install_question_on_and_off() {
+    let mut p = parser();
+    p.process(b"\x1b]kalipso-install;on\x07");
+    assert!(p.callbacks().asks_install);
+    p.process(b"\x1b]kalipso-install;off\x07");
+    assert!(!p.callbacks().asks_install);
+    p.process(b"\x1b]9;on\x07");
+    assert!(!p.callbacks().asks_install, "only its own sequence");
+}
+
+#[test]
+fn a_click_on_install_runs_the_installer() {
+    static FAKE: crate::claude::Agent = crate::claude::Agent {
+        label: "Fake",
+        program: "kalipso-fake-agent",
+        install: "mkdir -p \"$HOME/.local/bin\" && printf '#!/bin/sh\\necho fake agent $((40+2)); sleep 5\\n' >\"$HOME/.local/bin/kalipso-fake-agent\" && chmod +x \"$HOME/.local/bin/kalipso-fake-agent\"",
+        args: &[],
+        resume: &[],
+    };
+    let home = std::env::temp_dir().join(format!("kalipso-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let env = [("HOME", home.to_str().unwrap()), ("PATH", "/usr/bin:/bin")]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
+    let command = crate::claude::agent(&FAKE, &home, &env, false);
+    let (tx, rx) = mpsc::sync_channel(256);
+    let mut term = spawn(command, Kind::Agent(&FAKE), 1, (24, 80), tx).unwrap();
+    let read_until = |term: &mut Term, done: &dyn Fn(&Term) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(term) && Instant::now() < deadline {
+            if let Ok(Event::PtyOutput { bytes, .. }) = rx.recv_timeout(Duration::from_millis(100))
+            {
+                term.feed(&bytes);
+            }
+        }
+        done(term)
+    };
+    let asks = |term: &Term| term.parser.callbacks().asks_install;
+    assert!(read_until(&mut term, &asks), "{}", term.contents());
+
+    let mut screen = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    screen
+        .draw(|frame| term.draw(frame, frame.area(), true, false))
+        .unwrap();
+    let button = term.install.expect("the button is drawn");
+    let row: String = (0..80)
+        .map(|x| screen.backend().buffer()[(x, button.y)].symbol().to_owned())
+        .collect();
+    assert!(row.contains(" Install Fake "), "{row}");
+    assert!(
+        !term.click_install(0, 0),
+        "a click elsewhere doesn't answer"
+    );
+    assert!(term.click_install(button.x + 2, button.y));
+    let runs = |term: &Term| term.contents().contains("fake agent 42");
+    assert!(read_until(&mut term, &runs), "{}", term.contents());
+    assert!(!asks(&term), "the question is over");
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
 /// Spawns the real shell and reads until `wanted` is on screen.
 fn wait_for(terms: &mut Terminals, rx: &mpsc::Receiver<Event>, wanted: &str) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -162,6 +223,7 @@ fn fake_term(input: Sender<Vec<u8>>) -> Term {
         size: (24, 80),
         origin: (0, 0),
         session: None,
+        install: None,
     }
 }
 

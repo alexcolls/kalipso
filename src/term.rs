@@ -67,12 +67,21 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 struct Hooks {
     reply: Vec<u8>,
     title: Option<String>,
+    /// Whether the launch script is asking to install the tab's program.
+    asks_install: bool,
 }
 
 impl vt100::Callbacks for Hooks {
     fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
         let text = String::from_utf8_lossy(title);
         self.title = Some(text.chars().filter(|c| !c.is_control()).take(24).collect());
+    }
+
+    /// The launch script's own sequence, on while it waits to hear whether to install.
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        if let [b"kalipso-install", state] = params {
+            self.asks_install = *state == b"on";
+        }
     }
 
     fn unhandled_csi(
@@ -111,6 +120,8 @@ pub struct Term {
     origin: (u16, u16),
     /// A Claude tab's conversation id, to resume it when Kalipso reopens.
     session: Option<String>,
+    /// Where the Install button was drawn, while the launch script asks.
+    install: Option<Rect>,
 }
 
 impl Drop for Term {
@@ -330,6 +341,27 @@ impl Term {
                 area.y + row.min(area.height - 1),
             ));
         }
+        self.install = None;
+        if self.parser.callbacks().asks_install && screen.scrollback() == 0 {
+            // Below the line the answer is typed on.
+            let row = (screen.cursor_position().0 + 1).min(area.height - 1);
+            let label = format!(" Install {} ", self.kind.label());
+            let button = Rect::new(area.x + 4, area.y + row, label.len() as u16, 1);
+            let button = button.intersection(area);
+            frame.render_widget(Paragraph::new(label).style(button_style()), button);
+            self.install = Some(button);
+        }
+    }
+
+    /// Answers the launch script's question with yes if `column`, `row` is on the Install
+    /// button. Returns whether it was.
+    fn click_install(&mut self, column: u16, row: u16) -> bool {
+        let hit = (self.install).is_some_and(|button| button.contains((column, row).into()));
+        if hit {
+            self.install = None;
+            self.send(b"y\r".to_vec());
+        }
+        hit
     }
 
     fn resize(&mut self, rows: u16, cols: u16) {
@@ -468,6 +500,7 @@ pub fn spawn(
         size,
         origin: (0, 0),
         session: None,
+        install: None,
     })
 }
 
@@ -773,6 +806,11 @@ impl Terminals {
             {
                 return self.pick(choice);
             }
+            if let Some(Tab::Run(term)) = self.tabs.get_mut(self.active)
+                && term.click_install(mouse.column, mouse.row)
+            {
+                return Ok(());
+            }
         }
         if let Some(Tab::Run(term)) = self.tabs.get_mut(self.active) {
             match mouse.kind {
@@ -833,6 +871,11 @@ impl Terminals {
     }
 }
 
+/// The menu's chosen row and the Install button.
+fn button_style() -> Style {
+    (Style::new().bg(crate::theme::accent()).fg(Color::Black)).add_modifier(Modifier::BOLD)
+}
+
 /// The new tab's question, in the middle of where the program will run. Returns where each
 /// choice is, for clicks.
 fn draw_menu(frame: &mut Frame, area: Rect, selected: usize) -> TabHits {
@@ -852,7 +895,7 @@ fn draw_menu(frame: &mut Frame, area: Rect, selected: usize) -> TabHits {
     for (index, choice) in choices.iter().enumerate() {
         let row = Rect::new(x, y + 2 + index as u16, width, 1).intersection(area);
         let style = if index == selected {
-            (Style::new().bg(crate::theme::accent()).fg(Color::Black)).add_modifier(Modifier::BOLD)
+            button_style()
         } else {
             Style::new().fg(Color::White)
         };
