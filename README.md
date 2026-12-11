@@ -4,10 +4,10 @@
 
 # >_ Kalipso
 
-**Agentic open-source IDE for the terminal, built with WezTerm and Ratatui. Alternative to Cursor and VS Code, with Claude Code, Codex and Antigravity CLI.**
+**Multi-agent open-source IDE for the terminal, built with [WezTerm](https://wezterm.org) and [Ratatui](https://ratatui.rs). Alternative to Cursor and VS Code: run Claude Code, Codex, Antigravity CLI, OpenCode, Copilot CLI and seven more coding agents side by side.**
 
-Files, editor, git and Claude Code side by side in one keyboard-driven window, with eleven more
-coding agents a tab away.
+Files, editor, git and as many agent sessions as you like in one keyboard-driven window, each with
+the tool, model and skills that suit its task.
 
 [![CI](https://github.com/alexcolls/kalipso/actions/workflows/ci.yml/badge.svg)](https://github.com/alexcolls/kalipso/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/alexcolls/kalipso)](https://github.com/alexcolls/kalipso/releases)
@@ -17,7 +17,8 @@ coding agents a tab away.
 [Keys](#keys-to-know) ·
 [Features](#features) ·
 [Documentation](https://kalipso.sh/) ·
-[Releases](https://github.com/alexcolls/kalipso/releases)
+[Releases](https://github.com/alexcolls/kalipso/releases) ·
+[Built with](#built-with)
 
 </div>
 
@@ -28,11 +29,16 @@ lines selected in the editor.</sub>
 
 ## Why Kalipso
 
-- **The agent is a pane, not a plugin.** Claude Code runs as itself, with your settings, permission
-  mode, slash commands, MCP servers and skills. It also connects to the editor as its IDE: it sees
-  the open file and selection, and shows its edits as diffs you accept with Ctrl+S.
-- **Any agent, side by side.** Codex, Antigravity CLI, OpenCode, Copilot CLI, Aider and six more run
-  in tabs next to Claude and plain terminals, and pick up their last session when Kalipso reopens.
+- **Multi-agent, not one assistant.** Twelve coding agents' CLIs run side by side in tabs, as many
+  sessions as you like: Claude Code, Codex, Antigravity CLI, OpenCode, Copilot CLI, Aider, Qwen Code,
+  Cursor CLI, Amp, Crush, Goose and Droid, next to plain terminals. They pick up their last session
+  when Kalipso reopens.
+- **Different tools, models and skills per session.** Two Claude tabs can run Opus 5.5 and Haiku 5.5
+  while Codex and OpenCode use their own models and providers. One popover lists every agent's
+  skills, sends one to the right tab, and turns them on or off in each agent's own settings.
+- **The agent is a pane, not a plugin.** Each runs as itself, with your logins, settings, MCP servers
+  and permission rules. Claude Code also connects to the editor as its IDE: it sees the open file and
+  selection, and shows its edits as diffs you accept with Ctrl+S.
 - **Git that writes its own commits.** Claude groups your changes into Conventional Commits and
   writes pull requests, with no AI attribution, and your own git makes them, hooks included.
 - **Just a terminal program.** One Rust binary that runs in any terminal, tmux included. No Kalipso
@@ -70,7 +76,7 @@ kalipso-cli path/to/project
 ```
 
 Open Kalipso from your applications menu, or run `kalipso [folder]` or `kalipso-cli [folder]`. If
-Claude Code isn't installed, the Claude pane offers Anthropic's installer. You then log in with your
+Claude Code isn't installed, its tab offers Anthropic's installer. You then log in with your
 Claude plan or an API key, which Kalipso never sees. New releases install themselves once you say
 yes, so there's nothing to run again.
 
@@ -83,12 +89,12 @@ updates and uninstalling.
 
 | Key | Action |
 |---|---|
-| Alt+← / Alt+→ | Previous / next tab, on across the panes: Files, Changes, History, the editor's files, the Claude pane's tabs, and round |
+| Alt+← / Alt+→ | Previous / next tab, on across the panes: Files, Changes, History, the editor's files, the Terminal pane's tabs, and round |
 | Alt+1 … Alt+9 | A tab of the focused pane: Alt+2 in Files is Changes |
 | Ctrl+P | Find a file by name |
 | Alt+F | Search the project's text |
 | F1 | Every command, with its keys |
-| Alt+T / Alt+W | New tab / close it. In the Claude pane, the new tab asks what to run |
+| Alt+T / Alt+W | New tab / close it. In the Terminal pane, the new tab asks which agent or shell to run |
 | Alt+K | Mention the open file and its selected lines in Claude's prompt |
 | Ctrl+K | In the editor, ask Claude about the selection, or have it edit it or fix the line |
 | Alt+Z | Zoom the focused pane |
@@ -96,30 +102,20 @@ updates and uninstalling.
 | `!` in Claude | Run a shell command |
 | Ctrl+Q | Quit |
 
-Ctrl+P, Alt+F and Ctrl+B work everywhere but the Claude pane, where those keys are Claude Code's.
+Ctrl+P, Alt+F and Ctrl+B work everywhere but the Terminal pane, where those keys are the agent's.
 The mouse works too: click to focus, drag a border to resize, and click the footer's buttons. Every
 key is in [Using kalipso-cli](docs/cli.md#global-keys). If Alt keys don't arrive, see
 [Troubleshooting](docs/troubleshooting.md).
 
 ## Features
 
-### Claude Code, wired into the editor
+### Many agents, many sessions
 
-- Starts as Opus 5.5 at xhigh effort, in as many tabs as you like. The **Claude** popover changes
-  the model and effort new tabs start with, and `/model` and `/effort` change one session.
-- Kalipso is Claude's IDE (`/ide` shows it). Claude sees the open file and selection, and Alt+K
-  mentions them as `@path#L5-10`.
-- Claude's edits can open as `(proposed)` diff tabs: Ctrl+S accepts one, Alt+W rejects it, and you
-  can edit it first.
-- Ctrl+K in the editor asks about the selection in a popover by the cursor, has Claude rewrite it,
-  or fixes the problem on the line. Alt+K carries the thread on in a Claude Code tab, and optional
-  suggestions as you type are taken with Tab.
-- Files Claude changes reload in the editor by themselves.
-- After an update, Claude carries on with the conversation it had open.
+Kalipso is multi-agent. The Terminal pane runs as many sessions as you like, side by side, and they
+mix tools, models and skills: one Claude Code tab refactoring on Opus 5.5 at xhigh, another
+answering questions on Haiku 5.5, Codex fixing a test on its own branch, and a shell running them.
 
-### Every coding agent, a tab each
-
-Alt+T in the right pane asks what to run in the new tab:
+Alt+T in the Terminal pane asks what to run in the new tab:
 
 | Key | Program | Key | Program |
 |---|---|---|---|
@@ -131,10 +127,32 @@ Alt+T in the right pane asks what to run in the new tab:
 | 6 | Copilot CLI | c | Goose |
 | | | d | Droid |
 
-A missing program shows its official installer behind an **Install** button, and runs it only when
-you click it or type `y`. The **Skills** popover lists every agent's skills, types a skill's call
-(`/name`, `$name`, `@name`…) into the right tab, and turns skills on or off in each agent's own
-settings.
+- **Each agent runs as itself**, with your login, settings, MCP servers and permission rules. A
+  missing one shows its official installer behind an **Install** button, and runs it only when you
+  click it or type `y`.
+- **Models per session.** The **Claude** popover picks the model and effort new Claude Code tabs
+  start with, from Fable 5.2 to Haiku 5.5 and low to max, so two tabs can run different ones.
+  `/model` changes one session, and the other agents use their own models and providers.
+- **Every agent's skills.** The **Skills** popover lists them all, types a skill's call (`/name`,
+  `$name`, `@name`…) into the right tab, and turns skills on or off in each agent's own settings.
+- **Sessions come back.** Reopen Kalipso in the folder and Claude's tabs resume their conversations,
+  and each other agent's first tab its last session.
+- **Work on separate branches.** Give each agent a worktree, then compare their branches with
+  yours, cherry-pick commits or have Claude review them in the Changes tab.
+
+### Claude Code, wired into the editor
+
+Of the agents, Claude Code goes furthest: it also connects to the editor.
+
+- Kalipso is Claude's IDE (`/ide` shows it). Claude sees the open file and selection, and Alt+K
+  mentions them as `@path#L5-10`.
+- Claude's edits can open as `(proposed)` diff tabs: Ctrl+S accepts one, Alt+W rejects it, and you
+  can edit it first.
+- Ctrl+K in the editor asks about the selection in a popover by the cursor, has Claude rewrite it,
+  or fixes the problem on the line. Alt+K carries the thread on in a Claude Code tab, and optional
+  suggestions as you type are taken with Tab.
+- Files Claude changes reload in the editor by themselves.
+- After an update, Claude carries on with the conversation it had open.
 
 ### Git, like VS Code's Source Control
 
@@ -179,7 +197,7 @@ it and reopens in the same folder, with Claude's conversation intact.
 ## Not built yet
 
 Completion, hover and rename from language servers, editor splits, multi-cursor, a settings UI,
-mouse forwarding to the Claude pane, and a Vim mode.
+mouse forwarding to the Terminal pane, and a Vim mode.
 
 ## Documentation
 
@@ -192,13 +210,14 @@ Browse it at **<https://kalipso.sh/>**, or read the Markdown in [`docs/`](docs/)
 | [Using kalipso-cli](docs/cli.md) | Panes, every key binding, editor, search, copying |
 | [Language servers](docs/language-servers.md) | Supported servers, consent, features |
 | [Troubleshooting](docs/troubleshooting.md) | Alt keys on macOS, WezTerm and tmux; Windows issues |
-| [Tutorials](docs/tutorials/) | Hands-on walks: a first session, commits, a team of agents, settings |
+| [Tutorials](docs/tutorials/) | Hands-on walks: a first session, commits, a team of agents with their own models and skills, settings |
 | [Development](docs/development.md) | Layout, tests, releases, the website |
 
 ## Security
 
-- **Claude Code's permissions are the boundary.** The Claude pane is Claude Code with your own
-  settings and permission mode, and kalipso-cli adds no sandbox around it.
+- **Each agent's permissions are the boundary.** A Terminal pane tab is the agent itself, Claude
+  Code or any other, with your own settings and permission mode, and kalipso-cli adds no sandbox
+  around it.
 - **The editor link stays on your machine.** Claude reaches the editor on a local port, with a token
   in `~/.claude/ide` that only your user can read.
 - **Opening a folder runs none of its code.** Language servers run project code, so each one asks
@@ -207,6 +226,27 @@ Browse it at **<https://kalipso.sh/>**, or read the Markdown in [`docs/`](docs/)
 - **Updates are checked before they install.** kalipso-cli asks github.com for the latest release
   once an hour, and installs one only when you say yes, with the installer from this repository's
   `main` branch. That installer checks each release archive against its published SHA-256.
+
+## Built with
+
+<table>
+<tr>
+<td align="center" width="50%">
+<a href="https://ratatui.rs"><img src="docs/ratatui.svg" width="72" alt="Ratatui logo"></a><br>
+<a href="https://ratatui.rs"><b>Ratatui</b></a><br>
+The Rust library for terminal user interfaces. kalipso-cli draws every pane, tab, popover and the footer with it.
+</td>
+<td align="center" width="50%">
+<a href="https://wezterm.org"><img src="docs/wezterm.svg" width="72" alt="WezTerm logo"></a><br>
+<a href="https://wezterm.org"><b>WezTerm</b></a><br>
+Wez Furlong's GPU-accelerated terminal emulator. The Kalipso desktop program is WezTerm, with its own configuration, themes and font.
+</td>
+</tr>
+</table>
+
+Both are MIT-licensed open source ([Ratatui](https://github.com/ratatui/ratatui),
+[WezTerm](https://github.com/wezterm/wezterm)), and their logos belong to their projects. Thank you
+to their authors and contributors.
 
 ## Contributing
 

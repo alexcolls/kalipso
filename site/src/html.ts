@@ -225,7 +225,7 @@ const agentPanels = (f: Facts) =>
         i === 0
           ? 'A plain terminal, next to your agents.'
           : i === 1
-            ? 'The first tab of every project. Without Claude Code it offers Anthropic’s installer, then asks you to log in. Kalipso never sees your credentials.'
+            ? 'The first tab of every project. Each new Claude tab starts on the model and effort set in the Claude popover, so two can run different ones. Without Claude Code it offers Anthropic’s installer, then asks you to log in. Kalipso never sees your credentials.'
             : `If <code>${esc(a.program)}</code> is missing, its tab offers this installer and runs it only if you type y.${a.program === 'amp' ? ' Reopened Amp tabs start a new thread.' : ''}`;
       const install = a.install ? `<div class="code" data-lang="installer"><pre><code>${esc(a.install)}</code></pre></div>` : '';
       return `<article data-panel="${i}"${i === 1 ? '' : ' hidden'}><h3><span>${a.key}</span>${esc(a.label)}</h3><dl><dt>runs</dt><dd><code>${esc(runs)}</code></dd><dt>keys</dt><dd>Alt+T, then ${a.key}</dd></dl>${install}<p>${note}</p></article>`;
@@ -292,8 +292,8 @@ const FEATURES: [string, string, string, string][] = [
   [
     'footer',
     'A footer with opinions',
-    'Popovers for keys, Claude’s model and effort, git, layout, theme and project stats, plus live market quotes, because a build is a good time to check the VIX.',
-    `<b>Keys▴</b> <b>Claude▴</b> <b>Git▴</b> <b>Theme▴</b>
+    'Popovers for keys, Claude’s model and effort, every agent’s skills, git, layout, theme and project stats, plus live market quotes, because a build is a good time to check the VIX.',
+    `<b>Keys▴</b> <b>Claude▴</b> <b>Skills▴</b> <b>Git▴</b>
 <i>VIX</i> 14.2 <b class="g">▲</b> <i>BTC</i> <b class="r">▼</b>
 <b class="m">⎇</b> main <b class="g">↑1</b> <i>·</i> v0.16.0`,
   ],
@@ -307,8 +307,8 @@ export function home(f: Facts, root: string) {
   <div class="sky">
     <p class="boot" aria-hidden="true"><span id="boot"></span><em class="cursor"></em></p>
     <h1 class="title">Kalipso</h1>
-    <p class="lede">The agentic IDE that lives in your terminal.</p>
-    <p class="sub">Files, an editor, git and <b>Claude Code</b> in three panes, with eleven more coding agents a keystroke away. Open source, written in Rust with Ratatui, and shipped in its own WezTerm.</p>
+    <p class="lede">The multi-agent IDE that lives in your terminal.</p>
+    <p class="sub">Files, an editor, git and as many agent sessions as you like, side by side: <b>Claude Code</b>, <b>Codex</b>, <b>Antigravity CLI</b>, <b>OpenCode</b>, <b>Copilot CLI</b> and seven more, each with its own model and skills. Open source, written in Rust with Ratatui, and shipped in its own WezTerm.</p>
   </div>
   <div class="island" id="install">
     ${installer('hero')}
@@ -343,7 +343,7 @@ export function home(f: Facts, root: string) {
 
 <section class="block" id="agents">
   <b class="ptitle"><span>2</span> agents</b>
-  <header class="head"><h2>Twelve coding agents.<br>One pane.</h2><p>Alt+T opens a tab and asks what to run in it. If the program is missing, its tab offers the official installer and runs it only when you type y. Reopen Kalipso and each agent’s first tab picks up its last session. Press a key to look one up.</p></header>
+  <header class="head"><h2>Many agents.<br>Many sessions.</h2><p>Kalipso is multi-agent, not one assistant. Run as many sessions as you like side by side, each with the tool, model and skills its task needs: Claude Code on Opus refactoring, a second Claude tab on Haiku answering questions, Codex fixing a test on its own branch. Alt+T opens a tab and asks what to run in it. Press a key to look one up.</p></header>
   <div class="agents">
     <div class="menu" role="group" aria-label="New tab: pick a program">
       <b class="ptitle">New tab</b>
@@ -352,6 +352,12 @@ export function home(f: Facts, root: string) {
     </div>
     <div class="agent" aria-live="polite">${agentPanels(f)}</div>
   </div>
+  <ul class="pillars">
+    <li><b>tools</b>Twelve agents’ own CLIs and plain shells, mixed freely, two tabs of one agent included. Each runs unmodified, with your login, settings, MCP servers and permission rules.</li>
+    <li><b>models</b>The Claude popover sets the model and effort each new Claude tab starts with, from Fable 5.2 to Haiku 5.5 and low to max. The other agents use their own models and providers.</li>
+    <li><b>skills</b>The Skills popover lists every agent’s skills, types one into the right tab (<code>/name</code>, <code>$name</code>, <code>@name</code>…) and turns them on or off in each agent’s own settings.</li>
+    <li><b>sessions</b>Reopen Kalipso and Claude’s tabs resume their conversations, and each other agent’s first tab its last session. Give each a worktree, then compare and cherry-pick their branches.</li>
+  </ul>
 </section>
 
 <section class="block" id="themes">
@@ -374,8 +380,17 @@ export function home(f: Facts, root: string) {
   <div class="programs">
     <article><h3><span>&gt;_</span> Kalipso</h3><p>The desktop terminal: WezTerm with a curated config, ten live-switchable themes and FiraCode Nerd Font. It opens kalipso-cli in the folder you start it from. Nothing else to install.</p>
       <dl><dt>Linux x86_64</dt><dd class="ok">tested</dd><dt>macOS, Apple silicon</dt><dd>not run by hand</dd><dt>Windows x86_64</dt><dd>not run by hand</dd></dl></article>
-    <article><h3><span>▦</span> kalipso-cli</h3><p>The IDE itself, in any terminal: project files, git changes and history, an editor, language servers, terminals, Claude Code and eleven other coding agents.</p>
+    <article><h3><span>▦</span> kalipso-cli</h3><p>The IDE itself, in any terminal: project files, git changes and history, an editor, language servers, and as many sessions of Claude Code, eleven other coding agents and terminals as you like.</p>
       <dl><dt>Linux x86_64</dt><dd class="ok">tested</dd><dt>macOS, Apple silicon</dt><dd>test suite passes</dd><dt>Windows</dt><dd>through WSL</dd></dl></article>
+  </div>
+</section>
+
+<section class="block" id="credits">
+  <b class="ptitle"><span>6</span> credits</b>
+  <header class="head"><h2>Built with<br>Ratatui &amp; WezTerm.</h2><p>Kalipso stands on two open-source projects, both MIT-licensed. Thank you to their authors and contributors.</p></header>
+  <div class="programs credits">
+    <article><a href="https://ratatui.rs"><img src="${root}ratatui.svg" width="64" height="64" alt="Ratatui logo"></a><h3><a href="https://ratatui.rs">Ratatui</a></h3><p>The Rust library for terminal user interfaces. kalipso-cli draws every pane, tab, popover and the footer with it.</p><p class="links"><a href="https://ratatui.rs">ratatui.rs ↗</a> <a href="https://github.com/ratatui/ratatui">GitHub ↗</a></p></article>
+    <article><a href="https://wezterm.org"><img src="${root}wezterm.svg" width="64" height="64" alt="WezTerm logo"></a><h3><a href="https://wezterm.org">WezTerm</a></h3><p>Wez Furlong’s GPU-accelerated terminal emulator. The Kalipso desktop program is WezTerm, with its own configuration, themes and font.</p><p class="links"><a href="https://wezterm.org">wezterm.org ↗</a> <a href="https://github.com/wezterm/wezterm">GitHub ↗</a></p></article>
   </div>
 </section>
 
@@ -460,7 +475,7 @@ cargo run --release -- path/to/project</code></pre></div><p class="muted">Rust 1
   <header class="head"><h2>Then what?</h2></header>
   <ol class="next">
     <li><b>Open a project.</b> <code>kalipso ~/code/app</code> opens a window there; <code>kalipso-cli .</code> runs in the terminal you’re in.</li>
-    <li><b>Meet Claude.</b> Kalipso starts on the Files tab, so Alt+← goes round to the Claude pane. Without Claude Code it offers Anthropic’s installer, then asks you to log in. Kalipso never sees those credentials.</li>
+    <li><b>Meet your agents.</b> Kalipso starts on the Files tab, so Alt+← goes round to the Terminal pane, where Claude Code runs first. Alt+T adds Codex, OpenCode or any of ten more, each in its own tab, and a missing one offers its installer. Each logs in its own way, and Kalipso never sees those credentials.</li>
     <li><b>Learn the panes.</b> The <a href="${root}tutorials/">tutorials</a> take ten minutes each. F1 lists every command.</li>
     <li><b>Forget about updates.</b> They arrive on their own, once you say yes. <a href="${root}docs/installation/#updates">How updates work</a> · <a href="${root}docs/installation/#uninstalling">Uninstalling</a></li>
   </ol>
