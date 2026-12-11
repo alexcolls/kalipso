@@ -243,6 +243,18 @@ const themeCards = (f: Facts) =>
     )
     .join('');
 
+/** Some of the languages the editor highlights, all from bat's grammars (two-face in Cargo.toml). */
+const LANGUAGES = [
+  'Rust', 'Python', 'TypeScript', 'TSX', 'JavaScript', 'Go', 'C', 'C++', 'C#', 'Java', 'Kotlin', 'Swift',
+  'Zig', 'Ruby', 'PHP', 'Lua', 'Elixir', 'Erlang', 'Haskell', 'OCaml', 'F#', 'Scala', 'Clojure', 'Dart',
+  'Julia', 'R', 'Nim', 'Crystal', 'Odin', 'Solidity', 'Bash', 'Fish', 'SQL', 'GraphQL', 'HTML', 'CSS',
+  'SCSS', 'Vue', 'Svelte', 'JSON', 'YAML', 'TOML', 'XML', 'Markdown', 'Dockerfile', 'Makefile', 'CMake',
+  'Terraform', 'Nix', 'Protobuf', 'GLSL', 'WGSL', 'LaTeX', 'Typst', 'Elm', 'Perl', 'Groovy', 'Verilog',
+  'Fortran', 'Assembly',
+];
+/** How many the editor highlights: a unit test in tests/unit/editor.rs keeps it true. */
+const LANGUAGE_COUNT = 180;
+
 const FEATURES: [string, string, string, string][] = [
   [
     'git',
@@ -270,6 +282,15 @@ const FEATURES: [string, string, string, string][] = [
 <b class="y">fix</b>(sea): keep the horizon
 <b class="b">docs</b>: explain the tides
 <i>y commits · Esc cancels</i>`,
+  ],
+  [
+    'preview',
+    'Previews, not just text',
+    'Markdown opens the way GitHub renders it, and SVGs and images as pictures. The Preview and Code buttons at the top right, or Alt+V, flip a file to its text.',
+    `README.md        <b class="a">Preview</b> <i>Code</i>
+<b class="a">Kalipso</b>
+<i>─────────────────────────</i>
+<b class="g">☑</b> agents  <b class="g">☑</b> themes  <i>☐ vim</i>`,
   ],
   [
     'safe',
@@ -374,19 +395,31 @@ export function home(f: Facts, root: string) {
   </div>
 </section>
 
+<section class="block" id="languages">
+  <b class="ptitle"><span>5</span> languages</b>
+  <header class="head"><h2>Every language.<br>Read well.</h2><p>The editor highlights over ${LANGUAGE_COUNT} languages and file formats with bat’s grammars, in the colors of your theme, and knows files such as Dockerfile and Makefile by name. Markdown and SVG open as a preview you can flip to code, and images open as pictures.</p></header>
+  <ul class="langs">${LANGUAGES.map((l) => `<li>${esc(l)}</li>`).join('')}<li class="more">and ${LANGUAGE_COUNT - LANGUAGES.length} more</li></ul>
+  <ul class="pillars">
+    <li><b>highlighting</b>Over ${LANGUAGE_COUNT} grammars, from Rust to Zig and TOML to Terraform, found by extension, by file name or by the first line.</li>
+    <li><b>language servers</b>Go to definition and problems for Rust, Python, TypeScript and JavaScript, Go and C/C++. Each asks before it starts, because it runs the project’s code.</li>
+    <li><b>markdown</b>A preview the way GitHub renders it: headings, tables, task lists, alerts and highlighted code. It follows your unsaved edits.</li>
+    <li><b>pictures</b>SVG, PNG, JPEG, GIF, WebP, BMP and ICO, fitted to the pane: real pixels in WezTerm, kitty and iTerm2, half blocks elsewhere.</li>
+  </ul>
+</section>
+
 <section class="block" id="programs">
-  <b class="ptitle"><span>5</span> programs</b>
+  <b class="ptitle"><span>6</span> programs</b>
   <header class="head"><h2>Two programs,<br>one idea.</h2><p>Use them together, or bring kalipso-cli to the terminal you already love.</p></header>
   <div class="programs">
     <article><h3><span>&gt;_</span> Kalipso</h3><p>The desktop terminal: WezTerm with a curated config, ten live-switchable themes and FiraCode Nerd Font. It opens kalipso-cli in the folder you start it from. Nothing else to install.</p>
       <dl><dt>Linux x86_64</dt><dd class="ok">tested</dd><dt>macOS, Apple silicon</dt><dd>not run by hand</dd><dt>Windows x86_64</dt><dd>not run by hand</dd></dl></article>
-    <article><h3><span>▦</span> kalipso-cli</h3><p>The IDE itself, in any terminal: project files, git changes and history, an editor, language servers, and as many sessions of Claude Code, eleven other coding agents and terminals as you like.</p>
+    <article><h3><span>▦</span> kalipso-cli</h3><p>The IDE itself, in any terminal: project files, git changes and history, an editor that highlights over ${LANGUAGE_COUNT} languages and previews Markdown, SVG and images, language servers, and as many sessions of Claude Code, eleven other coding agents and terminals as you like.</p>
       <dl><dt>Linux x86_64</dt><dd class="ok">tested</dd><dt>macOS, Apple silicon</dt><dd>test suite passes</dd><dt>Windows</dt><dd>through WSL</dd></dl></article>
   </div>
 </section>
 
 <section class="block" id="credits">
-  <b class="ptitle"><span>6</span> credits</b>
+  <b class="ptitle"><span>7</span> credits</b>
   <header class="head"><h2>Built with<br>Ratatui &amp; WezTerm.</h2><p>Kalipso stands on two open-source projects, both MIT-licensed. Thank you to their authors and contributors.</p></header>
   <div class="programs credits">
     <article><a href="https://ratatui.rs"><img src="${root}ratatui.svg" width="64" height="64" alt="Ratatui logo"></a><h3><a href="https://ratatui.rs">Ratatui</a></h3><p>The Rust library for terminal user interfaces. kalipso-cli draws every pane, tab, popover and the footer with it.</p><p class="links"><a href="https://ratatui.rs">ratatui.rs ↗</a> <a href="https://github.com/ratatui/ratatui">GitHub ↗</a></p></article>
