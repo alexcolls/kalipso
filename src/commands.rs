@@ -27,6 +27,8 @@ pub enum Action {
 pub enum Popover {
     Keys,
     Claude,
+    /// Every coding agent's skills.
+    Skills,
     Git,
     Layout,
     Theme,
@@ -85,6 +87,10 @@ pub const COMMANDS: &[Command] = &[
     keys("Show every command", "F1", Here, &[(F(1), NONE)]),
     popover("Show the keys for the focused pane", Popover::Keys),
     popover("Claude pane: new tabs, model and effort", Popover::Claude),
+    popover(
+        "Skills: every agent's, on or off, into a tab",
+        Popover::Skills,
+    ),
     popover("Git: commit, compare, pull request, review", Popover::Git),
     popover("Layout: panes, zoom and hidden files", Popover::Layout),
     popover("Change the theme or the accent color", Popover::Theme),
@@ -353,11 +359,12 @@ pub const COMMANDS: &[Command] = &[
 ];
 
 /// The footer's buttons, each with the command it runs. Those that open a popover get a ▴.
-pub const FOOTER: [(&str, &str); 8] = [
+pub const FOOTER: [(&str, &str); 9] = [
     ("Keys", "Show the keys for the focused pane"),
     ("Find", "Find a file by name"),
     ("Search", "Search the project's text"),
     ("Claude", "Claude pane: new tabs, model and effort"),
+    ("Skills", "Skills: every agent's, on or off, into a tab"),
     ("Git", "Git: commit, compare, pull request, review"),
     ("Layout", "Layout: panes, zoom and hidden files"),
     ("Theme", "Change the theme or the accent color"),

@@ -31,6 +31,16 @@ outside closes it. A setting stays open so you can try another; a ✓ marks the 
 - **Keys**: the focused pane's keys. Enter runs one.
 - **Claude**: new terminal, Claude Code, Codex or other agent tabs, and the model and effort new Claude tabs
   start with (Opus 5.5 at xhigh until you pick others).
+- **Skills**: the skills (SKILL.md folders) of each coding agent you have, from its user and
+  project folders, and for Claude Code its plugins and claude.ai's synced skills, with a ✓ on
+  those that are on. The tabs running an agent come first, the ✓ on the one skills go to.
+  Clicking one makes it that tab. Enter or a click on a skill types its call (`/name` for Claude
+  Code, `$name` for Codex, `@name` for OpenCode…) into that agent's tab, without sending it,
+  opening a tab if none runs it. Tab, or a click on the ✓, turns a skill on or off in the agent's
+  own settings, for its new sessions: Claude Code's `skillOverrides`, Codex's
+  `[[skills.config]]`, OpenCode's permissions, or the `disabledSkills` list of Copilot, Qwen
+  Code and Droid. A Claude plugin's skills go on and off with the plugin. Skills a Claude tab's
+  conversation has used say "used".
 - **Git**: commit, compare branches, open a pull request, review, cherry-pick.
 - **Layout**: go to a pane, zoom, hide the Files pane, reset the pane sizes, whether the Files
   pane shows dotfiles and ignored files, and whether the footer shows market quotes.

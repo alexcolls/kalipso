@@ -634,7 +634,7 @@ fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
         footer.contains(" ⎇ feature/a-rather-long-b… ↑12 ↓3"),
         "{footer}"
     );
-    for width in [170, 200] {
+    for width in [180, 200] {
         let mut seen = BTreeSet::new();
         for tick in 0..(QUOTE_TURN * market::SYMBOLS.len() as u32) {
             app.ticks = tick;
@@ -2387,6 +2387,7 @@ fn drawing_never_panics_at_any_terminal_size() {
     for kind in [
         Popover::Keys,
         Popover::Claude,
+        Popover::Skills,
         Popover::Git,
         Popover::Layout,
         Popover::Theme,

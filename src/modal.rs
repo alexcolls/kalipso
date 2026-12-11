@@ -187,11 +187,12 @@ pub fn rank(items: &[String], filter: &str) -> Vec<usize> {
 }
 
 /// A footer popover: a list right above its button, or in the middle when F1 opened it. Its
-/// settings have a ✓ when `is_set`. Returns where it is and where each row is.
+/// settings have a ✓ when `is_set`, given each row's index in `items` and its text. Returns where
+/// it is and where each row is.
 fn draw_popover(
     frame: &mut Frame,
     modal: &Modal,
-    is_set: &dyn Fn(&str) -> Option<bool>,
+    is_set: &dyn Fn(usize, &str) -> Option<bool>,
 ) -> (Rect, TabHits) {
     let Modal::Pick {
         title,
@@ -259,7 +260,7 @@ fn draw_popover(
         } else {
             (Style::new(), Style::new().fg(theme::accent()))
         };
-        let check = if is_set(item) == Some(true) {
+        let check = if is_set(index, item) == Some(true) {
             "✓ "
         } else {
             "  "
@@ -320,7 +321,7 @@ pub fn draw_modal(
     frame: &mut Frame,
     modal: &Modal,
     anchor: Option<Rect>,
-    is_set: &dyn Fn(&str) -> Option<bool>,
+    is_set: &dyn Fn(usize, &str) -> Option<bool>,
 ) -> (Rect, TabHits) {
     if let Modal::Pick {
         then: Then::Popover(_),
