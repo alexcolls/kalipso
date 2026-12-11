@@ -590,6 +590,11 @@ body.docs { height: 100dvh; overflow: hidden; padding-bottom: 0; }
 .tdots { display: flex; gap: 4px; }
 .tdots i { width: 16px; height: 5px; }
 
+.langs { display: flex; flex-wrap: wrap; gap: .55rem .6rem; margin: 0; padding: 0; list-style: none; }
+.langs li { padding: .2rem 1.1ch; border: 1px solid var(--line); font: 13px/1.5 var(--mono); transition: border-color .15s, color .15s; }
+.langs li:hover { border-color: var(--accent); color: var(--accent); }
+.langs .more { border-style: dashed; color: var(--muted); }
+
 .fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 2.4rem 1.6rem; }
 .feature { position: relative; padding: 1.7rem 1.8ch 1.4rem; border: 1px solid var(--line); transition: border-color .15s; }
 .feature:hover { border-color: var(--accent); }
