@@ -66,7 +66,14 @@ const AUTO_UPDATE: &str = "Check for updates every hour";
 const ZOOM: &str = "Zoom the focused pane";
 const SHOW_FILES: &str = "Show the Files pane";
 const SHOW_TERMINAL: &str = "Show the Terminal pane";
-const RESET_PANES: &str = "Reset the pane sizes";
+/// The Layout popover's arrangements: the Files and Terminal panes' shares of the width, 0 for
+/// hidden. Each also shows the Terminal pane and ends a zoom. The first is the default.
+const LAYOUTS: [(&str, f32, f32); 4] = [
+    ("Layout: default", 0.18, 0.4),
+    ("Layout: wide editor", 0.15, 0.25),
+    ("Layout: wide terminal", 0.15, 0.6),
+    ("Layout: editor and terminal, half each", 0.0, 0.5),
+];
 const SHOW_QUOTES: &str = "Show market quotes in the footer";
 const AI_COMPLETE: &str = "Suggest code as you type (uses Claude quota)";
 /// Followed by a release's tag.
@@ -687,7 +694,8 @@ impl App {
                 // A setting rather than Ctrl+B's command, which would move the focus first.
                 items.push(format!("{SHOW_FILES:<46}Ctrl+B"));
                 items.push(SHOW_TERMINAL.to_owned());
-                items.extend([RESET_PANES, SHOW_HIDDEN, SHOW_QUOTES].map(str::to_owned));
+                items.extend(LAYOUTS.map(|(name, ..)| name.to_owned()));
+                items.extend([SHOW_HIDDEN, SHOW_QUOTES].map(str::to_owned));
                 ("Layout".to_owned(), items)
             }
             Popover::Theme => {
@@ -963,6 +971,10 @@ impl App {
             Some(!self.hide_files)
         } else if item == SHOW_TERMINAL {
             Some(!self.hide_claude)
+        } else if let Some(&(_, files, claude)) = LAYOUTS.iter().find(|layout| layout.0 == item) {
+            let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+            let (shown_files, shown_claude) = self.shown_widths();
+            Some(!self.zoom && near(shown_files, files) && near(shown_claude, claude))
         } else {
             None
         }
@@ -1004,11 +1016,13 @@ impl App {
             return self.show_panes(self.hide_files, !self.hide_claude);
         } else if item == SHOW_TERMINAL {
             return self.show_panes(!self.hide_files, self.hide_claude);
-        } else if item == RESET_PANES {
-            // Everything back, or a hidden pane or a zoom makes it look like it did nothing.
+        } else if let Some(&(_, files, claude)) = LAYOUTS.iter().find(|layout| layout.0 == item) {
             self.zoom = false;
-            self.show_panes(true, true);
-            (self.files_width, self.claude_width) = saved_widths(&Value::Null);
+            self.show_panes(files > 0.0, true);
+            if files > 0.0 {
+                self.files_width = files;
+            }
+            self.claude_width = claude;
             self.resized = true; // Saved on the next tick.
             return;
         } else if let Some(tag) = item.strip_prefix(UPDATE_TO) {
@@ -4213,7 +4227,8 @@ fn saved_widths(config: &Value) -> (f32, f32) {
             .filter(|share| (0.0..0.9).contains(share))
             .unwrap_or(default)
     };
-    (share("files", 0.18), share("claude", 0.4))
+    let (_, files, claude) = LAYOUTS[0];
+    (share("files", files), share("claude", claude))
 }
 
 /// Where a file's `git status --short` letters put it in the Changes tab, as VS Code does:
