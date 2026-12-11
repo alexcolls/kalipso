@@ -412,7 +412,8 @@ pub struct App {
     /// Where the open popup is and its rows (positions in `shown`), from the last draw.
     modal_area: Rect,
     modal_hits: TabHits,
-    /// The footer item just clicked, for the popover it opens to sit above.
+    /// The button the open popup came from, clicked or pressed by its key, for the popup to
+    /// open by it, as do any it leads to. `None` centers it.
     anchor: Option<Rect>,
     /// Whether a theme or accent is showing on trial, to put the saved one back.
     previewing: bool,
@@ -816,12 +817,11 @@ impl App {
         match command.action {
             Action::Keys(keys) => {
                 for &(code, modifiers) in keys {
-                    self.on_key(KeyEvent::new(code, modifiers));
+                    self.press(KeyEvent::new(code, modifiers));
                 }
             }
             Action::Popover(kind) => self.open_popover(kind),
         }
-        self.anchor = None; // Only a popover sits above what was clicked.
     }
 
     /// Offers an update once the user pauses, with nothing unsaved for a restart to lose.
@@ -1326,6 +1326,7 @@ impl App {
 
     fn set_left(&mut self, tab: usize) {
         self.left = tab;
+        self.actions = TabHits::default(); // Another tab's, until the next draw.
         if tab == HISTORY {
             self.load_history();
         }
@@ -1934,6 +1935,7 @@ impl App {
             && matches!(self.left, CHANGES | HISTORY)
             && let Some(index) = self.actions.at(mouse.column, mouse.row)
         {
+            self.anchor = self.actions.rect(index);
             let code = self.left_actions()[index].1;
             return self.on_left_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
@@ -2083,6 +2085,8 @@ impl App {
                 })
                 .collect();
             self.modal = Some(Modal::pick(title, items, Then::OpenMatch(query)));
+            // By the Search button, as was the question, which has closed meanwhile.
+            self.anchor = self.button_for(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::ALT));
         }
     }
 
@@ -2090,7 +2094,7 @@ impl App {
         let input = matches!(event, Event::Input(_));
         match event {
             Event::Input(TermEvent::Key(key)) if key.kind != KeyEventKind::Release => {
-                self.on_key(key)
+                self.press(key)
             }
             Event::Input(TermEvent::Mouse(mouse)) => self.on_mouse(mouse),
             Event::Input(TermEvent::Paste(text)) => self.on_paste(&text),
@@ -2212,6 +2216,35 @@ impl App {
             self.idle = 0;
             self.tell_selection();
         }
+        if self.modal.is_none() {
+            self.anchor = None;
+        }
+    }
+
+    /// Handles a key. A popup it opens goes by the button that runs the same key.
+    fn press(&mut self, key: KeyEvent) {
+        let had_popup = self.modal.is_some();
+        self.on_key(key);
+        if !had_popup && self.modal.is_some() && self.anchor.is_none() {
+            self.anchor = self.button_for(key);
+        }
+    }
+
+    /// Where the button that runs `key` is: one of the footer's, or of the Files pane's when it
+    /// has the focus.
+    fn button_for(&self, key: KeyEvent) -> Option<Rect> {
+        let pressed = (key.code, key.modifiers);
+        let footer = (self.footer.iter()).find(|(command, _)| {
+            matches!(command.action, Action::Keys(keys) if keys.first() == Some(&pressed))
+        });
+        if let Some(&(_, rect)) = footer {
+            return Some(rect);
+        }
+        if self.focus != Focus::Files {
+            return None;
+        }
+        let index = (self.left_actions().iter()).position(|&(_, code)| code == key.code)?;
+        self.actions.rect(index)
     }
 
     fn set_focus(&mut self, pane: Focus) {
@@ -2571,7 +2604,9 @@ impl App {
         {
             return self.apply_setting(&choice);
         }
-        if let Some(Modal::Pick { then, .. }) = self.modal.take() {
+        if let Some(Modal::Pick { then, anchor, .. }) = self.modal.take() {
+            // What a popover's command opens stays by the same button.
+            self.anchor = self.anchor.or(anchor);
             self.finish(then, choice);
         }
     }
@@ -2580,6 +2615,7 @@ impl App {
     /// closes it, and if that was on the footer, runs what was clicked, unless it was the same
     /// popover's button.
     fn on_modal_mouse(&mut self, mouse: MouseEvent) {
+        let anchored = self.anchor;
         let row = self.modal_hits.at(mouse.column, mouse.row);
         let inside = (self.modal_area).contains(Position::new(mouse.column, mouse.row));
         let Some(Modal::Pick {
@@ -2611,12 +2647,14 @@ impl App {
                     return self.choose();
                 }
                 // A list in the middle of the screen keeps what was typed into it.
-                let Some(open) = open.filter(|_| !inside) else {
+                if inside || (open.is_none() && anchored.is_none()) {
                     return;
-                };
+                }
                 self.close_modal();
+                // The button of what just closed only closes it.
                 if let Some((command, rect)) = self.footer_at(mouse.column, mouse.row)
-                    && !matches!(command.action, Action::Popover(kind) if kind == open)
+                    && !matches!(command.action, Action::Popover(kind) if Some(kind) == open)
+                    && Some(rect) != anchored
                 {
                     self.anchor = Some(rect);
                     self.run_command(command);
@@ -3086,7 +3124,7 @@ impl App {
         self.draw_footer(frame, self.areas.status);
         if let Some(modal) = &self.modal {
             (self.modal_area, self.modal_hits) =
-                draw_modal(frame, modal, &|item| self.is_set(item));
+                draw_modal(frame, modal, self.anchor, &|item| self.is_set(item));
         }
     }
 

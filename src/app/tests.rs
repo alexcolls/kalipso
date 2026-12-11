@@ -1053,6 +1053,47 @@ fn git_state_reaches_the_tree_and_the_gutter() {
 }
 
 #[test]
+fn buttons_open_their_popups_beside_them_and_keys_do_the_same() {
+    let (mut app, dir) = app_in("beside");
+    let out = std::process::Command::new("git")
+        .current_dir(&dir)
+        .args(["init", "-q", "-b", "main"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    fs::write(dir.join("a.txt"), "").unwrap();
+    app.handle(Event::Git(git::snapshot(&dir, &[])));
+    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_left(CHANGES);
+
+    // A button high in a pane opens its popup below it, and the panes don't fade.
+    let (x, y) = find_on_screen(&mut app, " b  Compare");
+    click(&mut app, (x + 1, y));
+    assert!(matches!(app.modal, Some(Modal::Pick { .. })));
+    screen_text(&mut app);
+    assert_eq!((app.modal_area.x, app.modal_area.y), (x, y + 1));
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let corner = terminal.backend().buffer()[(0, 0)].modifier;
+    assert!(!corner.contains(Modifier::DIM));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.modal.is_none() && app.anchor.is_none());
+
+    // Its key opens it in the same place.
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    screen_text(&mut app);
+    assert_eq!((app.modal_area.x, app.modal_area.y), (x, y + 1));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // Ctrl+P is the footer's Find, so the file list opens above that button.
+    press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    let find = app.anchor.expect("by the Find button");
+    screen_text(&mut app);
+    assert_eq!(app.modal_area.bottom(), find.y, "right above the footer");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn popups_are_solid_so_the_panes_behind_do_not_show_through() {
     let (mut app, dir) = app_in("solid");
     app.modal = Some(Modal::input("Search project", "", Then::SearchProject));

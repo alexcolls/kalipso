@@ -18,6 +18,14 @@ impl TabHits {
             .find(|(_, rect)| rect.contains(pos))
             .map(|(index, _)| *index)
     }
+
+    /// Where the `index`th tab or button is.
+    pub fn rect(&self, index: usize) -> Option<Rect> {
+        self.0
+            .iter()
+            .find(|(i, _)| *i == index)
+            .map(|&(_, rect)| rect)
+    }
 }
 
 /// A row of tab titles, scrolled so the active one is always visible. A … stands for the tabs
