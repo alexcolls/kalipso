@@ -26,7 +26,7 @@ mod welcome;
 use std::io::{self, IsTerminal, stdout};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -140,11 +140,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// Whether a theme's colors are on the terminal, for `release_terminal` to put its own back.
-static THEMED: AtomicBool = AtomicBool::new(false);
-
 fn release_terminal() -> io::Result<()> {
-    if THEMED.load(Ordering::Relaxed) {
+    if theme::THEMED.load(Ordering::Relaxed) {
         execute!(stdout(), Print(theme::RESET))?;
     }
     // Popping with nothing pushed is ignored, so this is safe either way.
@@ -215,7 +212,7 @@ fn run(
         }
         if !app.to_terminal.is_empty() {
             execute!(stdout(), Print(std::mem::take(&mut app.to_terminal)))?;
-            THEMED.store(app.themed, Ordering::Relaxed);
+            theme::THEMED.store(app.themed, Ordering::Relaxed);
         }
         if app.needs_draw && Instant::now() >= next_frame {
             // A blank frame first, so the next one sends every cell again. Not `terminal.clear()`:

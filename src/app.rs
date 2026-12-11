@@ -636,10 +636,7 @@ impl App {
             .position(|(label, ..)| config["market_timeframe"] == *label)
             .unwrap_or(market::D1);
         let theme = config["theme"].as_str().map(str::to_owned);
-        // Not under 10%, where the window would all but vanish.
-        let opacity = config["opacity"]
-            .as_u64()
-            .map(|percent| percent.clamp(10, 100) as u8);
+        let opacity = theme::saved_opacity(config);
         self.set_auto_update(auto_update);
         self.set_show_quotes(show_quotes);
         self.timeframe = timeframe;
@@ -660,12 +657,9 @@ impl App {
         }
     }
 
-    /// Asks the Kalipso window for `percent` opacity, through a user variable its `kalipso.lua`
-    /// watches. Other terminals ignore it.
     fn set_opacity(&mut self, percent: u8) {
         self.opacity = percent;
-        let value = ide::base64(percent.to_string().as_bytes());
-        self.to_terminal += &format!("\x1b]1337;SetUserVar=KALIPSO_OPACITY={value}\x07");
+        self.to_terminal += &theme::opacity(percent);
     }
 
     fn set_show_quotes(&mut self, on: bool) {

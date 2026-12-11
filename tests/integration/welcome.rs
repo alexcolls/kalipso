@@ -73,3 +73,36 @@ fn alt_o_asks_then_goes_back_to_the_welcome() {
     kalipso.keys(ESC);
     assert_eq!(kalipso.wait_exit(), 0);
 }
+
+#[test]
+fn the_welcome_wears_the_saved_theme_and_opacity_and_gives_the_colors_back() {
+    let sandbox = Sandbox::new("welcome-look");
+    let settings = json!({
+        "auto_update": false,
+        "market_quotes": false,
+        "theme": "Netrunner",
+        "opacity": 40,
+    });
+    let config = sandbox.dir.join("config/kalipso/config.json");
+    fs::write(config, settings.to_string()).unwrap();
+    let mut kalipso = sandbox.start_in(&sandbox.home, None, &[]);
+    kalipso.wait_for("Your first session");
+    let find = |raw: &[u8], text: &str| {
+        (raw.windows(text.len())).position(|window| window == text.as_bytes())
+    };
+    let raw = kalipso.raw();
+    assert!(
+        find(&raw, "\x1b]11;rgb:00/1a/22\x07").is_some(),
+        "Netrunner's background"
+    );
+    assert!(
+        find(&raw, "\x1b]1337;SetUserVar=KALIPSO_OPACITY=NDA=\x07").is_some(),
+        "base64 for 40"
+    );
+    kalipso.keys(ESC);
+    assert_eq!(kalipso.wait_exit(), 0);
+    let raw = kalipso.raw();
+    let themed = find(&raw, "\x1b]11;rgb:00/1a/22\x07").unwrap();
+    let reset = find(&raw, "\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07");
+    assert!(reset > Some(themed), "the terminal's own colors come back");
+}
