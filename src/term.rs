@@ -17,7 +17,9 @@ use tui_term::widget::{Cursor, PseudoTerminal};
 use crate::app::Event;
 use crate::ui::{TabHits, tab_line};
 
-pub const MENU_HINTS: &str = "↑↓ choose  Enter or 1-3 start  Esc close  Shift+←→ tabs";
+pub const MENU_HINTS: &str = "↑↓ choose  Enter, 1-9 or a-d start  Esc close  Shift+←→ tabs";
+/// The keys that start each of Alt+T's choices, in order.
+const MENU_KEYS: &str = "123456789abcd";
 pub const SCROLL_HINTS: &str = "SCROLL MODE  ↑↓ PgUp/PgDn Home/End move  Esc leaves";
 
 const SCROLLBACK: usize = 10_000;
@@ -28,18 +30,21 @@ const READ_CHUNK: usize = 8192;
 pub enum Kind {
     Shell,
     Claude,
-    Codex,
+    Agent(&'static crate::claude::Agent),
 }
 
 impl Kind {
     /// In the order of Alt+T's menu.
-    pub const ALL: [Kind; 3] = [Kind::Shell, Kind::Claude, Kind::Codex];
+    pub fn all() -> impl Iterator<Item = Kind> {
+        let agents = crate::claude::AGENTS.iter().map(Kind::Agent);
+        [Kind::Shell, Kind::Claude].into_iter().chain(agents)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Kind::Shell => "Terminal",
             Kind::Claude => "Claude Code",
-            Kind::Codex => "Codex",
+            Kind::Agent(agent) => agent.label,
         }
     }
 
@@ -48,7 +53,7 @@ impl Kind {
         match self {
             Kind::Shell => "terminal",
             Kind::Claude => "claude",
-            Kind::Codex => "codex",
+            Kind::Agent(agent) => agent.program,
         }
     }
 }
@@ -358,14 +363,14 @@ impl Term {
 }
 
 /// What a new `kind` of tab runs in `root`. Tests run `sh`, so they never start a real program.
-/// `conversation` is a Claude tab's, `resume_codex` whether Codex picks up its last session.
+/// `conversation` is a Claude tab's, `resume_last` whether another agent picks up its last session.
 fn program(
     kind: Kind,
     root: &Path,
     env: &[(String, String)],
     claude: (&str, &str),
     conversation: (&str, bool),
-    resume_codex: bool,
+    resume_last: bool,
     prompt: Option<&str>,
 ) -> CommandBuilder {
     match kind {
@@ -384,7 +389,7 @@ fn program(
             command
         }
         Kind::Claude => crate::claude::launch(root, env, claude, conversation, prompt),
-        Kind::Codex => crate::claude::codex(root, env, resume_codex),
+        Kind::Agent(agent) => crate::claude::agent(agent, root, env, resume_last),
     }
 }
 
@@ -525,8 +530,8 @@ pub struct Terminals {
     pub env: Vec<(String, String)>,
     /// The conversation the next Claude tab continues, as after an update.
     pub resume: Option<String>,
-    /// Whether the next Codex tab picks up its last session, while reopening saved tabs.
-    resume_codex: bool,
+    /// The agents whose next tab picks up its last session, while reopening saved tabs.
+    resume_last: Vec<&'static crate::claude::Agent>,
     /// The model and effort new Claude tabs start with.
     pub model: String,
     pub effort: String,
@@ -547,7 +552,7 @@ impl Terminals {
             choices: TabHits::default(),
             env: Vec::new(),
             resume: None,
-            resume_codex: false,
+            resume_last: Vec::new(),
             model: crate::claude::DEFAULT.0.to_owned(),
             effort: crate::claude::DEFAULT.1.to_owned(),
         }
@@ -593,7 +598,12 @@ impl Terminals {
         let claude_dir = crate::ide::claude_dir();
         let resume =
             session.is_some() && crate::claude::conversation(&claude_dir, &self.root, id).is_file();
-        let resume_codex = kind == Kind::Codex && std::mem::take(&mut self.resume_codex);
+        let resume_last = match kind {
+            Kind::Agent(agent) => (self.resume_last.iter().position(|a| *a == agent))
+                .map(|index| self.resume_last.swap_remove(index))
+                .is_some(),
+            _ => false,
+        };
         let claude = (self.model.as_str(), self.effort.as_str());
         let command = program(
             kind,
@@ -601,7 +611,7 @@ impl Terminals {
             &self.env,
             claude,
             (id, resume),
-            resume_codex,
+            resume_last,
             prompt,
         );
         let mut term = spawn(command, kind, number, self.last_size, self.tx.clone())?;
@@ -624,11 +634,12 @@ impl Terminals {
         (tabs, active)
     }
 
-    /// Reopens tabs as `saved` gave them. Claude tabs resume their conversations, the first Codex
-    /// tab its last session, and terminals start afresh. Returns why one couldn't start.
+    /// Reopens tabs as `saved` gave them. Claude tabs resume their conversations, each other
+    /// agent's first tab its last session, and terminals start afresh. Returns why one couldn't
+    /// start.
     pub fn restore(&mut self, tabs: Vec<(Kind, Option<String>)>, active: usize) -> Option<String> {
         let mut error = None;
-        self.resume_codex = true;
+        self.resume_last = crate::claude::AGENTS.iter().collect();
         for (kind, session) in tabs {
             match self.start(kind, self.next_number, None, session) {
                 Ok(term) => {
@@ -640,7 +651,7 @@ impl Terminals {
                 }
             }
         }
-        self.resume_codex = false;
+        self.resume_last.clear();
         if !self.tabs.is_empty() {
             self.started = true;
             self.resume = None;
@@ -651,8 +662,8 @@ impl Terminals {
 
     /// Runs the `choice`th kind in the active menu tab.
     fn pick(&mut self, choice: usize) -> Result<(), String> {
-        let (Some(&kind), Some(Tab::Menu { number, .. })) =
-            (Kind::ALL.get(choice), self.tabs.get(self.active))
+        let (Some(kind), Some(Tab::Menu { number, .. })) =
+            (Kind::all().nth(choice), self.tabs.get(self.active))
         else {
             return Ok(());
         };
@@ -712,7 +723,7 @@ impl Terminals {
             _ => match self.tabs.get_mut(self.active) {
                 Some(Tab::Run(term)) => term.on_key(key, &mut self.scroll_mode),
                 Some(Tab::Menu { selected, .. }) => {
-                    let last = Kind::ALL.len() - 1;
+                    let last = Kind::all().count() - 1;
                     match key.code {
                         KeyCode::Up | KeyCode::Char('k') => *selected = selected.saturating_sub(1),
                         KeyCode::Down | KeyCode::Char('j') => *selected = (*selected + 1).min(last),
@@ -720,8 +731,11 @@ impl Terminals {
                             let choice = *selected;
                             return self.pick(choice);
                         }
-                        KeyCode::Char(c @ '1'..='9') => {
-                            return self.pick(c as usize - '1' as usize);
+                        // ASCII keys, so the byte index is the choice's.
+                        KeyCode::Char(c) => {
+                            if let Some(choice) = MENU_KEYS.find(c) {
+                                return self.pick(choice);
+                            }
                         }
                         KeyCode::Esc => self.close_tab(),
                         _ => {}
@@ -799,8 +813,10 @@ impl Terminals {
                 .map(|err| format!("Can't start Claude Code: {err}"));
         }
         if self.tabs.is_empty() {
-            let hint = Paragraph::new("No tab open. Alt+T opens a terminal, Claude Code or Codex.")
-                .style(Style::new().fg(Color::DarkGray));
+            let hint = Paragraph::new(
+                "No tab open. Alt+T opens a terminal, Claude Code, Codex or another coding agent.",
+            )
+            .style(Style::new().fg(Color::DarkGray));
             frame.render_widget(hint, area);
             return error;
         }
@@ -820,8 +836,8 @@ impl Terminals {
 /// The new tab's question, in the middle of where the program will run. Returns where each
 /// choice is, for clicks.
 fn draw_menu(frame: &mut Frame, area: Rect, selected: usize) -> TabHits {
-    let choices: Vec<String> = (Kind::ALL.iter().enumerate())
-        .map(|(index, kind)| format!("  {} {}  ", index + 1, kind.label()))
+    let choices: Vec<String> = (MENU_KEYS.chars().zip(Kind::all()))
+        .map(|(key, kind)| format!("  {key} {}  ", kind.label()))
         .collect();
     let width = (choices.iter().map(String::len).max().unwrap_or(0) as u16 + 8).min(area.width);
     let height = choices.len() as u16 + 2;
@@ -927,6 +943,15 @@ pub fn key_to_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn every_kind_has_a_menu_key_and_its_own_saved_name() {
+        assert!(Kind::all().count() <= MENU_KEYS.len());
+        let mut names: Vec<&str> = Kind::all().map(Kind::name).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), Kind::all().count(), "{names:?}");
+    }
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> Vec<u8> {
         key_to_bytes(KeyEvent::new(code, modifiers), false)

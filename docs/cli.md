@@ -18,7 +18,7 @@ your Claude plan or an API key. Kalipso never sees those credentials.
 ## Layout
 
 Three panes: **1 Files**, **2 Editor**, **3 Terminal**. Each has tabs: Files, Changes and History on
-the left, open files in the editor, and Claude sessions, terminals and Codex on the right.
+the left, open files in the editor, and Claude sessions, terminals and other coding agents on the right.
 A click also focuses a pane, and dragging the border between two panes resizes them. Kalipso
 remembers the sizes.
 
@@ -29,7 +29,7 @@ with that button's commands and settings. Arrows, Enter or a click pick a row, a
 outside closes it. A setting stays open so you can try another; a ✓ marks the current one.
 
 - **Keys**: the focused pane's keys. Enter runs one.
-- **Claude**: new terminal, Claude Code or Codex tabs, and the model and effort new Claude tabs
+- **Claude**: new terminal, Claude Code, Codex or other agent tabs, and the model and effort new Claude tabs
   start with (Opus 5.5 at xhigh until you pick others).
 - **Git**: commit, compare branches, open a pull request, review, cherry-pick.
 - **Layout**: go to a pane, zoom, hide the Files pane, reset the pane sizes, whether the Files
@@ -220,9 +220,13 @@ project folder, as `claude --model claude-opus-5-5 --effort xhigh`. Everything i
 Shift+Tab cycles the permission mode, and Esc interrupts.
 
 Alt+T opens a new tab that asks what to run in it: **1** a terminal (your login shell), **2** Claude
-Code or **3** Codex. Press the number, pick with ↑/↓ and Enter, or click one, and it starts in that
-tab. Esc closes the tab instead. If Codex isn't installed, its tab offers OpenAI's installer
-(`npm install -g @openai/codex`), as Claude's does. Shift+←/→ switch tabs.
+Code, **3** Codex, **4** Antigravity CLI, **5** OpenCode, **6** Copilot CLI, **7** Aider, **8** Qwen
+Code, **9** Cursor CLI, **a** Amp, **b** Crush, **c** Goose or **d** Droid. Press its key, pick with
+↑/↓ and Enter, or click one, and it starts in that tab. Esc closes the tab instead. If the program
+isn't installed, its tab offers the official installer (Codex's is `npm install -g @openai/codex`),
+as Claude's does, and runs it only if you type y. When Kalipso reopens, the first tab of each agent
+picks up its last session in the folder, except Amp's, which starts a new thread. Shift+←/→ switch
+tabs.
 
 Every key goes to the tab's program except the global keys above, Shift+←/→ and Alt+S, which enters
 scroll mode (Esc or `q` leaves). Shift+Enter adds a line in the Kalipso window and in terminals with
