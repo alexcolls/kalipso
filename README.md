@@ -168,7 +168,7 @@ settings.
 - Ten themes and six accent colors, previewed as you move over them. They color Claude Code and
   shells too.
 - Live market quotes: stock indices, the US 10-year yield, gold, oil, crypto and currencies. A click lists them
-  all, and they turn off from there.
+  all, with tabs for their change over the last hour to the last ten years, and they turn off from there.
 - The branch, how far it is ahead of and behind its upstream, and how many files have changed.
 
 ### It updates itself
