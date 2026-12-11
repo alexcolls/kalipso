@@ -1,0 +1,15 @@
+{
+  "name": "kalipso-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node --disable-warning=ExperimentalWarning build.ts",
+    "dev": "node --watch --disable-warning=ExperimentalWarning build.ts --serve",
+    "check": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "marked": "^18.4.1",
+    "typescript": "^7.0.2"
+  }
+}

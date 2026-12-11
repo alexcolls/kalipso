@@ -182,22 +182,18 @@ impl Focus {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Dir {
-    Left,
-    Right,
-    Up,
-    Down,
-}
-
-/// Where a directional move lands. The panes sit in one row.
-pub fn neighbor(from: Focus, dir: Dir) -> Focus {
-    match (from, dir) {
-        (Focus::Files, Dir::Right) | (Focus::Claude, Dir::Left) => Focus::Editor,
-        (Focus::Editor, Dir::Left) => Focus::Files,
-        (Focus::Editor, Dir::Right) => Focus::Claude,
-        (same, _) => same,
-    }
+/// Where Alt+←/→ lands: `delta` tabs on from tab `at` of pane `from`, through the panes' tabs
+/// in a row, Files' then the editor's then the terminal's, and round. `tabs` counts each pane's;
+/// a pane with none is one stop, so the walk still reaches it.
+pub fn walk(tabs: [usize; 3], from: Focus, at: usize, delta: isize) -> (Focus, usize) {
+    let stops: Vec<(Focus, usize)> = (Focus::ALL.into_iter().zip(tabs))
+        .flat_map(|(pane, count)| (0..count.max(1)).map(move |tab| (pane, tab)))
+        .collect();
+    let here = stops
+        .iter()
+        .position(|&stop| stop == (from, at))
+        .unwrap_or(0);
+    stops[(here as isize + delta).rem_euclid(stops.len() as isize) as usize]
 }
 
 /// Screen regions. A pane is an empty `Rect` when another pane is zoomed.
@@ -674,9 +670,8 @@ impl App {
             }
             Popover::Layout => {
                 let panes = [
-                    "Go to the Files pane",
-                    "Go to the editor",
-                    "Go to the Claude pane",
+                    "Next tab, on into the next pane",
+                    "Previous tab, back into the previous pane",
                     "Zoom the focused pane",
                     "Hide or show the Files pane",
                 ];
@@ -2911,21 +2906,12 @@ impl App {
         if key.modifiers != KeyModifiers::ALT {
             return false;
         }
-        let dir = match key.code {
-            KeyCode::Left => Some(Dir::Left),
-            KeyCode::Right => Some(Dir::Right),
-            KeyCode::Up => Some(Dir::Up),
-            KeyCode::Down => Some(Dir::Down),
-            _ => None,
-        };
-        if let Some(dir) = dir {
-            self.set_focus(neighbor(self.focus, dir));
-            return true;
-        }
         match key.code {
-            KeyCode::Char('1') => self.set_focus(Focus::Files),
-            KeyCode::Char('2') => self.set_focus(Focus::Editor),
-            KeyCode::Char('3') => self.set_focus(Focus::Claude),
+            KeyCode::Left => self.walk_tabs(-1),
+            KeyCode::Right => self.walk_tabs(1),
+            // The panes sit in one row: nothing above or below.
+            KeyCode::Up | KeyCode::Down => {}
+            KeyCode::Char(digit @ '1'..='9') => self.show_tab(digit as usize - '1' as usize),
             KeyCode::Char('z') => self.zoom = !self.zoom,
             // Not in the Claude pane, where Alt+F moves a word forward.
             KeyCode::Char('f') if self.focus != Focus::Claude => self.search_prompt(),
@@ -2968,6 +2954,35 @@ impl App {
             }
             Focus::Claude => self.claude.close_tab(),
             Focus::Files => {}
+        }
+    }
+
+    /// Alt+←/→: the previous or next tab, on into the next pane past the last. See [`walk`].
+    fn walk_tabs(&mut self, delta: isize) {
+        let tabs = [
+            LEFT_TABS.len(),
+            self.editor.docs.len(),
+            self.claude.tabs.len(),
+        ];
+        let at = match self.focus {
+            Focus::Files => self.left,
+            Focus::Editor => self.editor.active,
+            Focus::Claude => self.claude.active,
+        };
+        let (pane, tab) = walk(tabs, self.focus, at, delta);
+        self.set_focus(pane);
+        self.show_tab(tab);
+    }
+
+    /// Shows the focused pane's tab `index`, if it has one.
+    fn show_tab(&mut self, index: usize) {
+        match self.focus {
+            Focus::Files if index < LEFT_TABS.len() => self.set_left(index),
+            Focus::Editor if index < self.editor.docs.len() => self.editor.active = index,
+            Focus::Claude if index < self.claude.tabs.len() => self
+                .claude
+                .cycle(index as isize - self.claude.active as isize),
+            _ => {}
         }
     }
 

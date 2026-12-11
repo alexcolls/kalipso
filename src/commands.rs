@@ -99,9 +99,24 @@ pub const COMMANDS: &[Command] = &[
     popover("Show the project's stats", Popover::Stats),
     popover("Markets: prices and today's change", Popover::Markets),
     popover("Kalipso: version and updates", Popover::Kalipso),
-    keys("Go to the Files pane", "Alt+1", Here, &[(Char('1'), ALT)]),
-    keys("Go to the editor", "Alt+2", Here, &[(Char('2'), ALT)]),
-    keys("Go to the Claude pane", "Alt+3", Here, &[(Char('3'), ALT)]),
+    keys(
+        "Next tab, on into the next pane",
+        "Alt+→",
+        Here,
+        &[(KeyCode::Right, ALT)],
+    ),
+    keys(
+        "Previous tab, back into the previous pane",
+        "Alt+←",
+        Here,
+        &[(KeyCode::Left, ALT)],
+    ),
+    keys(
+        "Go to a tab of the focused pane, by number",
+        "Alt+1…9",
+        Here,
+        &[(Char('1'), ALT)],
+    ),
     keys("Zoom the focused pane", "Alt+Z", Here, &[(Char('z'), ALT)]),
     keys(
         "Hide or show the Files pane",

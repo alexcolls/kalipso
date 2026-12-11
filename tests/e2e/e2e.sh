@@ -130,20 +130,22 @@ expect "editor pane visible" "2 Editor"
 expect "claude pane visible" "3 Terminal"
 focus "files focused at start" "1 Files"
 
-key M-1; focus "Alt+1 focuses files" "1 Files"
-key M-2; focus "Alt+2 focuses editor" "2 Editor"
-key M-3; focus "Alt+3 focuses claude" "3 Terminal"
-key M-Left; focus "Alt+Left from claude reaches editor" "2 Editor"
-key M-Down; focus "Alt+Down stays put" "2 Editor"
-key M-Right; focus "Alt+Right reaches claude" "3 Terminal"
-key M-Left; key M-Left; focus "Alt+Left reaches files" "1 Files"
-key M-Right; focus "Alt+Right returns to editor" "2 Editor"
+# Alt+number picks a tab in the focused pane; Alt+Left/Right walk the tabs, on across the panes.
+key M-3; expect "Alt+3 in the Files pane shows its History tab" "first"
+key M-1; gone "Alt+1 goes back to the Files tab" "first"
+key M-Right; key M-Right; key M-Right; focus "Alt+Right past History reaches the editor" "2 Editor"
+key M-Right; focus "Alt+Right past the editor's last tab reaches the terminal" "3 Terminal"
+key M-Right; focus "Alt+Right past the terminal's last tab comes round to Files" "1 Files"
+key M-Left; focus "Alt+Left from the Files tab goes round to the terminal" "3 Terminal"
+key M-Down; focus "Alt+Down stays put" "3 Terminal"
+key M-Left; focus "Alt+Left from the terminal's first tab reaches the editor" "2 Editor"
 
 key M-z; gone "Alt+Z hides other panes" "1 Files"
 key M-z; expect "Alt+Z restores layout" "1 Files"
 
 # --- Files and Editor
-key M-1
+# Alt+Left into the Files pane lands on its last tab, History; Alt+1 picks the Files tab.
+key M-Left; key M-1
 expect "tree lists files" "hello.rs"
 expect "tree lists folders" "sub"
 expect "tree lists gitignored files" "ignored.txt"
@@ -186,12 +188,13 @@ key M-t; expect "Alt+T opens an untitled tab" "untitled"
 key -l 'draft'; key M-w; expect "closing unsaved tab asks" "Discard unsaved changes"
 key y; gone "y closes the tab" "untitled"
 
-key M-1; key n; expect "n prompts for a name" "New file"
+key M-Left; key M-1; key n; expect "n prompts for a name" "New file"
 key -l 'made/by/test.txt'; key Enter
 focus "new file opens in editor" "2 Editor"
 if [ -f "$WORK/made/by/test.txt" ]; then pass "new file created with parents"; else fail "new file created with parents"; fi
 expect "tree reveals the new file" "test.txt"
-key M-1; key d; expect "delete asks first" "Move made/by/test.txt to the Trash?"
+# Round by the terminal to the Files tab: Alt+Left would show hello.rs, and the tree follows the editor.
+key M-Right; key M-Right; key d; expect "delete asks first" "Move made/by/test.txt to the Trash?"
 key y; gone "tree drops deleted file" "test.txt ●"
 for i in $(seq 50); do [ -e "$WORK/made/by/test.txt" ] || break; sleep 0.1; done
 if [ -e "$WORK/made/by/test.txt" ]; then fail "delete removes the file"; else pass "delete removes the file"; fi
@@ -237,7 +240,8 @@ key C-p; key -l 'nstd'; key Enter
 expect "back on the nested file" "inner text here"
 
 # --- Claude: the fake claude is a shell, so these check the pane it runs in.
-key M-3
+# The editor shows nested.txt, its third of five tabs (a deleted file's tab stays open).
+key M-Right; key M-Right; key M-Right
 focus "claude focused" "3 Terminal"
 expect "claude starts with Opus 5.5 at xhigh effort" "claude args: --model claude-opus-5-5 --effort xhigh"
 key -l 'echo sum=$((40+2))'; key Enter
@@ -265,6 +269,8 @@ gone "tabs have separate screens" "after=2"
 key M-PPage; expect "Alt+PgUp switches back" "after=2"
 key S-Right; expect "Shift+Right switches tabs" "second=4"
 key S-Left; expect "Shift+Left switches back" "after=2"
+key M-2; expect "Alt+2 in the terminal shows its second tab" "second=4"
+key M-1; expect "Alt+1 its first" "after=2"
 key -l 'seq 1 3000'; key Enter
 expect "output flood finishes" "3000"
 key M-s; expect "Alt+S shows scroll mode" "SCROLL MODE"
@@ -279,8 +285,8 @@ key -l ':q!'; key Enter
 gone "leaving a full-screen program restores the shell's screen" "abcdef"
 key -l 'echo vimdone=$((5+5))'; key Enter
 expect "shell is back after a full-screen program" "vimdone=10"
-key M-Left; focus "Alt+Left leaves claude even mid-session" "2 Editor"
-key M-3
+key M-Left; focus "Alt+Left leaves the terminal's first tab even mid-session" "2 Editor"
+key M-Right; focus "Alt+Right from the editor's last tab returns to the terminal's first" "3 Terminal"
 key -l 'exit'; key Enter
 gone "exiting closes its tab" "1 claude"
 key M-w; expect "closing the last tab shows a hint" "No tab open"

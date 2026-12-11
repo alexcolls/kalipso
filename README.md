@@ -83,13 +83,14 @@ updates and uninstalling.
 
 | Key | Action |
 |---|---|
-| Alt+1 / Alt+2 / Alt+3 | Focus Files / Editor / Claude |
-| Alt+← / Alt+→ | Move between the panes |
+| Alt+← / Alt+→ | Previous / next tab, on across the panes: Files, Changes, History, the editor's files, the Claude pane's tabs, and round |
+| Alt+1 … Alt+9 | A tab of the focused pane: Alt+2 in Files is Changes |
 | Ctrl+P | Find a file by name |
 | Alt+F | Search the project's text |
 | F1 | Every command, with its keys |
 | Alt+T / Alt+W | New tab / close it. In the Claude pane, the new tab asks what to run |
 | Alt+K | Mention the open file and its selected lines in Claude's prompt |
+| Ctrl+K | In the editor, ask Claude about the selection, or have it edit it or fix the line |
 | Alt+Z | Zoom the focused pane |
 | Ctrl+B | Hide or show the Files pane |
 | `!` in Claude | Run a shell command |
@@ -191,7 +192,8 @@ Browse it at **<https://alexcolls.github.io/kalipso/>**, or read the Markdown in
 | [Using kalipso-cli](docs/cli.md) | Panes, every key binding, editor, search, copying |
 | [Language servers](docs/language-servers.md) | Supported servers, consent, features |
 | [Troubleshooting](docs/troubleshooting.md) | Alt keys on macOS, WezTerm and tmux; Windows issues |
-| [Development](docs/development.md) | Layout, tests, releases, previewing the docs |
+| [Tutorials](docs/tutorials/) | Hands-on walks: a first session, commits, a team of agents, settings |
+| [Development](docs/development.md) | Layout, tests, releases, the website |
 
 ## Security
 
