@@ -18,6 +18,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
+use crate::assist::{self, Ask, AskCmd, Mode, Turn};
 use crate::changes;
 use crate::claude;
 use crate::commands::{self, Action, Command, Place, Popover};
@@ -63,8 +64,28 @@ const SHOW_HIDDEN: &str = "Show dotfiles and ignored files";
 const AUTO_UPDATE: &str = "Check for updates every hour";
 const RESET_PANES: &str = "Reset the pane sizes";
 const SHOW_QUOTES: &str = "Show market quotes in the footer";
+const AI_COMPLETE: &str = "Suggest code as you type (uses Claude quota)";
 /// Followed by a release's tag.
 const UPDATE_TO: &str = "Update and reopen: ";
+/// The Files tab's right-click menu, in VS Code's order. The first four, paste and collapse
+/// also work with nothing selected, on the project root.
+const FILE_MENU: [&str; 15] = [
+    "Files: new file",
+    "Files: new folder",
+    "Files: open the folder in the file manager",
+    "Files: open a terminal in the folder",
+    "Files: mention in Claude's prompt",
+    "Files: cut",
+    "Files: copy",
+    "Files: paste",
+    "Files: duplicate",
+    "Files: copy the path",
+    "Files: copy the relative path",
+    "Files: rename",
+    "Files: move to the Trash",
+    "Files: delete for good",
+    "Files: collapse all folders",
+];
 /// Seconds before the footer's quotes move on by one, when they don't all fit.
 const QUOTE_TURN: u32 = 3;
 /// Seconds a status message shows, unless a key clears it first.
@@ -113,6 +134,11 @@ pub enum Event {
     IdeGone(u64),
     /// A newer release's tag.
     Update(String),
+    /// A copy in the Files tab finished: the last thing made, and what stopped it, if anything.
+    Copied {
+        last: Option<PathBuf>,
+        error: Option<String>,
+    },
     /// The installer finished, or why it failed.
     Installed(Result<(), String>),
     /// The commits Claude wrote for the chosen changes.
@@ -133,6 +159,8 @@ pub enum Event {
     },
     /// The footer's market quotes from `market::watch`, or `None` when the request failed.
     Quotes(Option<Vec<market::Quote>>),
+    /// What Claude wrote for the editor's request with this id.
+    Assist(u64, assist::Reply),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -250,6 +278,18 @@ impl Areas {
             .into_iter()
             .find(|&pane| self.get(pane).contains(pos))
     }
+}
+
+/// A row of the Files tab's menu: its command's name without "Files: ", then its keys.
+fn file_menu_row(command: &Command) -> String {
+    let name = command.name.trim_start_matches("Files: ");
+    let mut letters = name.chars();
+    let first = letters.next().map(|c| c.to_uppercase().collect::<String>());
+    format!(
+        "{:<38}{}",
+        first.unwrap_or_default() + letters.as_str(),
+        command.keys
+    )
 }
 
 /// How Claude Code refers to a file, and to lines in it when some are selected.
@@ -442,6 +482,13 @@ pub struct App {
     show_quotes: bool,
     /// Where the mouse is over a footer item, to light it up.
     hover: Option<(u16, u16)>,
+    /// Ctrl+K's popover, and where it was last drawn.
+    ask: Option<Ask>,
+    ask_area: Rect,
+    /// Whether Claude suggests code while typing, and the suggestion asked for last: its id,
+    /// and where it goes.
+    ai_complete: bool,
+    asked_ghost: Option<(u64, editor::Ghost)>,
 }
 
 impl App {
@@ -519,6 +566,10 @@ impl App {
             quotes_failed: false,
             show_quotes: true,
             hover: None,
+            ask: None,
+            ask_area: Rect::default(),
+            ai_complete: false,
+            asked_ghost: None,
         }
         .with_saved_settings()
     }
@@ -541,6 +592,7 @@ impl App {
             self.files.show_hidden = show;
             self.files.refresh();
         }
+        self.ai_complete = config["ai_complete"].as_bool().unwrap_or(false);
         let auto_update = config["auto_update"].as_bool().unwrap_or(true);
         let show_quotes = config["market_quotes"].as_bool().unwrap_or(true);
         let theme = config["theme"].as_str().map(str::to_owned);
@@ -614,6 +666,7 @@ impl App {
                     commands_where(&|command| matches!(command.place, Place::Pane(Focus::Claude)));
                 items.extend(claude::MODELS.map(|model| format!("{MODEL}{model}")));
                 items.extend(claude::EFFORTS.map(|effort| format!("{EFFORT}{effort}")));
+                items.push(AI_COMPLETE.to_owned());
                 (
                     "Claude pane: model and effort are for new tabs".to_owned(),
                     items,
@@ -652,6 +705,23 @@ impl App {
                     title.to_owned(),
                     self.skills.rebuild(&self.claude.programs()),
                 )
+            }
+            Popover::Files => {
+                let targets = self.files.targets();
+                let title = match targets.as_slice() {
+                    [] => format!("{}/", self.project_name()),
+                    [path] => self.display_path(path),
+                    paths => format!("{} selected", paths.len()),
+                };
+                let items = (FILE_MENU.iter().enumerate())
+                    .filter(|&(index, name)| {
+                        let anywhere = ["Files: paste", "Files: collapse all folders"];
+                        !targets.is_empty() || index < 4 || anywhere.contains(name)
+                    })
+                    .filter_map(|(_, name)| commands::named(name))
+                    .map(file_menu_row)
+                    .collect();
+                (title, items)
             }
             Popover::Kalipso => {
                 let mut items = vec![AUTO_UPDATE.to_owned()];
@@ -882,6 +952,8 @@ impl App {
             Some(self.auto_update)
         } else if item == SHOW_QUOTES {
             Some(self.show_quotes)
+        } else if item == AI_COMPLETE {
+            Some(self.ai_complete)
         } else {
             None
         }
@@ -911,6 +983,10 @@ impl App {
         } else if item == SHOW_QUOTES {
             self.set_show_quotes(!self.show_quotes);
             ("market_quotes", json!(self.show_quotes))
+        } else if item == AI_COMPLETE {
+            self.ai_complete = !self.ai_complete;
+            self.editor.ghost = None;
+            ("ai_complete", json!(self.ai_complete))
         } else if let Some(quote) = self.quote_in(item) {
             let url = quote.url();
             self.modal = None;
@@ -1295,13 +1371,273 @@ impl App {
             return;
         };
         let mention = mention(&self.display_path(path), doc.buf.selection());
+        self.type_in_claude(&mention);
+    }
+
+    /// Types @-mentions of the Files tab's selection into Claude's prompt. Folders end in /.
+    fn mention_files(&mut self) {
+        let mentions: Vec<String> = (self.files.targets().iter())
+            .map(|path| {
+                let mut shown = self.display_path(path);
+                if path.is_dir() {
+                    shown.push('/');
+                }
+                mention(&shown, None)
+            })
+            .collect();
+        if !mentions.is_empty() {
+            self.type_in_claude(&mentions.join(" "));
+        }
+    }
+
+    /// Goes to the Claude pane, starting Claude Code if no tab is open, and types `text`.
+    fn type_in_claude(&mut self, text: &str) {
         self.set_focus(Focus::Claude);
         if self.claude.tabs.is_empty()
             && let Err(err) = self.claude.new_tab(Kind::Claude, None)
         {
             self.message = Some(format!("Can't start Claude Code: {err}"));
         }
-        self.claude.paste(&format!("{mention} "));
+        self.claude.paste(&format!("{text} "));
+    }
+
+    /// Ctrl+K: the popover by the cursor, about the selection. Without one, a problem on the
+    /// cursor's line is offered to fix, or else it's about the cursor.
+    fn open_ask(&mut self) {
+        let index = self.editor.active;
+        let editable = !self.editor.read_only();
+        let Some(doc) = self.editor.docs.get(index) else {
+            return;
+        };
+        let cursor = doc.buf.cursor;
+        let problem = (doc.path.as_ref())
+            .and_then(|path| self.editor.diagnostics.get(path))
+            .and_then(|list| list.iter().find(|problem| problem.line == cursor.line))
+            .filter(|_| editable && doc.buf.selection().is_none());
+        let line_end = editor::Pos {
+            line: cursor.line,
+            col: doc.buf.lines()[cursor.line].len(),
+        };
+        let (start, end) = match problem {
+            Some(_) => (
+                editor::Pos {
+                    line: cursor.line,
+                    col: 0,
+                },
+                line_end,
+            ),
+            None => doc.buf.selection().unwrap_or((cursor, cursor)),
+        };
+        let name = (doc.path.as_deref())
+            .and_then(Path::file_name)
+            .map_or_else(|| doc.title(), |name| name.to_string_lossy().into_owned());
+        // A selection ending at the start of a line doesn't take that line.
+        let last = match end.col == 0 && end.line > start.line {
+            true => end.line,
+            false => end.line + 1,
+        };
+        let place = match last == start.line + 1 {
+            true => format!("{name}:{last}"),
+            false => format!("{name}:{}-{last}", start.line + 1),
+        };
+        let mut ask = Ask::new(index, doc.buf.revision(), (start, end), place);
+        ask.editable = editable;
+        if let Some(problem) = problem {
+            let message = problem.message.lines().next().unwrap_or_default();
+            ask = ask.with_request(&format!("Fix: {message}"));
+        }
+        self.ask = Some(ask);
+    }
+
+    fn on_ask_key(&mut self, key: KeyEvent) {
+        let Some(ask) = &mut self.ask else {
+            return;
+        };
+        match ask.on_key(key, &self.clipboard) {
+            AskCmd::None => {}
+            AskCmd::Send => self.send_ask(),
+            AskCmd::Close => self.close_ask(),
+            AskCmd::Handoff => self.hand_off(),
+        }
+    }
+
+    /// Sends what's typed in the popover: a question, or an edit to make.
+    fn send_ask(&mut self) {
+        let Some(ask) = &self.ask else {
+            return;
+        };
+        let question = ask.input.text().trim().to_owned();
+        if ask.busy.is_some() || question.is_empty() {
+            return;
+        }
+        let current =
+            (self.editor.docs.get(ask.doc)).filter(|doc| doc.buf.revision() == ask.revision);
+        let Some(doc) = current else {
+            self.close_ask();
+            self.message = Some("The file changed. Press Ctrl+K to ask again.".to_owned());
+            return;
+        };
+        let path = match &doc.path {
+            Some(path) => self.display_path(path),
+            None => doc.title(),
+        };
+        let place = assist::Place {
+            path: &path,
+            language: doc.language(),
+            lines: doc.buf.lines(),
+            start: ask.start,
+            end: ask.end,
+        };
+        let (mode, prompt) = match ask.mode {
+            Mode::Ask => (Mode::Ask, assist::ask_prompt(&place, &ask.turns, &question)),
+            Mode::Edit => (
+                Mode::Edit,
+                assist::edit_prompt(&place, &ask.turns, &question),
+            ),
+        };
+        let id = assist::next_id();
+        let (root, tx) = (self.root.clone(), self.tx.clone());
+        let Some(ask) = &mut self.ask else {
+            return;
+        };
+        ask.take_question();
+        ask.busy = Some((id, Instant::now()));
+        ask.turns.push(Turn {
+            question,
+            answer: String::new(),
+            failed: false,
+        });
+        match mode {
+            Mode::Ask => assist::stream(id, root, prompt, tx),
+            Mode::Edit => assist::edit(id, root, prompt, tx),
+        }
+    }
+
+    /// Puts the popover away, stopping Claude if it's still writing.
+    fn close_ask(&mut self) {
+        self.ask = None;
+        assist::cancel();
+    }
+
+    /// Alt+K in the popover: the thread goes on in a Claude Code tab, which can use tools.
+    fn hand_off(&mut self) {
+        let Some(ask) = self.ask.take() else {
+            return;
+        };
+        assist::cancel();
+        let typed = ask.input.text().trim().to_owned();
+        let transcript = ask.transcript();
+        if transcript.is_empty() && typed.is_empty() {
+            return self.mention_in_claude();
+        }
+        let path = (self.editor.docs.get(ask.doc))
+            .and_then(|doc| doc.path.as_deref())
+            .map(|path| self.display_path(path));
+        let mut prompt = String::new();
+        if let Some(path) = path {
+            let selection = (ask.start != ask.end).then_some((ask.start, ask.end));
+            prompt += &format!("{} ", mention(&path, selection));
+        }
+        if !transcript.is_empty() {
+            prompt += &format!("\nI asked about this in the editor:\n\n{transcript}");
+        }
+        prompt += &typed;
+        self.ask_claude(prompt.trim());
+    }
+
+    /// What Claude wrote for the popover or a suggestion. Replies to requests that have since
+    /// gone are dropped.
+    fn on_assist(&mut self, id: u64, reply: assist::Reply) {
+        use assist::Reply;
+        self.needs_draw = true;
+        if let Reply::Complete(result) = reply {
+            return self.on_suggestion(id, result);
+        }
+        let Some(ask) =
+            (self.ask.as_mut()).filter(|ask| ask.busy.is_some_and(|(busy, _)| busy == id))
+        else {
+            return;
+        };
+        let Some(turn) = ask.turns.last_mut() else {
+            return;
+        };
+        match reply {
+            Reply::Chunk(text) => turn.answer.push_str(&text),
+            Reply::Done(Ok(text)) => {
+                ask.busy = None;
+                if !text.trim().is_empty() {
+                    turn.answer = text;
+                }
+            }
+            Reply::Done(Err(err)) | Reply::Edit(Err(err)) => {
+                ask.busy = None;
+                turn.answer = err;
+                turn.failed = true;
+            }
+            Reply::Edit(Ok(code)) => {
+                ask.busy = None;
+                let (index, start, end) = (ask.doc, ask.start, ask.end);
+                let unchanged = (self.editor.docs.get(index))
+                    .is_some_and(|doc| doc.buf.revision() == ask.revision);
+                if !unchanged {
+                    turn.answer = format!(
+                        "The file changed meanwhile, so this wasn't applied:\n```\n{code}\n```"
+                    );
+                    return;
+                }
+                self.editor
+                    .apply_edit(index, start, end, &assist::fit(start, end, code));
+                self.ask = None;
+                self.set_focus(Focus::Editor);
+                self.message = Some("Claude's edit is selected. Ctrl+Z undoes it.".to_owned());
+            }
+            Reply::Complete(_) => {}
+        }
+    }
+
+    /// Shows Claude's suggestion, if it's for the last place one was asked for.
+    fn on_suggestion(&mut self, id: u64, result: Result<String, String>) {
+        let latest = (self.asked_ghost.as_ref()).is_some_and(|(asked, _)| *asked == id);
+        if !latest || !assist::is_latest_completion(id) || !self.ai_complete {
+            return;
+        }
+        let Some((_, ghost)) = self.asked_ghost.take() else {
+            return;
+        };
+        match result {
+            Ok(text) if !text.trim().is_empty() => {
+                let text = text.trim_end().to_owned();
+                self.editor.ghost = Some(editor::Ghost { text, ..ghost });
+            }
+            Ok(_) => {}
+            Err(err) => self.message = Some(format!("No suggestion: {err}")),
+        }
+    }
+
+    /// After typing, asks Claude for a suggestion at the cursor, when they're on and it's at
+    /// the end of a line.
+    fn suggest(&mut self) {
+        let index = self.editor.active;
+        let Some(doc) = self.editor.docs.get(index).filter(|_| self.ai_complete) else {
+            return;
+        };
+        let cursor = doc.buf.cursor;
+        if doc.buf.selection().is_some() || cursor.col != doc.buf.lines()[cursor.line].len() {
+            return;
+        }
+        let path = match &doc.path {
+            Some(path) => self.display_path(path),
+            None => doc.title(),
+        };
+        let prompt = assist::complete_prompt(&path, doc.language(), doc.buf.lines(), cursor);
+        let ghost = editor::Ghost {
+            doc: index,
+            revision: doc.buf.revision(),
+            at: cursor,
+            text: String::new(),
+        };
+        let id = assist::complete_later(self.root.clone(), prompt, self.tx.clone());
+        self.asked_ghost = Some((id, ghost));
     }
 
     /// The running server for the active file. If there isn't one, this explains why or asks
@@ -2086,10 +2422,18 @@ impl App {
         files::spread(left, files::counts(total), width)
     }
 
-    /// The Changes or History tab's buttons, each with the key it presses.
+    /// The Files pane's tab's buttons, each with the key it presses.
     fn left_actions(&self) -> &'static [(&'static str, KeyCode)] {
         use KeyCode::Char;
-        if self.left == HISTORY {
+        if self.left == 0 {
+            &[
+                // Short, so they take two rows in a narrow pane. The menu has the rest.
+                ("n File", Char('n')),
+                ("N Folder", Char('N')),
+                ("F2 Rename", KeyCode::F(2)),
+                ("Del Delete", KeyCode::Delete),
+            ]
+        } else if self.left == HISTORY {
             &[
                 ("c Checkout", Char('c')),
                 ("b Branch", Char('b')),
@@ -2127,7 +2471,6 @@ impl App {
             return self.set_left(tab);
         }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && matches!(self.left, CHANGES | HISTORY)
             && let Some(index) = self.actions.at(mouse.column, mouse.row)
         {
             self.anchor = self.actions.rect(index);
@@ -2164,7 +2507,7 @@ impl App {
             ..area
         };
         self.actions = TabHits::default();
-        if matches!(self.left, CHANGES | HISTORY) && self.repo {
+        if self.left == 0 || self.repo {
             let mut rows = Vec::new();
             if self.left == CHANGES {
                 rows.push(self.changes_summary(body.width as usize));
@@ -2313,6 +2656,8 @@ impl App {
                 // The quotes that don't fit take turns.
                 self.needs_draw |= !self.quotes.is_empty() && self.ticks.is_multiple_of(QUOTE_TURN);
                 self.expire_message();
+                // The popover counts the seconds Claude takes.
+                self.needs_draw |= self.ask.as_ref().is_some_and(|ask| ask.busy.is_some());
             }
             Event::Quotes(quotes) => {
                 self.quotes_failed = quotes.is_none();
@@ -2406,6 +2751,13 @@ impl App {
                     self.refresh_skills();
                 }
             }
+            Event::Copied { last, error } => {
+                if let Some(last) = last {
+                    self.files.reveal(&last);
+                }
+                self.message = error;
+                self.needs_draw = true;
+            }
             Event::Installed(result) => self.on_installed(result),
             Event::CommitPlan(plan) => self.on_commit_plan(plan),
             Event::PrDraft(draft) => self.on_pr_draft(draft),
@@ -2415,6 +2767,7 @@ impl App {
                 head,
                 comparison,
             } => self.on_compared(base, head, comparison),
+            Event::Assist(id, reply) => self.on_assist(id, reply),
         }
         if input {
             self.idle = 0;
@@ -2463,12 +2816,18 @@ impl App {
         self.selection = None;
         if self.modal.is_some() {
             self.on_modal_key(key);
+        } else if self.ask.is_some() {
+            self.on_ask_key(key);
         } else if !self.on_global_key(key) {
             match self.focus {
                 Focus::Files => self.on_left_key(key),
                 Focus::Editor => {
+                    let before = self.editor.doc().map(|doc| doc.buf.revision());
                     let cmd = self.editor.on_key(key, &self.clipboard);
                     self.run_editor_cmd(cmd);
+                    if self.editor.doc().map(|doc| doc.buf.revision()) != before {
+                        self.suggest();
+                    }
                 }
                 Focus::Claude => {
                     if let Err(err) = self.claude.on_key(key) {
@@ -2573,6 +2932,9 @@ impl App {
             KeyCode::Char('t') => self.new_tab(),
             KeyCode::Char('w') => self.close_tab(),
             KeyCode::Char('k') if self.focus == Focus::Editor => self.mention_in_claude(),
+            KeyCode::Char('k') if self.focus == Focus::Files && self.left == 0 => {
+                self.mention_files()
+            }
             KeyCode::PageUp => self.cycle_tab(-1),
             KeyCode::PageDown => self.cycle_tab(1),
             _ => return false,
@@ -2640,6 +3002,14 @@ impl App {
         let modal = match cmd {
             FilesCmd::None => return,
             FilesCmd::Open(path) => return self.open_file(&path),
+            FilesCmd::Message(text) => {
+                self.message = Some(text);
+                return;
+            }
+            FilesCmd::Menu(column, row) => {
+                self.anchor = Some(Rect::new(column, row, 1, 1));
+                return self.open_popover(Popover::Files);
+            }
             FilesCmd::NewFile(dir) => Modal::input(
                 format!("New file in {}/", self.display_path(&dir)),
                 "",
@@ -2656,24 +3026,115 @@ impl App {
                     .map_or(String::new(), |n| n.to_string_lossy().into_owned());
                 Modal::input(format!("Rename {name} to"), &name, Then::Rename(path))
             }
-            FilesCmd::Delete(path) => {
-                let name = self.display_path(&path);
-                let is_dir = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
-                let title = if is_dir {
-                    format!(
-                        "Delete folder {name} and the {} items inside?",
-                        files::count_inside(&path)
-                    )
-                } else {
-                    format!("Delete {name}?")
-                };
-                Modal::Confirm {
-                    title,
-                    then: Then::Delete(path),
+            FilesCmd::Delete { paths, .. } if paths.is_empty() => return,
+            FilesCmd::Delete { paths, trash } => Modal::Confirm {
+                title: self.delete_question(&paths, trash),
+                then: Then::Delete { paths, trash },
+            },
+            FilesCmd::Move(paths, dir) => Modal::Confirm {
+                title: format!(
+                    "Move {} into {}/?",
+                    self.describe(&paths),
+                    self.display_path(&dir)
+                ),
+                then: Then::Move { paths, dir },
+            },
+            FilesCmd::Paste { sources, cut, dir } => {
+                if let Err(err) = self.paste_files(&sources, &dir, cut) {
+                    self.message = Some(err);
                 }
+                return;
+            }
+            FilesCmd::Duplicate(paths) => {
+                for path in &paths {
+                    let Some(dir) = path.parent() else { continue };
+                    if let Err(err) = self.paste_files(std::slice::from_ref(path), dir, false) {
+                        self.message = Some(err);
+                        break;
+                    }
+                }
+                return;
+            }
+            FilesCmd::CopyPath { paths, absolute } => {
+                let shown = |path: &PathBuf| match absolute {
+                    true => path.display().to_string(),
+                    false => self.display_path(path),
+                };
+                let text = paths.iter().map(shown).collect::<Vec<_>>().join("\n");
+                if !text.is_empty() {
+                    self.message = Some(format!("Copied {}", text.replace('\n', " ")));
+                    self.copy(text);
+                }
+                return;
+            }
+            FilesCmd::Reveal(dir) => {
+                if let Err(err) = term::open_url(&dir.to_string_lossy()) {
+                    self.message = Some(format!("Can't open the file manager: {err}"));
+                }
+                return;
+            }
+            FilesCmd::Terminal(dir) => {
+                self.set_focus(Focus::Claude);
+                if let Err(err) = self.claude.new_shell_in(&dir) {
+                    self.message = Some(format!("Can't open a terminal: {err}"));
+                }
+                return;
             }
         };
+        // Beside the row it's about, as VS Code edits names in place, unless a button opened it.
+        self.anchor = self.anchor.or(self.files.selected_rect());
         self.modal = Some(modal);
+    }
+
+    /// One path relative to the project, or how many there are.
+    fn describe(&self, paths: &[PathBuf]) -> String {
+        match paths {
+            [path] => self.display_path(path),
+            paths => format!("{} items", paths.len()),
+        }
+    }
+
+    fn delete_question(&self, paths: &[PathBuf], trash: bool) -> String {
+        let what = match paths {
+            [path] if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) => format!(
+                "folder {} and the {} items inside",
+                self.display_path(path),
+                files::count_inside(path)
+            ),
+            paths => self.describe(paths),
+        };
+        match trash {
+            true => format!("Move {what} to the Trash?"),
+            false => format!("Delete {what} for good? It can't be undone."),
+        }
+    }
+
+    /// Copies or moves files into `dir`. A copy runs in the background, since a folder may be
+    /// big, and the tree shows what it made. Open files follow a move, and what was cut leaves
+    /// the clipboard.
+    fn paste_files(&mut self, sources: &[PathBuf], dir: &Path, cut: bool) -> Result<(), String> {
+        let mut done = Vec::new();
+        if !cut {
+            let (sources, dir, tx) = (sources.to_vec(), dir.to_path_buf(), self.tx.clone());
+            self.message = Some("Copying...".to_owned());
+            thread::spawn(move || {
+                let error = files::paste(&sources, &dir, false, &mut done).err();
+                let last = done.pop().map(|(_, new)| new);
+                let _ = tx.send(Event::Copied { last, error });
+            });
+            return Ok(());
+        }
+        let result = files::paste(sources, dir, true, &mut done);
+        for (old, new) in &done {
+            self.editor.path_renamed(old, new);
+        }
+        let clip = &mut self.files.clip;
+        clip.retain(|path| !done.iter().any(|(old, _)| old == path));
+        match done.last() {
+            Some((_, last)) => self.files.reveal(last),
+            None => self.files.refresh(),
+        }
+        result
     }
 
     fn run_editor_cmd(&mut self, cmd: EditorCmd) {
@@ -2683,6 +3144,7 @@ impl App {
             EditorCmd::Message(text) => self.message = Some(text),
             EditorCmd::Definition => self.go_to_definition(),
             EditorCmd::NextProblem => self.next_problem(),
+            EditorCmd::Ask => self.open_ask(),
             EditorCmd::Copied(text) => self.copy(text),
             EditorCmd::SaveAs => {
                 self.modal = Some(Modal::input(
@@ -2808,9 +3270,15 @@ impl App {
             }
             return;
         }
-        let Some(choice) = shown.get(*selected).map(|&index| items[index].clone()) else {
+        let Some(mut choice) = shown.get(*selected).map(|&index| items[index].clone()) else {
             return;
         };
+        // The Files menu's rows are shorter than the commands they run.
+        if matches!(then, Then::Popover(Popover::Files))
+            && let Some(command) = (commands::COMMANDS.iter()).find(|c| file_menu_row(c) == choice)
+        {
+            choice = command.item();
+        }
         if matches!(then, Then::Popover(_))
             && !(commands::COMMANDS.iter()).any(|command| command.item() == choice)
         {
@@ -2851,6 +3319,11 @@ impl App {
                 if let Some(row) = row {
                     *selected = row;
                 }
+            }
+            // A right-click outside a menu opens the one there instead.
+            MouseEventKind::Down(MouseButton::Right) if open.is_some() && !inside => {
+                self.close_modal();
+                return self.on_mouse(mouse);
             }
             MouseEventKind::ScrollUp if inside => *selected = selected.saturating_sub(1),
             MouseEventKind::ScrollDown if inside => *selected = (*selected + 1).min(last),
@@ -3111,11 +3584,31 @@ impl App {
                 self.editor.path_renamed(&old, &new);
                 self.files.reveal(&new);
             }
-            Then::Delete(path) => {
-                files::delete(&path).map_err(text)?;
+            Then::Delete { paths, trash } => {
+                let result = match trash {
+                    true => files::to_trash(&paths),
+                    false => (paths.iter().try_for_each(|path| files::delete(path))).map_err(text),
+                };
                 self.files.refresh();
                 self.editor.check_disk();
+                if let (Err(err), true) = (&result, trash) {
+                    let left: Vec<PathBuf> = (paths.into_iter())
+                        .filter(|path| fs::symlink_metadata(path).is_ok())
+                        .collect();
+                    if !left.is_empty() {
+                        self.modal = Some(Modal::Confirm {
+                            title: format!("Can't move to the Trash: {err}. Delete for good?"),
+                            then: Then::Delete {
+                                paths: left,
+                                trash: false,
+                            },
+                        });
+                        return Ok(());
+                    }
+                }
+                result?;
             }
+            Then::Move { paths, dir } => self.paste_files(&paths, &dir, true)?,
         }
         Ok(())
     }
@@ -3136,8 +3629,18 @@ impl App {
                 *selected = 0;
             }
             Some(Modal::Confirm { .. } | Modal::Wait(_)) => {}
+            None if self.ask.is_some() => {
+                if let Some(ask) = &mut self.ask {
+                    ask.input.insert(&text.replace(['\r', '\n'], " "));
+                }
+            }
             None if self.focus == Focus::Editor => self.editor.paste(text),
             None if self.focus == Focus::Claude => self.claude.paste(text),
+            // Terminals that turn Ctrl+V into a paste still paste files here.
+            None if self.focus == Focus::Files && self.left == 0 && !self.files.clip.is_empty() => {
+                let cmd = self.files.paste_here();
+                self.run_files_cmd(cmd);
+            }
             None => {}
         }
     }
@@ -3152,6 +3655,22 @@ impl App {
         if mouse.kind == MouseEventKind::Moved {
             return;
         }
+        if self.ask.is_some() {
+            let inside = (self.ask_area).contains(Position::new(mouse.column, mouse.row));
+            self.needs_draw = true;
+            match mouse.kind {
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if inside => {
+                    let code = match mouse.kind {
+                        MouseEventKind::ScrollUp => KeyCode::Up,
+                        _ => KeyCode::Down,
+                    };
+                    return self.on_ask_key(KeyEvent::new(code, KeyModifiers::NONE));
+                }
+                // A click elsewhere puts it away, and then does what it does.
+                MouseEventKind::Down(_) if !inside => self.close_ask(),
+                _ => return,
+            }
+        }
         self.needs_draw = true;
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
             && let Some((command, rect)) = self.footer_at(mouse.column, mouse.row)
@@ -3165,7 +3684,7 @@ impl App {
         let under = self.areas.pane_at(mouse.column, mouse.row);
         self.track_selection(mouse, under);
         let target = match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
+            MouseEventKind::Down(_) => {
                 if let Some(pane) = under {
                     self.set_focus(pane);
                 }
@@ -3350,6 +3869,11 @@ impl App {
                     }
                 }
             }
+        }
+        if let Some(ask) = &mut self.ask {
+            let editor = self.areas.get(Focus::Editor);
+            let anchor = (self.editor.cursor_at).unwrap_or(Rect::new(editor.x, editor.y, 1, 1));
+            self.ask_area = assist::draw(frame, ask, anchor);
         }
         self.draw_selection(frame);
         self.draw_footer(frame, self.areas.status);

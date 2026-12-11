@@ -191,10 +191,12 @@ key -l 'made/by/test.txt'; key Enter
 focus "new file opens in editor" "2 Editor"
 if [ -f "$WORK/made/by/test.txt" ]; then pass "new file created with parents"; else fail "new file created with parents"; fi
 expect "tree reveals the new file" "test.txt"
-key M-1; key d; expect "delete asks first" "Delete made/by/test.txt?"
+key M-1; key d; expect "delete asks first" "Move made/by/test.txt to the Trash?"
 key y; gone "tree drops deleted file" "test.txt ●"
 for i in $(seq 50); do [ -e "$WORK/made/by/test.txt" ] || break; sleep 0.1; done
 if [ -e "$WORK/made/by/test.txt" ]; then fail "delete removes the file"; else pass "delete removes the file"; fi
+# XDG_DATA_HOME is $CONFIG, on the same disk as $WORK, so that's where the Trash is.
+if [ -e "$CONFIG/Trash/files/test.txt" ]; then pass "delete moves it to the Trash"; else fail "delete moves it to the Trash"; fi
 
 key C-p; expect "Ctrl+P opens the file picker" "Open file"
 key -l 'zzzz'; expect "the picker can match nothing" "(no matches)"

@@ -504,7 +504,7 @@ pub fn spawn(
     })
 }
 
-/// Opens `url` in the default browser. Not in tests.
+/// Opens `url`, or a folder, with the system's default app. Not in tests.
 pub fn open_url(url: &str) -> std::io::Result<()> {
     if cfg!(test) {
         return Ok(());
@@ -604,11 +604,38 @@ impl Terminals {
     /// Opens a tab running `kind`. A Claude tab gets `prompt` as its first message.
     pub fn new_tab(&mut self, kind: Kind, prompt: Option<&str>) -> Result<(), String> {
         let term = self.start(kind, self.next_number, prompt, None)?;
+        self.push(term);
+        Ok(())
+    }
+
+    /// Opens a terminal tab whose shell starts in `dir`.
+    pub fn new_shell_in(&mut self, dir: &Path) -> Result<(), String> {
+        let claude = (self.model.as_str(), self.effort.as_str());
+        let command = program(
+            Kind::Shell,
+            dir,
+            &self.env,
+            claude,
+            ("", false),
+            false,
+            None,
+        );
+        let term = spawn(
+            command,
+            Kind::Shell,
+            self.next_number,
+            self.last_size,
+            self.tx.clone(),
+        )?;
+        self.push(term);
+        Ok(())
+    }
+
+    fn push(&mut self, term: Term) {
         self.next_number += 1;
         self.tabs.push(Tab::Run(Box::new(term)));
         self.active = self.tabs.len() - 1;
         self.scroll_mode = false;
-        Ok(())
     }
 
     /// Alt+T: opens a tab that asks what to run in it.
