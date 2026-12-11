@@ -479,7 +479,7 @@ fn some_quotes() -> Vec<market::Quote> {
 #[test]
 fn footer_quotes_point_their_way_and_gray_out_when_closed_or_old() {
     let mut app = test_app();
-    app.handle(Event::Quotes(Some(some_quotes())));
+    app.handle(Event::Quotes(app.timeframe, Some(some_quotes())));
     let (footer, fall) = footer_cell(&mut app, 220, "▼2.99%");
     assert!(
         footer.contains(" BTC 48,111.61 ▼2.99%  EUR 1.0850 ▲0.10%  SP500 7,258.07 0.00% "),
@@ -507,7 +507,7 @@ fn footer_quotes_point_their_way_and_gray_out_when_closed_or_old() {
         "SP500's market is closed"
     );
 
-    app.handle(Event::Quotes(None));
+    app.handle(Event::Quotes(app.timeframe, None));
     assert_eq!(
         footer_cell(&mut app, 220, "▼2.99%").1.fg,
         Some(theme::FALL),
@@ -540,7 +540,7 @@ fn footer_quotes_point_their_way_and_gray_out_when_closed_or_old() {
             .contains("Keys ▴")
     );
     app.quotes_failed = false;
-    app.handle(Event::Quotes(Some(some_quotes())));
+    app.handle(Event::Quotes(app.timeframe, Some(some_quotes())));
     app.set_show_quotes(false);
     let footer = row_text(&render(&mut app, 220, 30), 29);
     assert!(!footer.contains("BTC"), "{footer}");
@@ -550,7 +550,7 @@ fn footer_quotes_point_their_way_and_gray_out_when_closed_or_old() {
 #[test]
 fn the_ticker_opens_markets_where_a_quote_opens_its_page_and_quotes_turn_off() {
     let mut app = test_app();
-    app.handle(Event::Quotes(Some(some_quotes())));
+    app.handle(Event::Quotes(app.timeframe, Some(some_quotes())));
     screen_text(&mut app);
     let ticker = find_on_screen(&mut app, "BTC 48,111.61");
     click(&mut app, ticker);
@@ -591,9 +591,9 @@ fn the_ticker_opens_markets_where_a_quote_opens_its_page_and_quotes_turn_off() {
     // News while it's open shows in it.
     let mut moved = some_quotes();
     moved[0].change = 1.5;
-    app.handle(Event::Quotes(Some(moved)));
+    app.handle(Event::Quotes(app.timeframe, Some(moved)));
     assert!(screen_text(&mut app).contains("▲1.50%  Bitcoin"));
-    app.handle(Event::Quotes(None));
+    app.handle(Event::Quotes(app.timeframe, None));
     assert!(screen_text(&mut app).contains("Markets · offline, from"));
 
     type_text(&mut app, "bitcoin");
@@ -619,6 +619,52 @@ fn the_ticker_opens_markets_where_a_quote_opens_its_page_and_quotes_turn_off() {
 }
 
 #[test]
+fn the_markets_tabs_pick_the_timeframe_of_the_changes() {
+    let mut app = test_app();
+    let label = |app: &App| market::TIMEFRAMES[app.timeframe].0;
+    app.handle(Event::Quotes(app.timeframe, Some(some_quotes())));
+    app.run_command(commands::popover_command(Popover::Markets));
+    let screen = screen_text(&mut app);
+    assert!(
+        screen.contains(" H1  H4  D1  WK  MN  QT  ST  YR  Y3  Y5  Y10 "),
+        "{screen}"
+    );
+    let week = find_on_screen(&mut app, "WK  MN");
+    click(&mut app, week);
+    assert_eq!(label(&app), "WK");
+    assert_eq!(app.servers.config["market_timeframe"], "WK");
+    assert!(
+        screen_text(&mut app).contains("Loading quotes..."),
+        "today's changes are gone"
+    );
+    app.handle(Event::Quotes(market::D1, Some(some_quotes())));
+    assert!(
+        screen_text(&mut app).contains("Loading quotes..."),
+        "today's came too late"
+    );
+    let mut quotes = some_quotes();
+    quotes[0].change = 12.5;
+    app.handle(Event::Quotes(app.timeframe, Some(quotes)));
+    assert!(screen_text(&mut app).contains("▲12.50%  Bitcoin"));
+
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(label(&app), "MN");
+    app.handle(Event::Quotes(app.timeframe, Some(some_quotes())));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    let footer = row_text(&render(&mut app, 220, 30), 29);
+    assert!(footer.contains(" MN BTC 48,111.61 ▼2.99% "), "{footer}");
+    for _ in 0..20 {
+        app.step_timeframe(false);
+    }
+    assert_eq!(label(&app), "MN", "only in the Markets popover");
+    app.run_command(commands::popover_command(Popover::Markets));
+    for _ in 0..20 {
+        press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    }
+    assert_eq!(label(&app), "H1", "it stops at the first");
+}
+
+#[test]
 fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
     let (mut app, dir) = app_in("footer-widths");
     app.branch = Some("feature/a-rather-long-branch-name-for-the-footer".into());
@@ -634,7 +680,7 @@ fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
             i as f64 - 5.5,
         ));
     }
-    app.handle(Event::Quotes(Some(quotes)));
+    app.handle(Event::Quotes(app.timeframe, Some(quotes)));
     let long = "a message far longer than any footer could ever hope to show ".repeat(6);
     for message in [None, Some("Saved."), Some(long.as_str())] {
         app.message = message.map(str::to_owned);
@@ -676,7 +722,7 @@ fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
         footer.contains(" ⎇ feature/a-rather-long-b… ↑12 ↓3"),
         "{footer}"
     );
-    for width in [180, 200] {
+    for width in [185, 200] {
         let mut seen = BTreeSet::new();
         for tick in 0..(QUOTE_TURN * market::SYMBOLS.len() as u32) {
             app.ticks = tick;

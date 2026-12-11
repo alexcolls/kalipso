@@ -14,7 +14,7 @@ use crate::changes;
 use crate::commands::Popover;
 use crate::editor::{Buffer, col_to_display, render_line};
 use crate::theme;
-use crate::ui::TabHits;
+use crate::ui::{TabHits, tab_line};
 
 /// Rows the tallest popover shows before it scrolls.
 const POPOVER_ROWS: usize = 18;
@@ -195,14 +195,16 @@ pub fn rank(items: &[String], filter: &str) -> Vec<usize> {
     scored.into_iter().map(|(_, index)| index).collect()
 }
 
-/// A footer popover: a list right above its button, or in the middle when F1 opened it. Its
-/// settings have a ✓ when `is_set`, given each row's index in `items` and its text. Returns where
-/// it is and where each row is.
+/// A footer popover: a list right above its button, or in the middle when F1 opened it, under
+/// its `tabs` if it has any, with the active one's index. Its settings have a ✓ when `is_set`,
+/// given each row's index in `items` and its text. Returns where it is, where each row is and
+/// where each tab is.
 fn draw_popover(
     frame: &mut Frame,
     modal: &Modal,
     is_set: &dyn Fn(usize, &str) -> Option<bool>,
-) -> (Rect, TabHits) {
+    tabs: Option<(&[String], usize)>,
+) -> (Rect, TabHits, TabHits) {
     let Modal::Pick {
         title,
         items,
@@ -213,10 +215,10 @@ fn draw_popover(
         ..
     } = modal
     else {
-        return (Rect::default(), TabHits::default());
+        return (Rect::default(), TabHits::default(), TabHits::default());
     };
     let screen = frame.area();
-    let rows = shown.len().clamp(1, POPOVER_ROWS) as u16;
+    let rows = shown.len().clamp(1, POPOVER_ROWS) as u16 + u16::from(tabs.is_some());
     let widest = (shown.iter().take(200))
         .map(|&index| items[index].width())
         .max()
@@ -242,12 +244,22 @@ fn draw_popover(
         );
         block = block.title_bottom(typed);
     }
-    let inner = block.inner(area);
+    let mut inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     let mut hits = Vec::new();
+    let mut tab_hits = TabHits::default();
+    if let Some((titles, active)) = tabs
+        && !inner.is_empty()
+    {
+        let (line, at) = tab_line(titles, active, Rect { height: 1, ..inner });
+        frame.render_widget(Paragraph::new(line), inner);
+        tab_hits = at;
+        inner.y += 1;
+        inner.height -= 1;
+    }
     if inner.is_empty() {
-        return (area, TabHits(hits));
+        return (area, TabHits(hits), tab_hits);
     }
     if shown.is_empty() {
         let none =
@@ -283,7 +295,7 @@ fn draw_popover(
         frame.render_widget(Paragraph::new(Line::from(line)).style(style), rect);
         hits.push((row, rect));
     }
-    (area, TabHits(hits))
+    (area, TabHits(hits), tab_hits)
 }
 
 /// Where a popup `width` by `height` opens by the button at `at`: lined up with its left edge,
@@ -325,19 +337,21 @@ pub(crate) fn popup_block(title: &str) -> Block<'static> {
 }
 
 /// Draws the popup, by the button at `anchor` that opened it, or else in the middle of the
-/// screen. Returns where it is and, for a list, where each row is.
+/// screen, with a popover's `tabs`. Returns where it is and, for a list, where each row is, and
+/// where each tab is.
 pub fn draw_modal(
     frame: &mut Frame,
     modal: &Modal,
     anchor: Option<Rect>,
     is_set: &dyn Fn(usize, &str) -> Option<bool>,
-) -> (Rect, TabHits) {
+    tabs: Option<(&[String], usize)>,
+) -> (Rect, TabHits, TabHits) {
     if let Modal::Pick {
         then: Then::Popover(_),
         ..
     } = modal
     {
-        return draw_popover(frame, modal, is_set);
+        return draw_popover(frame, modal, is_set, tabs);
     }
     let screen = frame.area();
     // Fade what's behind, so the eye goes to the popup. Popovers stay by their button and don't.
@@ -396,7 +410,7 @@ pub fn draw_modal(
     frame.render_widget(block, area);
     let mut hits = Vec::new();
     if inner.is_empty() {
-        return (area, TabHits(hits)); // Too small to show anything inside the border.
+        return (area, TabHits(hits), TabHits::default()); // Too small to show anything inside the border.
     }
     match modal {
         Modal::Confirm { .. } => {
@@ -459,5 +473,5 @@ pub fn draw_modal(
             frame.set_cursor_position((inner.x + 8 + filter.width() as u16, inner.y));
         }
     }
-    (area, TabHits(hits))
+    (area, TabHits(hits), TabHits::default())
 }

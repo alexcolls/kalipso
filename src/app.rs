@@ -157,8 +157,9 @@ pub enum Event {
         head: String,
         comparison: Option<git::Comparison>,
     },
-    /// The footer's market quotes from `market::watch`, or `None` when the request failed.
-    Quotes(Option<Vec<market::Quote>>),
+    /// The footer's market quotes from `market::watch` and the timeframe of their changes, or
+    /// `None` when the request failed.
+    Quotes(usize, Option<Vec<market::Quote>>),
     /// What Claude wrote for the editor's request with this id.
     Assist(u64, assist::Reply),
 }
@@ -456,6 +457,8 @@ pub struct App {
     /// Where the open popup is and its rows (positions in `shown`), from the last draw.
     modal_area: Rect,
     modal_hits: TabHits,
+    /// Where the open popover's tabs are, from the last draw.
+    modal_tabs: TabHits,
     /// The button the open popup came from, clicked or pressed by its key, for the popup to
     /// open by it, as do any it leads to. `None` centers it.
     anchor: Option<Rect>,
@@ -476,6 +479,8 @@ pub struct App {
     quotes_failed: bool,
     /// Whether the footer shows the quotes, and they are fetched.
     show_quotes: bool,
+    /// The quotes' timeframe, an index into `market::TIMEFRAMES`: the Markets popover's tabs.
+    timeframe: usize,
     /// Where the mouse is over a footer item, to light it up.
     hover: Option<(u16, u16)>,
     /// Ctrl+K's popover, and where it was last drawn.
@@ -551,6 +556,7 @@ impl App {
             footer: Vec::new(),
             modal_area: Rect::default(),
             modal_hits: TabHits::default(),
+            modal_tabs: TabHits::default(),
             anchor: None,
             previewing: false,
             session: Value::Null,
@@ -561,6 +567,7 @@ impl App {
             quotes_at: None,
             quotes_failed: false,
             show_quotes: true,
+            timeframe: market::D1,
             hover: None,
             ask: None,
             ask_area: Rect::default(),
@@ -591,9 +598,14 @@ impl App {
         self.ai_complete = config["ai_complete"].as_bool().unwrap_or(false);
         let auto_update = config["auto_update"].as_bool().unwrap_or(true);
         let show_quotes = config["market_quotes"].as_bool().unwrap_or(true);
+        let timeframe = (market::TIMEFRAMES.iter())
+            .position(|(label, ..)| config["market_timeframe"] == *label)
+            .unwrap_or(market::D1);
         let theme = config["theme"].as_str().map(str::to_owned);
         self.set_auto_update(auto_update);
         self.set_show_quotes(show_quotes);
+        self.timeframe = timeframe;
+        market::TIMEFRAME.store(timeframe, std::sync::atomic::Ordering::Relaxed);
         if let Some(name) = theme {
             self.set_theme(&name);
         }
@@ -610,6 +622,23 @@ impl App {
     fn set_show_quotes(&mut self, on: bool) {
         self.show_quotes = on;
         market::ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The Markets popover's tab `timeframe`: fetches its quotes now, and saves it. The quotes
+    /// shown until they come are gone, as their changes are for the last one.
+    fn change_timeframe(&mut self, timeframe: usize) {
+        if timeframe == self.timeframe || timeframe >= market::TIMEFRAMES.len() {
+            return;
+        }
+        self.timeframe = timeframe;
+        market::TIMEFRAME.store(timeframe, std::sync::atomic::Ordering::Relaxed);
+        market::refresh();
+        self.quotes.clear();
+        self.quotes_at = None;
+        self.quotes_failed = false;
+        self.refresh_markets();
+        let label = market::TIMEFRAMES[timeframe].0;
+        self.save_setting("market_timeframe", json!(label));
     }
 
     fn set_auto_update(&mut self, on: bool) {
@@ -2654,30 +2683,16 @@ impl App {
                 // The popover counts the seconds Claude takes.
                 self.needs_draw |= self.ask.as_ref().is_some_and(|ask| ask.busy.is_some());
             }
-            Event::Quotes(quotes) => {
+            // Those of a timeframe left before they came are dropped.
+            Event::Quotes(timeframe, quotes) if timeframe == self.timeframe => {
                 self.quotes_failed = quotes.is_none();
                 if let Some(quotes) = quotes {
                     self.quotes = quotes;
                     self.quotes_at = Some(Instant::now());
                 }
-                let (title, rows) = (self.markets_title(), self.markets_rows());
-                if let Some(Modal::Pick {
-                    then: Then::Popover(Popover::Markets),
-                    title: open_title,
-                    items,
-                    filter,
-                    shown,
-                    selected,
-                    ..
-                }) = &mut self.modal
-                {
-                    *open_title = title;
-                    *shown = rank(&rows, filter);
-                    *items = rows;
-                    *selected = (*selected).min(shown.len().saturating_sub(1));
-                }
-                self.needs_draw = true;
+                self.refresh_markets();
             }
+            Event::Quotes(..) => {}
             Event::Git(snapshot) => self.on_git(snapshot),
             Event::Branch(branch, upstream) => {
                 self.needs_draw |= branch != self.branch || upstream != self.upstream;
@@ -3241,6 +3256,9 @@ impl App {
                     KeyCode::Esc => return self.close_modal(),
                     KeyCode::Enter => return self.choose(),
                     KeyCode::Tab => return self.toggle_skill(),
+                    KeyCode::Left | KeyCode::Right => {
+                        return self.step_timeframe(key.code == KeyCode::Right);
+                    }
                     KeyCode::Up => *selected = selected.saturating_sub(1),
                     KeyCode::Down => *selected = (*selected + 1).min(last),
                     KeyCode::PageUp => *selected = selected.saturating_sub(10),
@@ -3262,6 +3280,23 @@ impl App {
                     _ => {}
                 }
                 self.preview();
+            }
+        }
+    }
+
+    /// ← or → in the Markets popover: the timeframe before or after, if there is one.
+    fn step_timeframe(&mut self, later: bool) {
+        if let Some(Modal::Pick {
+            then: Then::Popover(Popover::Markets),
+            ..
+        }) = self.modal
+        {
+            let timeframe = match later {
+                true => Some(self.timeframe + 1),
+                false => self.timeframe.checked_sub(1),
+            };
+            if let Some(timeframe) = timeframe {
+                self.change_timeframe(timeframe);
             }
         }
     }
@@ -3312,6 +3347,7 @@ impl App {
     fn on_modal_mouse(&mut self, mouse: MouseEvent) {
         let anchored = self.anchor;
         let row = self.modal_hits.at(mouse.column, mouse.row);
+        let tab = self.modal_tabs.at(mouse.column, mouse.row);
         let inside = (self.modal_area).contains(Position::new(mouse.column, mouse.row));
         // The ✓ column, inside the border.
         let on_check = mouse.column <= self.modal_area.x + 2;
@@ -3344,6 +3380,9 @@ impl App {
             MouseEventKind::ScrollDown if inside => *selected = (*selected + 1).min(last),
             MouseEventKind::Down(MouseButton::Left) => {
                 self.needs_draw = true;
+                if let Some(tab) = tab {
+                    return self.change_timeframe(tab);
+                }
                 if let Some(row) = row {
                     *selected = row;
                     if open == Some(Popover::Skills) && on_check {
@@ -3893,14 +3932,23 @@ impl App {
         self.draw_selection(frame);
         self.draw_footer(frame, self.areas.status);
         if let Some(modal) = &self.modal {
-            (self.modal_area, self.modal_hits) =
-                draw_modal(frame, modal, self.anchor, &|index, item| match modal {
-                    Modal::Pick {
-                        then: Then::Popover(Popover::Skills),
-                        ..
-                    } => self.skills.mark(index),
-                    _ => self.is_set(item),
-                });
+            let timeframes = market::TIMEFRAMES.map(|(label, ..)| label.to_owned());
+            let tabs = match modal {
+                Modal::Pick {
+                    then: Then::Popover(Popover::Markets),
+                    ..
+                } => Some((&timeframes[..], self.timeframe)),
+                _ => None,
+            };
+            let is_set = |index, item: &str| match modal {
+                Modal::Pick {
+                    then: Then::Popover(Popover::Skills),
+                    ..
+                } => self.skills.mark(index),
+                _ => self.is_set(item),
+            };
+            (self.modal_area, self.modal_hits, self.modal_tabs) =
+                draw_modal(frame, modal, self.anchor, &is_set, tabs);
         }
     }
 
@@ -4084,6 +4132,8 @@ impl App {
             };
         }
         let stale = (self.quotes_at).is_some_and(|at| at.elapsed() > QUOTES_STALE);
+        let timeframe = Span::styled(format!(" {}", market::TIMEFRAMES[self.timeframe].0), muted);
+        let width = width.saturating_sub(timeframe.width());
         let quotes: Vec<[Span<'static>; 3]> = (self.quotes.iter())
             .map(|quote| {
                 let price = if stale || !quote.open {
@@ -4120,7 +4170,31 @@ impl App {
             }
             line.extend(quote);
         }
+        if !line.is_empty() {
+            line.insert(0, timeframe);
+        }
         Line::from(line)
+    }
+
+    /// Rebuilds the open Markets popover's title and rows, keeping what was typed.
+    fn refresh_markets(&mut self) {
+        let (title, rows) = (self.markets_title(), self.markets_rows());
+        if let Some(Modal::Pick {
+            then: Then::Popover(Popover::Markets),
+            title: open_title,
+            items,
+            filter,
+            shown,
+            selected,
+            ..
+        }) = &mut self.modal
+        {
+            *open_title = title;
+            *shown = rank(&rows, filter);
+            *items = rows;
+            *selected = (*selected).min(shown.len().saturating_sub(1));
+        }
+        self.needs_draw = true;
     }
 
     /// The Markets popover's title: how old the quotes are.
@@ -4148,10 +4222,14 @@ impl App {
             .map(|quote| quote.label.len() + 1)
             .max()
             .unwrap_or(0);
+        let change_width = (self.quotes.iter())
+            .map(|quote| quote.change_text().chars().count() + 1)
+            .max()
+            .unwrap_or(0);
         let mut rows: Vec<String> = (self.quotes.iter())
             .map(|quote| {
                 format!(
-                    "{:<label_width$}{:>price_width$}  {:<7} {}{}",
+                    "{:<label_width$}{:>price_width$}  {:<change_width$} {}{}",
                     quote.label,
                     quote.price_text(),
                     quote.change_text(),
