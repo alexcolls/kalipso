@@ -16,8 +16,25 @@ use serde_json::{Value, json};
 
 use crate::git;
 
-/// Writes the commit messages and pull requests: fast, and good at short text.
+/// Writes the commit messages, pull requests and the editor's answers: fast, and good at short
+/// text.
 pub(crate) const MODEL: &str = "claude-sonnet-5-5";
+/// How Claude runs whenever Kalipso asks it for text: no tools, no session saved, and none of
+/// the project's settings, MCP servers or the user's hooks, whose output would land in what it
+/// reads and slow every request.
+pub(crate) const HEADLESS: [&str; 11] = [
+    "-p",
+    "--model",
+    MODEL,
+    "--tools",
+    "",
+    "--no-session-persistence",
+    "--setting-sources",
+    "user",
+    "--strict-mcp-config",
+    "--settings",
+    r#"{"disableAllHooks":true}"#,
+];
 /// Characters of diff Claude gets to read. Past this it gets the summary and a cut diff.
 const MAX_DIFF: usize = 150_000;
 
@@ -396,22 +413,9 @@ pub(crate) fn ask_claude(
         return Err("Tests never ask the real Claude".to_owned());
     }
     let schema = schema.to_string();
-    let args = [
-        "-p",
-        "--model",
-        MODEL,
-        "--tools",
-        "",
-        "--output-format",
-        "json",
-        "--json-schema",
-        &schema,
-        "--no-session-persistence",
-        "--setting-sources",
-        "user",
-        "--strict-mcp-config",
-    ];
-    match run("claude", root, &[&args[..], extra].concat(), Some(prompt)) {
+    let format = ["--output-format", "json", "--json-schema", &schema];
+    let args = [&HEADLESS[..], &format, extra].concat();
+    match run("claude", root, &args, Some(prompt)) {
         Ok(out) => parse_reply(&out),
         // It reports errors, such as being signed out, as JSON too.
         Err(err) => Err(err

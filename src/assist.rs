@@ -390,22 +390,14 @@ fn stream_answer(
         return Err("Tests never ask the real Claude".to_owned());
     }
     let mut child = changes::command("claude", root)
+        .args(changes::HEADLESS)
         .args([
-            "-p",
-            "--model",
-            changes::MODEL,
             "--effort",
             EFFORT,
-            "--tools",
-            "",
             "--output-format",
             "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--no-session-persistence",
-            "--setting-sources",
-            "user",
-            "--strict-mcp-config",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
