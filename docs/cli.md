@@ -212,6 +212,30 @@ VS Code-style.
 | F12 / Shift+F12 | Go to definition / back ([language servers](language-servers.md)) |
 | F8 | Next problem |
 | Alt+K | Mention the file in Claude's prompt, as `@path`, with `#L5-10` for the selected lines |
+| Ctrl+K | Ask Claude about the file or the selection, or have it edit them (below) |
+
+### Ask Claude in the editor
+
+Ctrl+K opens a small popover by the cursor, about the selection (or the cursor's line). Type a
+question and press Enter: the answer streams in, and follow-up questions keep the thread. In views,
+such as a diff, you can ask but not edit.
+
+- **Tab** switches between **Ask** and **Edit**. In Edit mode Claude rewrites the selection, or
+  writes code at the cursor, as you describe. The change lands in the file as one step, selected:
+  Ctrl+Z undoes it, and nothing is saved until you press Ctrl+S.
+- On a line with a language-server problem and no selection, the popover opens in Edit mode with
+  `Fix: <the problem>` typed. Press Enter to have Claude fix that line.
+- **Alt+K** carries the thread on in a new Claude Code tab, where Claude can read other files and
+  run tools.
+- **Esc** closes the popover and stops Claude if it's still writing.
+
+**Suggestions as you type** are off by default. Turn them on with "Suggest code as you type" in
+the footer's Claude popover. After a pause at the end of a line, Claude's suggestion shows dim after
+the cursor. Tab takes it, and Esc or any other key puts it away.
+
+All of these run `claude -p` with Sonnet 5.5, at low effort, with no tools or project settings, and
+save nothing. They use your Claude plan like any other prompt. Suggestions ask after every pause in
+your typing, so they use it most, and each can take a few seconds.
 
 Ctrl+V pastes what you copied in kalipso-cli; use your terminal's paste (usually Ctrl+Shift+V, or
 Cmd+V on macOS) for text from other programs.

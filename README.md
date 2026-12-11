@@ -68,6 +68,7 @@ say yes, so there's nothing to run again.
 - **Claude sees the editor**: the open file and selection, Alt+K to mention them, and its edits shown as diffs you accept with Ctrl+S.
 - **Git next to your files**, like VS Code's Source Control: a Changes tab with every changed file and its diff, and a History tab with the branch graph and every commit. Compare any two branches, cherry-pick, and let Claude write Conventional Commits and pull requests (with no AI attribution) or review your changes.
 - **Editor** with undo/redo, find, go to line, git change gutter, and fuzzy file and text search. Files Claude changes reload by themselves.
+- **Claude in the editor**: Ctrl+K asks about the selection in a popover by the cursor, or has Claude rewrite it, or fix the problem on the line. Alt+K carries the thread on in a Claude Code tab. Optional suggestions as you type, taken with Tab.
 - **Language servers** for Rust, Python, TypeScript, Go and C/C++: diagnostics and go to definition, started only with your consent.
 - **Updates itself**: it checks for a release every hour, asks, installs it, and reopens in the same folder with Claude's conversation intact.
 
