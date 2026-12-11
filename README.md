@@ -1,75 +1,184 @@
 <div align="center">
 
-<img src="docs/logo.svg" width="128" alt="Kalipso logo">
+<img src="docs/logo.svg" width="112" alt="Kalipso logo">
 
 # >_ Kalipso
 
-**Agentic open-source IDE for the terminal, built with WezTerm and Ratatui. Alternative to Cursor and VS Code, with Claude Code, Codex and Gravity CLI.**
+**Agentic open-source IDE for the terminal, built with WezTerm and Ratatui. Alternative to Cursor and VS Code, with Claude Code, Codex and Antigravity CLI.**
+
+Files, editor, git and Claude Code side by side in one keyboard-driven window, with eleven more
+coding agents a tab away.
 
 [![CI](https://github.com/alexcolls/kalipso/actions/workflows/ci.yml/badge.svg)](https://github.com/alexcolls/kalipso/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/alexcolls/kalipso)](https://github.com/alexcolls/kalipso/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+[Install](#install) ·
+[Keys](#keys-to-know) ·
+[Features](#features) ·
 [Documentation](https://alexcolls.github.io/kalipso/) ·
-[Installation](docs/installation.md) ·
 [Releases](https://github.com/alexcolls/kalipso/releases)
 
 </div>
 
-Kalipso is two separate programs that work well together:
+![kalipso-cli with the Files tree on the left, src/claude.rs open in the editor with twelve lines selected, and Claude Code on the right, whose prompt shows those twelve selected lines](docs/screenshot.png)
 
-| | **Kalipso** | **kalipso-cli** |
+<sub>kalipso-cli on its own repository, in the Kalipso window's default theme. Claude Code sees the
+lines selected in the editor.</sub>
+
+## Why Kalipso
+
+- **The agent is a pane, not a plugin.** Claude Code runs as itself, with your settings, permission
+  mode, slash commands, MCP servers and skills. It also connects to the editor as its IDE: it sees
+  the open file and selection, and shows its edits as diffs you accept with Ctrl+S.
+- **Any agent, side by side.** Codex, Antigravity CLI, OpenCode, Copilot CLI, Aider and six more run
+  in tabs next to Claude and plain terminals, and pick up their last session when Kalipso reopens.
+- **Git that writes its own commits.** Claude groups your changes into Conventional Commits and
+  writes pull requests, with no AI attribution, and your own git makes them, hooks included.
+- **Just a terminal program.** One Rust binary that runs in any terminal, tmux included. No Kalipso
+  account and no telemetry: the only requests it makes itself are an hourly release check on GitHub and the
+  footer's market quotes, and both turn off.
+
+## Install
+
+Kalipso is two programs that work well together:
+
+| | **Kalipso** (desktop) | **kalipso-cli** (terminal IDE) |
 |---|---|---|
-| **What** | Desktop terminal: [WezTerm](https://wezterm.org) with [a curated config](https://github.com/alexcolls/wezterm-config), ten live-switchable themes and FiraCode Nerd Font | VS Code/Cursor-style IDE that runs entirely in a terminal |
-| **Includes** | Nothing else to install | Project files, git changes and history, an editor, language servers, and Claude Code |
-| **AI** | n/a | [Claude Code](https://claude.com/claude-code) (Opus 5.5 at xhigh effort), [Codex](https://github.com/openai/codex), Antigravity CLI, OpenCode, Copilot CLI, Aider, Qwen Code, Cursor CLI, Amp, Crush, Goose and Droid, next to plain terminals |
-| **Platforms** | Linux x86_64, Apple silicon macOS, Windows x86_64 | Linux x86_64, Apple silicon macOS, Windows via WSL |
+| **What** | [WezTerm](https://wezterm.org) with [a curated config](https://github.com/alexcolls/wezterm-config), ten live-switchable themes and FiraCode Nerd Font. On Linux and macOS it opens kalipso-cli in the folder you start it from | The IDE itself, in any terminal: files, git, editor, language servers, Claude Code and other coding agents |
+| **Linux x86_64** | Tested | Tested |
+| **Apple silicon macOS** | Not run by hand yet | Test suite passes, not run by hand yet |
+| **Windows x86_64** | Not run by hand yet | Through WSL |
 
-```
-┌ 1 Files ┬ 2 Editor ────────┬ 3 Claude ───┐
-│         │                  │             │
-│         │                  │ > _         │
-│         │                  │             │
-└─────────┴──────────────────┴─────────────┘
-```
-
-## Quick start
-
-**Kalipso (desktop)**
+**Kalipso, with kalipso-cli included** (Linux and macOS):
 
 ```sh
-# Linux x86_64, Apple silicon macOS
 curl -fsSL https://raw.githubusercontent.com/alexcolls/kalipso/main/install.sh | sh
 ```
 
+**Kalipso on Windows**, in PowerShell:
+
 ```powershell
-# Windows x86_64, PowerShell
 irm https://raw.githubusercontent.com/alexcolls/kalipso/main/install.ps1 | iex
 ```
 
-On Linux and macOS, `install.sh` installs kalipso-cli too, and the Kalipso window opens it.
-
-**kalipso-cli (terminal IDE), on its own**
+**kalipso-cli on its own**, for the terminal you already use:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/alexcolls/kalipso/main/install-cli.sh | sh
 kalipso-cli path/to/project
 ```
 
-Press **Ctrl+Q** to quit, **Alt+3** for Claude, and `!` in Claude to run a shell command. Without
-Claude Code, the Claude pane offers Anthropic's installer. New releases install themselves once you
-say yes, so there's nothing to run again.
+Open Kalipso from your applications menu, or run `kalipso [folder]` or `kalipso-cli [folder]`. If
+Claude Code isn't installed, the Claude pane offers Anthropic's installer. You then log in with your
+Claude plan or an API key, which Kalipso never sees. New releases install themselves once you say
+yes, so there's nothing to run again.
 
-## Highlights
+Also useful: `git` for the Git tabs, the [GitHub CLI](https://cli.github.com/) (`gh`) for pull
+requests, and [language servers](docs/language-servers.md) for go to definition. To build from
+source you need Rust 1.89 or newer. See [Installation](docs/installation.md) for manual installs,
+updates and uninstalling.
 
-- **Three panes** with tabs: files, editor and Claude, driven by Alt keys and the mouse. F1 lists every command with its keys, and the footer's buttons open popovers with their commands and settings (keys, Claude's model and effort, every coding agent's skills, git, layout, theme, project stats), next to live market quotes and the project's branch and state.
-- **Ten themes and an accent color**, the Kalipso window's own, that work in any terminal that takes color changes.
-- **Claude Code on the right**, started as Opus 5.5 at xhigh effort, in tabs. `!` runs shell commands, and everything else is Claude Code's own.
-- **Claude sees the editor**: the open file and selection, Alt+K to mention them, and its edits shown as diffs you accept with Ctrl+S.
-- **Git next to your files**, like VS Code's Source Control: a Changes tab with every changed file and its diff, and a History tab with the branch graph and every commit. Compare any two branches, cherry-pick, and let Claude write Conventional Commits and pull requests (with no AI attribution) or review your changes.
-- **Editor** with undo/redo, find, go to line, git change gutter, and fuzzy file and text search. Files Claude changes reload by themselves.
-- **Language servers** for Rust, Python, TypeScript, Go and C/C++: diagnostics and go to definition, started only with your consent.
-- **Updates itself**: it checks for a release every hour, asks, installs it, and reopens in the same folder with Claude's conversation intact.
+## Keys to know
+
+| Key | Action |
+|---|---|
+| Alt+1 / Alt+2 / Alt+3 | Focus Files / Editor / Claude |
+| Alt+← / Alt+→ | Move between the panes |
+| Ctrl+P | Find a file by name |
+| Alt+F | Search the project's text |
+| F1 | Every command, with its keys |
+| Alt+T / Alt+W | New tab / close it. In the Claude pane, the new tab asks what to run |
+| Alt+K | Mention the open file and its selected lines in Claude's prompt |
+| Alt+Z | Zoom the focused pane |
+| Ctrl+B | Hide or show the Files pane |
+| `!` in Claude | Run a shell command |
+| Ctrl+Q | Quit |
+
+Ctrl+P, Alt+F and Ctrl+B work everywhere but the Claude pane, where those keys are Claude Code's.
+The mouse works too: click to focus, drag a border to resize, and click the footer's buttons. Every
+key is in [Using kalipso-cli](docs/cli.md#global-keys). If Alt keys don't arrive, see
+[Troubleshooting](docs/troubleshooting.md).
+
+## Features
+
+### Claude Code, wired into the editor
+
+- Starts as Opus 5.5 at xhigh effort, in as many tabs as you like. The **Claude** popover changes
+  the model and effort new tabs start with, and `/model` and `/effort` change one session.
+- Kalipso is Claude's IDE (`/ide` shows it). Claude sees the open file and selection, and Alt+K
+  mentions them as `@path#L5-10`.
+- Claude's edits can open as `(proposed)` diff tabs: Ctrl+S accepts one, Alt+W rejects it, and you
+  can edit it first.
+- Ctrl+K in the editor asks about the selection in a popover by the cursor, has Claude rewrite it,
+  or fixes the problem on the line. Alt+K carries the thread on in a Claude Code tab, and optional
+  suggestions as you type are taken with Tab.
+- Files Claude changes reload in the editor by themselves.
+- After an update, Claude carries on with the conversation it had open.
+
+### Every coding agent, a tab each
+
+Alt+T in the right pane asks what to run in the new tab:
+
+| Key | Program | Key | Program |
+|---|---|---|---|
+| 1 | Terminal (your login shell) | 7 | Aider |
+| 2 | [Claude Code](https://claude.com/claude-code) | 8 | Qwen Code |
+| 3 | [Codex](https://github.com/openai/codex) | 9 | Cursor CLI |
+| 4 | Antigravity CLI | a | Amp |
+| 5 | OpenCode | b | Crush |
+| 6 | Copilot CLI | c | Goose |
+| | | d | Droid |
+
+A missing program shows its official installer behind an **Install** button, and runs it only when
+you click it or type `y`. The **Skills** popover lists every agent's skills, types a skill's call
+(`/name`, `$name`, `@name`…) into the right tab, and turns skills on or off in each agent's own
+settings.
+
+### Git, like VS Code's Source Control
+
+![The History tab zoomed to the full window, showing every branch as a colored graph, with remote branch names, commit messages, authors and ages](docs/history.png)
+
+- **Changes** lists merge conflicts, staged and changed files with their line counts. Enter shows a
+  diff.
+- **History** draws every branch, remote branch and tag as a colored graph, where you check out,
+  branch, tag, cherry-pick, revert, reset and find commits.
+- **Compare** two branches as a pull request would show them, then cherry-pick commits or take files
+  across.
+- `c` has Claude write [Conventional Commits](https://www.conventionalcommits.org/), one per feature,
+  fix or refactor, with no `Co-Authored-By` lines or mentions of AI. You check them, and `y` makes
+  them with your own identity and hooks.
+- `P` writes a pull request and opens it with `gh`. `r` opens a Claude tab that reviews the changes,
+  a commit or two branches.
+
+### An editor that keeps up
+
+- Undo and redo, find, go to line, Shift selection and the clipboard, as in VS Code.
+- A gutter that marks lines added, changed and deleted since git's HEAD.
+- A fuzzy file finder, and project search that skips gitignored and private files.
+- [Language servers](docs/language-servers.md) for Rust, Python, TypeScript and JavaScript, Go and
+  C/C++: F12 goes to a definition and F8 to the next problem. Each asks before it starts, because it
+  runs the project's code.
+
+### A footer with everything else
+
+- Buttons whose popovers hold commands and settings: **Keys**, **Claude**, **Skills**, **Git**,
+  **Layout**, **Theme** and **Stats** (lines by language, TODOs, contributors, branches…).
+- Ten themes and six accent colors, previewed as you move over them. They color Claude Code and
+  shells too.
+- Live market quotes: stock indices, the US 10-year yield, gold, oil, crypto and currencies. A click lists them
+  all, and they turn off from there.
+- The branch, how far it is ahead of and behind its upstream, and how many files have changed.
+
+### It updates itself
+
+Kalipso checks for a release every hour. Once you've paused with nothing unsaved, it asks, installs
+it and reopens in the same folder, with Claude's conversation intact.
+
+## Not built yet
+
+Completion, hover and rename from language servers, editor splits, multi-cursor, a settings UI,
+mouse forwarding to the Claude pane, and a Vim mode.
 
 ## Documentation
 
@@ -86,30 +195,29 @@ Browse it at **<https://alexcolls.github.io/kalipso/>**, or read the Markdown in
 
 ## Security
 
-The Claude pane is Claude Code, with your own settings and permission mode. Its permissions are the
-security boundary: kalipso-cli adds no sandbox around it. Claude reaches the editor on a local port,
-with a token in `~/.claude/ide` that only your user can read. Language servers run project code, so each
-one asks before it starts. Git never runs programs a repository's own config names, such as filters,
-diff drivers or signature checks, so opening a folder you don't trust runs none of its code.
-
-kalipso-cli asks github.com for the latest release once an hour. It installs one only when you say
-yes, with the installer from this repository's `main` branch, which checks each release archive
-against its published SHA-256.
-
-## Status
-
-Linux is the tested platform. macOS passes the test suite but hasn't been run by hand; Windows isn't
-tested by hand either. See [Kalipso desktop](docs/desktop.md#whats-been-tried).
+- **Claude Code's permissions are the boundary.** The Claude pane is Claude Code with your own
+  settings and permission mode, and kalipso-cli adds no sandbox around it.
+- **The editor link stays on your machine.** Claude reaches the editor on a local port, with a token
+  in `~/.claude/ide` that only your user can read.
+- **Opening a folder runs none of its code.** Language servers run project code, so each one asks
+  before it starts. Git never runs programs a repository's own config names, such as filters, diff
+  drivers or signature checks.
+- **Updates are checked before they install.** kalipso-cli asks github.com for the latest release
+  once an hour, and installs one only when you say yes, with the installer from this repository's
+  `main` branch. That installer checks each release archive against its published SHA-256.
 
 ## Contributing
 
+Issues and pull requests are welcome.
+
 ```sh
-tests/run.sh        # unit, integration, installer and e2e tests, offline
-tests/e2e/e2e.sh    # just the e2e: drives the real binary in tmux, with a fake claude and language server
+git clone https://github.com/alexcolls/kalipso && cd kalipso
+cargo run --release -- path/to/project   # run it from source
+tests/run.sh                             # unit, integration, e2e (tmux) and installer tests
 ```
 
-CI also runs `cargo fmt --check`, `cargo clippy` and the installer tests. See
-[Development](docs/development.md).
+None of the tests starts a real Claude session. CI also runs `cargo fmt --check` and
+`cargo clippy`. See [Development](docs/development.md) for the code layout and releases.
 
 ## License
 

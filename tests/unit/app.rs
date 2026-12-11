@@ -95,12 +95,31 @@ fn test_app() -> App {
 }
 
 fn app_in(name: &str) -> (App, PathBuf) {
+    let (app, dir, _events) = app_with_events(name);
+    (app, dir)
+}
+
+/// An app in a fresh folder, with the events its background work sends.
+fn app_with_events(name: &str) -> (App, PathBuf, mpsc::Receiver<Event>) {
     let dir = std::env::temp_dir().join(format!("kalipso-app-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let dir = dir.canonicalize().unwrap();
-    let (tx, _rx) = mpsc::sync_channel(8);
-    (App::new(dir.clone(), tx), dir)
+    let (tx, rx) = mpsc::sync_channel(8);
+    (App::new(dir.clone(), tx), dir, rx)
+}
+
+/// Handles the app's events until a copy in the Files tab finishes.
+fn wait_for_copy(app: &mut App, events: &mpsc::Receiver<Event>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Ok(event) = events.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        let copied = matches!(event, Event::Copied { .. });
+        app.handle(event);
+        if copied {
+            return;
+        }
+    }
+    panic!("the copy didn't finish");
 }
 
 fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
@@ -171,6 +190,9 @@ fn rename_moves_the_open_buffer_and_delete_needs_confirmation() {
     );
 
     type_text(&mut app, "d");
+    assert!(
+        matches!(&app.modal, Some(Modal::Confirm { title, .. }) if title == "Move new.txt to the Trash?")
+    );
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     assert!(
@@ -294,9 +316,15 @@ fn find_on_screen(app: &mut App, text: &str) -> (u16, u16) {
     panic!("{text} isn't on the screen:\n{}", all.join("\n"));
 }
 
-fn click(app: &mut App, (column, row): (u16, u16)) {
+/// A press and a release, as a terminal sends a click.
+fn click(app: &mut App, at: (u16, u16)) {
+    mouse(app, MouseEventKind::Down(MouseButton::Left), at);
+    mouse(app, MouseEventKind::Up(MouseButton::Left), at);
+}
+
+fn mouse(app: &mut App, kind: MouseEventKind, (column, row): (u16, u16)) {
     app.handle(Event::Input(TermEvent::Mouse(MouseEvent {
-        kind: MouseEventKind::Down(MouseButton::Left),
+        kind,
         column,
         row,
         modifiers: KeyModifiers::NONE,
@@ -2415,4 +2443,238 @@ fn click_focuses_the_pane_under_the_mouse() {
         modifiers: KeyModifiers::NONE,
     })));
     assert_eq!(app.focus, Focus::Claude);
+}
+
+#[test]
+fn a_right_click_opens_the_files_menu_whose_rows_act_on_that_row() {
+    let (mut app, dir) = app_in("file-menu");
+    fs::write(dir.join("old.txt"), "").unwrap();
+    app.files.refresh();
+    let at = find_on_screen(&mut app, "old.txt");
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Right), at);
+    assert_eq!(popover_open(&app), Some(Popover::Files));
+    let by_click = Some(Rect::new(at.0, at.1, 1, 1));
+    assert!(matches!(&app.modal, Some(Modal::Pick { anchor, .. }) if *anchor == by_click));
+    let menu = screen_text(&mut app);
+    let row = |name| file_menu_row(commands::named(name).unwrap());
+    assert!(menu.contains(&row("Files: move to the Trash")) && menu.contains("old.txt"));
+    type_text(&mut app, "rename");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(matches!(&app.modal, Some(Modal::Input { title, .. }) if title == "Rename old.txt to"));
+    type_text(&mut app, "new.txt");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(dir.join("new.txt").is_file() && !dir.join("old.txt").exists());
+
+    mouse(
+        &mut app,
+        MouseEventKind::Down(MouseButton::Right),
+        (at.0, at.1 + 4),
+    );
+    let menu = screen_text(&mut app);
+    assert!(
+        menu.contains(&row("Files: new file")) && !menu.contains(&row("Files: rename")),
+        "below the rows, the menu is for the project root"
+    );
+    let file = find_on_screen(&mut app, "new.txt");
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Right), file);
+    assert!(
+        screen_text(&mut app).contains(&row("Files: rename")),
+        "a right-click outside the menu opens one there"
+    );
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.modal.is_none());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn copy_cut_paste_and_duplicate_and_open_files_follow_a_move() {
+    let (mut app, dir, events) = app_with_events("file-clipboard");
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("a.txt"), "a").unwrap();
+    app.files.refresh();
+    app.open_file(&dir.join("a.txt"));
+    app.set_focus(Focus::Files);
+    let ctrl = |app: &mut App, c| press(app, KeyCode::Char(c), KeyModifiers::CONTROL);
+
+    app.files.reveal(&dir.join("a.txt"));
+    ctrl(&mut app, 'c');
+    ctrl(&mut app, 'v');
+    wait_for_copy(&mut app, &events);
+    assert_eq!(fs::read_to_string(dir.join("a copy.txt")).unwrap(), "a");
+    assert_eq!(
+        app.files.rows[app.files.selected].name, "a copy.txt",
+        "the tree shows the copy"
+    );
+
+    app.files.reveal(&dir.join("a.txt"));
+    ctrl(&mut app, 'x');
+    press(&mut app, KeyCode::Home, KeyModifiers::NONE);
+    ctrl(&mut app, 'v');
+    assert!(dir.join("sub/a.txt").is_file() && !dir.join("a.txt").exists());
+    assert_eq!(
+        app.editor.docs[0].path.as_deref(),
+        Some(dir.join("sub/a.txt").as_path())
+    );
+    assert!(app.files.clip.is_empty(), "what was cut is pasted once");
+
+    type_text(&mut app, "D");
+    wait_for_copy(&mut app, &events);
+    assert!(dir.join("sub/a copy.txt").is_file());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn dragging_a_file_onto_a_folder_asks_then_moves_it() {
+    let (mut app, dir) = app_in("file-drag");
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("a.txt"), "").unwrap();
+    app.files.refresh();
+    let file = find_on_screen(&mut app, "a.txt");
+    let folder = find_on_screen(&mut app, "sub");
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), file);
+    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), folder);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), folder);
+    assert!(
+        matches!(&app.modal, Some(Modal::Confirm { title, .. }) if title == "Move a.txt into sub/?")
+    );
+    type_text(&mut app, "y");
+    assert!(dir.join("sub/a.txt").is_file() && !dir.join("a.txt").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_files_tab_has_buttons_and_a_click_below_the_rows_makes_new_files_at_the_root() {
+    let (mut app, dir) = app_in("file-buttons");
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/inner.txt"), "").unwrap();
+    app.files.reveal(&dir.join("sub/inner.txt"));
+    let button = find_on_screen(&mut app, " File ");
+    click(&mut app, button);
+    assert!(matches!(&app.modal, Some(Modal::Input { title, .. }) if title == "New file in sub/"));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    let inner = find_on_screen(&mut app, "inner.txt");
+    click(&mut app, (inner.0, inner.1 + 3));
+    type_text(&mut app, "n");
+    type_text(&mut app, "top.txt");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(dir.join("top.txt").is_file());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The app with `a.rs` open in the editor, holding `text`.
+fn app_editing(name: &str, text: &str) -> (App, PathBuf) {
+    let (mut app, dir) = app_in(name);
+    let path = dir.join("a.rs");
+    fs::write(&path, text).unwrap();
+    app.open_file(&path);
+    (app, dir)
+}
+
+#[test]
+fn ctrl_k_asks_about_the_selection_and_esc_puts_it_away() {
+    let (mut app, dir) = app_editing("ask", "fn main() {\n    let x = 1;\n}\n");
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut app, KeyCode::End, KeyModifiers::SHIFT);
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    let ask = app.ask.as_ref().expect("the popover opens");
+    assert_eq!(ask.mode, Mode::Ask);
+    assert_eq!(ask.place, "a.rs:2");
+    assert!(screen_text(&mut app).contains("Ask Claude · a.rs:2"));
+
+    // Typing goes to the popover, not the file.
+    type_text(&mut app, "why?");
+    assert_eq!(app.ask.as_ref().unwrap().input.text(), "why?");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let ask = app.ask.as_ref().unwrap();
+    let (id, _) = ask.busy.expect("asking");
+    assert_eq!(ask.turns[0].question, "why?");
+
+    // The answer streams in, and a stale request's is dropped.
+    app.handle(Event::Assist(id, assist::Reply::Chunk("Because ".into())));
+    app.handle(Event::Assist(id + 99, assist::Reply::Chunk("nope".into())));
+    app.handle(Event::Assist(id, assist::Reply::Chunk("x is one.".into())));
+    assert_eq!(
+        app.ask.as_ref().unwrap().turns[0].answer,
+        "Because x is one."
+    );
+    app.handle(Event::Assist(id, assist::Reply::Done(Ok("x is 1.".into()))));
+    let ask = app.ask.as_ref().unwrap();
+    assert!(ask.busy.is_none());
+    assert_eq!(ask.turns[0].answer, "x is 1.");
+    assert!(screen_text(&mut app).contains("x is 1."));
+
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.ask.is_none());
+    assert_eq!(
+        app.editor.docs[0].buf.text(),
+        "fn main() {\n    let x = 1;\n}\n"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn ctrl_k_on_a_problem_offers_to_fix_it_and_applies_the_edit() {
+    let (mut app, dir) = app_editing("fix", "fn main() {\n    let x = 1\n}\n");
+    let path = app.editor.docs[0].path.clone().unwrap();
+    app.editor.diagnostics.insert(
+        path,
+        vec![lsp::Diagnostic {
+            line: 1,
+            severity: 1,
+            message: "expected `;`\nmore detail".into(),
+        }],
+    );
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    let ask = app.ask.as_ref().expect("the popover opens");
+    assert_eq!(ask.mode, Mode::Edit);
+    assert_eq!(ask.input.text(), "Fix: expected `;`");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let (id, _) = app.ask.as_ref().unwrap().busy.expect("editing");
+    app.handle(Event::Assist(
+        id,
+        assist::Reply::Edit(Ok("    let x = 1;".into())),
+    ));
+    assert!(app.ask.is_none());
+    let buf = &app.editor.docs[0].buf;
+    assert_eq!(buf.text(), "fn main() {\n    let x = 1;\n}\n");
+    assert_eq!(buf.selected_text().as_deref(), Some("    let x = 1;"));
+    assert!(app.message.as_deref().unwrap().contains("Ctrl+Z"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_edit_is_not_applied_once_the_file_has_changed() {
+    let (mut app, dir) = app_editing("stale-edit", "one\n");
+    press(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    type_text(&mut app, "two");
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let (id, _) = app.ask.as_ref().unwrap().busy.expect("editing");
+    app.editor.docs[0].buf.insert("zero ");
+    app.handle(Event::Assist(id, assist::Reply::Edit(Ok("2".into()))));
+    let ask = app.ask.as_ref().expect("still open, with the code as text");
+    assert!(ask.turns[0].answer.contains("wasn't applied"));
+    assert_eq!(app.editor.docs[0].buf.text(), "zero one\n");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn suggestions_are_asked_for_only_when_turned_on_and_shown_where_asked() {
+    let (mut app, dir) = app_editing("suggest", "");
+    type_text(&mut app, "fn ma");
+    assert!(app.asked_ghost.is_none(), "off by default");
+    app.ai_complete = true;
+    type_text(&mut app, "i");
+    let (id, _) = app.asked_ghost.as_ref().expect("asked");
+    let id = *id;
+    app.handle(Event::Assist(
+        id,
+        assist::Reply::Complete(Ok("n() {}\n".into())),
+    ));
+    assert_eq!(app.editor.ghost_here(), Some("n() {}"));
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.editor.docs[0].buf.text(), "fn main() {}");
+    fs::remove_dir_all(&dir).unwrap();
 }

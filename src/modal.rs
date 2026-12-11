@@ -24,7 +24,16 @@ pub enum Then {
     NewFile(PathBuf),
     NewDir(PathBuf),
     Rename(PathBuf),
-    Delete(PathBuf),
+    /// To the Trash, or for good.
+    Delete {
+        paths: Vec<PathBuf>,
+        trash: bool,
+    },
+    /// Dragged onto the folder `dir`.
+    Move {
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+    },
     SaveAs,
     Overwrite,
     CloseDoc(usize),
@@ -279,7 +288,7 @@ fn draw_popover(
 
 /// Where a popup `width` by `height` opens by the button at `at`: lined up with its left edge,
 /// above it when it's in the lower half of the screen, as the footer is, and below it otherwise.
-fn beside(at: Rect, width: u16, height: u16, screen: Rect) -> Rect {
+pub(crate) fn beside(at: Rect, width: u16, height: u16, screen: Rect) -> Rect {
     let x = (at.x.min(screen.right().saturating_sub(width))).max(screen.x);
     if at.y > screen.y + screen.height / 2 {
         let bottom = at.y.clamp(screen.y, screen.bottom());
@@ -304,7 +313,7 @@ fn item_spans(item: &str) -> Vec<Span<'static>> {
 
 /// The frame of every popup and popover: the accent border, a bold title and a solid
 /// background, so it stands out from the panes behind it even in a see-through terminal.
-fn popup_block(title: &str) -> Block<'static> {
+pub(crate) fn popup_block(title: &str) -> Block<'static> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(theme::accent()))

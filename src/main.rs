@@ -1,4 +1,5 @@
 mod app;
+mod assist;
 mod changes;
 mod claude;
 mod commands;

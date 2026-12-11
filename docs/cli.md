@@ -107,10 +107,39 @@ the Claude pane, where those keys belong to Claude Code. Search skips gitignored
 | ↑/↓ or `k`/`j` | Move |
 | ←/→ or `h`/`l` | Fold / unfold |
 | `n` / `N` | New file / folder |
-| `r` | Rename |
-| `d` or Delete | Delete |
+| F2 or `r` | Rename |
+| Delete or `d` | Move to the Trash |
+| Shift+Delete | Delete for good |
+| Ctrl+X / Ctrl+C / Ctrl+V | Cut / copy / paste (also `x` / `c` / `p`) |
+| `D` | Duplicate |
+| `y` / `Y` | Copy the relative / full path |
+| Alt+K | Mention in Claude's prompt |
+| `O` | Open the folder in the file manager |
+| `t` | Open a terminal tab in the folder |
+| Space | Pick or unpick the row |
+| Shift+↑/↓ | Pick the rows you move over |
+| Ctrl+A | Pick every row |
+| Esc | Unpick, and forget what was cut |
+| `C` | Collapse all folders |
 | `.` | Hide / show dotfiles and gitignored files |
 | `R` | Refresh |
+
+As in VS Code, a **right-click** opens a menu with these commands, and the buttons at the top of
+the tab make files and folders, rename and delete. A click opens a file or folds a folder. Ctrl+click
+picks rows, and commands then act on every picked row. Most terminals keep Shift+click for their own
+text selection, so Shift+↑/↓ is the dependable way to pick a range. **Drag** rows onto a folder to
+move them there; Kalipso asks first. Moving the mouse along the tree's top or bottom edge while
+dragging scrolls it.
+
+New files, folders and pastes go into the selected folder, or the selected file's folder. To put
+them in the project root, click below the last row first, so nothing is selected. A copy pasted
+where its name is taken is named `name copy.ext`. A move never replaces a file. Open files follow
+a rename or a move.
+
+Delete moves files to the system's Trash, so they can be restored from there. On macOS, Finder's
+"Put Back" doesn't work for them; drag them out of the Trash instead. If the Trash can't
+take them (on some network drives and in WSL, for example), Kalipso asks before deleting them for
+good.
 
 Dotfiles show by default, and gitignored files show dimmed. `.git` never shows. The file open in the
 editor has a gray background, and the tree reveals it when you switch tabs.
@@ -212,6 +241,30 @@ VS Code-style.
 | F12 / Shift+F12 | Go to definition / back ([language servers](language-servers.md)) |
 | F8 | Next problem |
 | Alt+K | Mention the file in Claude's prompt, as `@path`, with `#L5-10` for the selected lines |
+| Ctrl+K | Ask Claude about the file or the selection, or have it edit them (below) |
+
+### Ask Claude in the editor
+
+Ctrl+K opens a small popover by the cursor, about the selection (or the cursor's line). Type a
+question and press Enter: the answer streams in, and follow-up questions keep the thread. In views,
+such as a diff, you can ask but not edit.
+
+- **Tab** switches between **Ask** and **Edit**. In Edit mode Claude rewrites the selection, or
+  writes code at the cursor, as you describe. The change lands in the file as one step, selected:
+  Ctrl+Z undoes it, and nothing is saved until you press Ctrl+S.
+- On a line with a language-server problem and no selection, the popover opens in Edit mode with
+  `Fix: <the problem>` typed. Press Enter to have Claude fix that line.
+- **Alt+K** carries the thread on in a new Claude Code tab, where Claude can read other files and
+  run tools.
+- **Esc** closes the popover and stops Claude if it's still writing.
+
+**Suggestions as you type** are off by default. Turn them on with "Suggest code as you type" in
+the footer's Claude popover. After a pause at the end of a line, Claude's suggestion shows dim after
+the cursor. Tab takes it, and Esc or any other key puts it away.
+
+All of these run `claude -p` with Sonnet 5.5, at low effort, with no tools or project settings, and
+save nothing. They use your Claude plan like any other prompt. Suggestions ask after every pause in
+your typing, so they use it most, and each can take a few seconds.
 
 Ctrl+V pastes what you copied in kalipso-cli; use your terminal's paste (usually Ctrl+Shift+V, or
 Cmd+V on macOS) for text from other programs.
