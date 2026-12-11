@@ -472,9 +472,8 @@ pub fn free_name(dir: &Path, name: &OsStr, is_dir: bool) -> PathBuf {
         .expect("a free name")
 }
 
-/// Copies a file, or a folder with everything inside. A symlink is copied as a link on Unix.
+/// Copies a file, or a folder with everything inside. A symlink is copied as a link.
 pub fn copy_all(src: &Path, dst: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
     if fs::symlink_metadata(src)?.is_symlink() {
         return std::os::unix::fs::symlink(fs::read_link(src)?, dst);
     }
