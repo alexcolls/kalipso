@@ -1,12 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2e1065"/><stop offset="1" stop-color="#0d1117"/></linearGradient>
-    <linearGradient id="k" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ede9fe"/><stop offset="1" stop-color="#a78bfa"/></linearGradient>
-    <linearGradient id="w" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#818cf8"/></linearGradient>
-  </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M176 120V316M354 120 246 218 354 316" stroke="url(#k)" stroke-width="52"/>
-    <path d="M150 394q26.5-30 53 0t53 0 53 0 53 0" stroke="url(#w)" stroke-width="34"/>
+<defs>
+  <clipPath id="r"><rect width="512" height="512" rx="112"/></clipPath>
+  <clipPath id="s1"><rect y="170" width="512" height="26"/></clipPath>
+  <clipPath id="s2"><rect y="318" width="512" height="14"/></clipPath>
+  <pattern id="scan" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="4" height="1" fill="#fff" opacity=".05"/></pattern>
+</defs>
+<g clip-path="url(#r)">
+  <rect width="512" height="512" fill="#0b0b12"/>
+  <g transform="translate(-5 0)">
+    <path d="M128 108H198V222L298 108H392L262 256 392 404H298L198 290V404H128Z" fill="#ff2a6d" transform="translate(-10 0)"/>
+    <path d="M128 108H198V222L298 108H392L262 256 392 404H298L198 290V404H128Z" fill="#05d9e8" transform="translate(10 0)" style="mix-blend-mode:screen"/>
+    <path d="M128 108H198V222L298 108H392L262 256 392 404H298L198 290V404H128Z" fill="#f8f8ff"/>
+    <rect y="170" width="512" height="26" fill="#0b0b12"/><rect y="318" width="512" height="14" fill="#0b0b12"/>
+    <g clip-path="url(#s1)" transform="translate(14 0)"><path d="M128 108H198V222L298 108H392L262 256 392 404H298L198 290V404H128Z" fill="#05d9e8" transform="translate(8 0)"/><path d="M128 108H198V222L298 108H392L262 256 392 404H298L198 290V404H128Z" fill="#f8f8ff"/></g>
+    <g clip-path="url(#s2)" transform="translate(-12 0)"><path d="M128 108H198V222L298 108H392L262 256 392 404H298L198 290V404H128Z" fill="#ff2a6d" transform="translate(-8 0)"/><path d="M128 108H198V222L298 108H392L262 256 392 404H298L198 290V404H128Z" fill="#f8f8ff"/></g>
+    <rect x="410" y="372" width="54" height="32" fill="#05d9e8"/>
   </g>
+  <rect width="512" height="512" fill="url(#scan)"/>
+</g>
 </svg>
