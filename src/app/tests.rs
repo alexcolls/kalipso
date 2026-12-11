@@ -505,11 +505,18 @@ fn the_ticker_opens_markets_where_a_quote_opens_its_page_and_quotes_turn_off() {
     assert_eq!(
         items[..3],
         [
-            "BTC    48,111.61  ▼2.99%  Bitcoin in US dollars",
-            "EUR       1.0850  ▲0.10%  EUR/USD",
-            "SP500   7,258.07  0.00%   S&P 500 · closed",
+            "BTC   48,111.61  ▼2.99%  Bitcoin in US dollars",
+            "EUR      1.0850  ▲0.10%  EUR/USD",
+            "SP500  7,258.07  0.00%   S&P 500 · closed",
         ]
     );
+    app.quotes.push(market::quote("STOXX50", 5981.21, -2.28));
+    let stoxx = app.markets_rows()[3].clone();
+    assert!(
+        stoxx.starts_with("STOXX50  5,981.21"),
+        "a space before the price: {stoxx}"
+    );
+    app.quotes.pop();
     let screen = screen_text(&mut app);
     assert!(screen.contains(&format!("✓ {SHOW_QUOTES}")), "{screen}");
     let (column, row) = find_on_screen(&mut app, "▲0.10%  EUR/USD");
