@@ -66,6 +66,8 @@ const SHOW_QUOTES: &str = "Show market quotes in the footer";
 const UPDATE_TO: &str = "Update and reopen: ";
 /// Seconds before the footer's quotes move on by one, when they don't all fit.
 const QUOTE_TURN: u32 = 3;
+/// Seconds a status message shows, unless a key clears it first.
+const MESSAGE_SECONDS: u32 = 5;
 /// The most of the branch's name the footer shows.
 const BRANCH_CHARS: usize = 24;
 /// How old quotes are when the footer grays them out, as the requests keep failing.
@@ -377,8 +379,10 @@ pub struct App {
     pub claude: Terminals,
     pub servers: Servers,
     pub modal: Option<Modal>,
-    /// Shown in the status line until the next key press.
+    /// Shown in the status line until the next key press, or for [`MESSAGE_SECONDS`].
     pub message: Option<String>,
+    /// The message the last tick saw, and for how many ticks it had shown.
+    message_seen: (Option<String>, u32),
     pub clipboard: String,
     selection: Option<TextSelection>,
     last_search: String,
@@ -476,6 +480,7 @@ impl App {
             reopen: None,
             modal: None,
             message: None,
+            message_seen: (None, 0),
             clipboard: String::new(),
             selection: None,
             last_search: String::new(),
@@ -2149,6 +2154,7 @@ impl App {
                 self.offer_update();
                 // The quotes that don't fit take turns.
                 self.needs_draw |= !self.quotes.is_empty() && self.ticks.is_multiple_of(QUOTE_TURN);
+                self.expire_message();
             }
             Event::Quotes(quotes) => {
                 self.quotes_failed = quotes.is_none();
@@ -3091,6 +3097,20 @@ impl App {
     fn open_url_at(&mut self, (column, row): (u16, u16)) {
         if let Some(url) = self.claude.url_at(column, row) {
             self.open_url(url);
+        }
+    }
+
+    /// Clears a message that has shown long enough, so it stops covering the footer for those
+    /// who use the mouse.
+    fn expire_message(&mut self) {
+        if self.message.is_none() || self.message != self.message_seen.0 {
+            self.message_seen = (self.message.clone(), 0);
+            return;
+        }
+        self.message_seen.1 += 1;
+        if self.message_seen.1 >= MESSAGE_SECONDS {
+            self.message = None;
+            self.needs_draw = true;
         }
     }
 
