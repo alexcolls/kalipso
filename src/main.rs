@@ -9,7 +9,9 @@ mod git;
 mod graph;
 mod ide;
 mod lsp;
+mod markdown;
 mod market;
+mod media;
 mod modal;
 mod search;
 mod session;
@@ -111,6 +113,8 @@ fn main() -> ExitCode {
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
+        // Also asks the terminal, so before anything reads input: the welcome and the input thread.
+        media::init();
         let root = match start {
             Some(root) => Ok(Some(root)),
             None => welcome::run(terminal, &config),
@@ -214,6 +218,12 @@ fn run(
             THEMED.store(app.themed, Ordering::Relaxed);
         }
         if app.needs_draw && Instant::now() >= next_frame {
+            // A blank frame first, so the next one sends every cell again. Not `terminal.clear()`:
+            // it asks the terminal where its cursor is, and the input thread takes the answer.
+            if app.repaint_all() {
+                terminal
+                    .draw(|frame| frame.render_widget(ratatui::widgets::Clear, frame.area()))?;
+            }
             terminal.draw(|frame| app.draw(frame))?;
             app.needs_draw = false;
             next_frame = Instant::now() + FRAME;

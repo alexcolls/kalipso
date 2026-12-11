@@ -395,6 +395,8 @@ pub struct App {
     resized: bool,
     pub areas: Areas,
     pub needs_draw: bool,
+    /// Whether the last frame had a popup over a picture, see [`App::repaint_all`].
+    covered_picture: bool,
     pub should_quit: bool,
     /// Once an update is installed, to open it after quitting: whether Claude had a
     /// conversation to continue.
@@ -556,6 +558,7 @@ impl App {
             resized: false,
             areas: Areas::default(),
             needs_draw: true,
+            covered_picture: false,
             should_quit: false,
             reopen: None,
             welcome: false,
@@ -4021,6 +4024,15 @@ impl App {
             self.message = Some(format!("Copied {} characters.", text.chars().count()));
             self.copy(text);
         }
+    }
+
+    /// Whether the next frame must repaint every cell. A picture drawn with real pixels is sent
+    /// once, from its first cell, so the part a closed popup covered only comes back this way.
+    pub fn repaint_all(&mut self) -> bool {
+        let covered = self.modal.is_some() || self.ask.is_some();
+        let repaint = self.covered_picture && !covered;
+        self.covered_picture = covered && self.editor.shows_picture();
+        repaint
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {

@@ -468,3 +468,75 @@ fn bats_grammars_find_files_by_name_and_by_extension() {
         .count();
     assert!(languages >= 180, "{languages} languages");
 }
+
+fn screen(editor: &mut Editor, width: u16, height: u16) -> Vec<String> {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal
+        .draw(|frame| editor.draw(frame, frame.area(), true))
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..height)
+        .map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect())
+        .collect()
+}
+
+#[test]
+fn markdown_opens_as_a_preview_that_alt_v_and_the_switcher_flip() {
+    let dir = temp_dir("preview");
+    let path = dir.join("README.md");
+    fs::write(&path, "# Title\n\nSome *text*.\n").unwrap();
+    let mut editor = Editor::default();
+    editor.open(&path).unwrap();
+    assert!(editor.docs[0].previewing());
+    assert_eq!(editor.hints(), Some(PREVIEW_HINTS));
+    let rows = screen(&mut editor, 60, 8);
+    assert!(rows[0].ends_with(" Preview  Code "), "{:?}", rows[0]);
+    assert!(
+        rows[1].starts_with(" Title "),
+        "no # in a preview: {:?}",
+        rows[1]
+    );
+    // Typing changes nothing in a preview.
+    editor.on_key(plain(KeyCode::Char('x')), "");
+    assert!(!editor.docs[0].buf.is_dirty());
+
+    editor.on_key(with(KeyCode::Char('v'), KeyModifiers::ALT), "");
+    assert_eq!(editor.docs[0].look, Look::Code);
+    assert!(screen(&mut editor, 60, 8)[1].contains("# Title"));
+    editor.on_key(plain(KeyCode::Char('x')), "");
+    assert!(editor.docs[0].buf.is_dirty());
+
+    let click = |column| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    };
+    editor.on_mouse(click(48)); // " Preview "
+    assert_eq!(editor.docs[0].look, Look::Preview);
+    editor.on_mouse(click(57)); // " Code "
+    assert_eq!(editor.docs[0].look, Look::Code);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_image_opens_as_a_picture_that_is_never_saved() {
+    let dir = temp_dir("image");
+    let path = dir.join("dot.png");
+    image::RgbaImage::new(4, 2).save(&path).unwrap();
+    let before = fs::read(&path).unwrap();
+    let mut editor = Editor::default();
+    editor.open(&path).unwrap();
+    assert!(editor.docs[0].is_image() && editor.read_only() && editor.shows_picture());
+    let caption = match editor.docs[0].preview.as_ref().map(|p| &p.drawn) {
+        Some(Drawn::Picture(shown)) => shown.caption.clone(),
+        _ => panic!("no picture"),
+    };
+    assert_eq!(caption, format!("4 × 2 · PNG · {} B", before.len()));
+    assert!(screen(&mut editor, 30, 8)[7].contains("4 × 2 · PNG"));
+    editor.on_key(with(KeyCode::Char('s'), KeyModifiers::CONTROL), "");
+    assert!(editor.docs[0].save_to(&path).is_err());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    fs::remove_dir_all(&dir).unwrap();
+}
