@@ -224,7 +224,7 @@ Code, **3** Codex, **4** Antigravity CLI, **5** OpenCode, **6** Copilot CLI, **7
 Code, **9** Cursor CLI, **a** Amp, **b** Crush, **c** Goose or **d** Droid. Press its key, pick with
 ↑/↓ and Enter, or click one, and it starts in that tab. Esc closes the tab instead. If the program
 isn't installed, its tab offers the official installer (Codex's is `npm install -g @openai/codex`),
-as Claude's does, and runs it only if you type y. When Kalipso reopens, the first tab of each agent
+as Claude's does, with an **Install** button. It runs only when you click the button or type y. When Kalipso reopens, the first tab of each agent
 picks up its last session in the folder, except Amp's, which starts a new thread. Shift+←/→ switch
 tabs.
 
