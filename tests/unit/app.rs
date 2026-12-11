@@ -1093,6 +1093,35 @@ fn layouts_show_hidden_panes_end_a_zoom_and_the_default_resets_everything() {
 }
 
 #[test]
+fn window_opacity_is_offered_in_the_kalipso_window_and_sent_to_it() {
+    let mut app = test_app();
+    let opacity_rows = |app: &mut App| {
+        app.open_popover(Popover::Layout);
+        let Some(Modal::Pick { items, .. }) = app.modal.take() else {
+            panic!("expected the Layout popover")
+        };
+        items
+            .into_iter()
+            .filter(|item| item.starts_with(OPACITY))
+            .count()
+    };
+    app.in_window = false;
+    assert_eq!(opacity_rows(&mut app), 0, "other terminals can't change it");
+    app.in_window = true;
+    assert_eq!(opacity_rows(&mut app), OPACITIES.len());
+    assert_eq!(app.is_set("Window opacity: 70% (default)"), Some(true));
+
+    app.to_terminal.clear();
+    app.apply_setting("Window opacity: 85%");
+    assert_eq!(app.is_set("Window opacity: 85%"), Some(true));
+    assert_eq!(app.servers.config["opacity"], 85);
+    assert_eq!(
+        app.to_terminal, "\x1b]1337;SetUserVar=KALIPSO_OPACITY=ODU=\x07",
+        "base64 for 85"
+    );
+}
+
+#[test]
 fn alt_numbers_pick_a_tab_in_the_focused_pane_and_alt_arrows_walk_on() {
     let mut app = test_app();
     app.handle(alt(KeyCode::Char('2')));

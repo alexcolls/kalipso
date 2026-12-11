@@ -75,6 +75,11 @@ const LAYOUTS: [(&str, f32, f32); 4] = [
     ("Layout: editor and terminal, half each", 0.0, 0.5),
 ];
 const SHOW_QUOTES: &str = "Show market quotes in the footer";
+/// Followed by a percent. Only in the Kalipso window, whose `kalipso.lua` reads it.
+const OPACITY: &str = "Window opacity: ";
+const OPACITIES: [u8; 5] = [40, 55, 70, 85, 100];
+/// The window's own, from the `window_background_opacity` of its `base.lua`.
+const DEFAULT_OPACITY: u8 = 70;
 const AI_COMPLETE: &str = "Suggest code as you type (uses Claude quota)";
 /// Followed by a release's tag.
 const UPDATE_TO: &str = "Update and reopen: ";
@@ -504,6 +509,10 @@ pub struct App {
     /// Whether Claude suggests code while typing, and the suggestion asked for last: its id,
     /// and where it goes.
     ai_complete: bool,
+    /// The window's opacity in percent, and whether this runs in the Kalipso window, which can
+    /// change it.
+    opacity: u8,
+    in_window: bool,
     asked_ghost: Option<(u64, editor::Ghost)>,
 }
 
@@ -589,6 +598,8 @@ impl App {
             ask: None,
             ask_area: Rect::default(),
             ai_complete: false,
+            opacity: DEFAULT_OPACITY,
+            in_window: std::env::var_os("KALIPSO_APP").is_some(),
             asked_ghost: None,
         }
         .with_saved_settings()
@@ -619,12 +630,19 @@ impl App {
             .position(|(label, ..)| config["market_timeframe"] == *label)
             .unwrap_or(market::D1);
         let theme = config["theme"].as_str().map(str::to_owned);
+        // Not under 10%, where the window would all but vanish.
+        let opacity = config["opacity"]
+            .as_u64()
+            .map(|percent| percent.clamp(10, 100) as u8);
         self.set_auto_update(auto_update);
         self.set_show_quotes(show_quotes);
         self.timeframe = timeframe;
         market::TIMEFRAME.store(timeframe, std::sync::atomic::Ordering::Relaxed);
         if let Some(name) = theme {
             self.set_theme(&name);
+        }
+        if let Some(percent) = opacity {
+            self.set_opacity(percent);
         }
         self
     }
@@ -634,6 +652,14 @@ impl App {
             self.to_terminal += &sequence;
             self.themed = name != theme::OWN;
         }
+    }
+
+    /// Asks the Kalipso window for `percent` opacity, through a user variable its `kalipso.lua`
+    /// watches. Other terminals ignore it.
+    fn set_opacity(&mut self, percent: u8) {
+        self.opacity = percent;
+        let value = ide::base64(percent.to_string().as_bytes());
+        self.to_terminal += &format!("\x1b]1337;SetUserVar=KALIPSO_OPACITY={value}\x07");
     }
 
     fn set_show_quotes(&mut self, on: bool) {
@@ -729,6 +755,12 @@ impl App {
                 items.push(format!("{SHOW_FILES:<46}Ctrl+B"));
                 items.push(SHOW_TERMINAL.to_owned());
                 items.extend(LAYOUTS.map(|(name, ..)| name.to_owned()));
+                if self.in_window {
+                    items.extend(OPACITIES.map(|percent| match percent {
+                        DEFAULT_OPACITY => format!("{OPACITY}{percent}% (default)"),
+                        _ => format!("{OPACITY}{percent}%"),
+                    }));
+                }
                 items.extend([SHOW_HIDDEN, SHOW_QUOTES].map(str::to_owned));
                 ("Layout".to_owned(), items)
             }
@@ -1009,6 +1041,8 @@ impl App {
             Some(self.show_quotes)
         } else if item == AI_COMPLETE {
             Some(self.ai_complete)
+        } else if let Some(percent) = opacity_in(item) {
+            Some(percent == self.opacity)
         } else if item.starts_with(ZOOM) {
             Some(self.zoom)
         } else if item.starts_with(SHOW_FILES) {
@@ -1056,6 +1090,9 @@ impl App {
             let url = quote.url();
             self.modal = None;
             return self.open_url(url);
+        } else if let Some(percent) = opacity_in(item) {
+            self.set_opacity(percent);
+            ("opacity", json!(percent))
         } else if item.starts_with(SHOW_FILES) {
             return self.show_panes(self.hide_files, !self.hide_claude);
         } else if item == SHOW_TERMINAL {
@@ -4367,6 +4404,12 @@ impl App {
         let label = row.split(' ').next()?;
         self.quotes.iter().find(|quote| quote.label == label)
     }
+}
+
+/// The percent a Layout popover's opacity row is for.
+fn opacity_in(item: &str) -> Option<u8> {
+    let percent = item.strip_prefix(OPACITY)?.split('%').next()?;
+    percent.parse().ok()
 }
 
 /// The Files and Claude panes' shares of the width from the settings, or the defaults.
