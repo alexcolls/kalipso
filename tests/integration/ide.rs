@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::support::{Claude, Kalipso, Sandbox, lock_file};
+use crate::support::{Claude, Kalipso, Sandbox, lock_file, wait_until};
 
 /// From the Files tab, round to the Terminal pane's last tab; from its first, the editor's last.
 const ALT_LEFT: &str = "\x1b[1;3D";
@@ -125,6 +125,9 @@ fn a_proposed_change_waits_for_the_user_and_claude_gets_their_answer() {
         "hello from disk\n",
         "Claude writes the file itself"
     );
+    // Otherwise the next proposal could be matched on a screen not yet redrawn.
+    let closed = || !kalipso.screen().contains("(proposed)");
+    wait_until("closed the accepted proposal", closed);
 
     propose(&kalipso, &mut claude, &file, 101);
     kalipso.keys(ALT_W); // Still in the editor, where the new proposal is the active tab.
