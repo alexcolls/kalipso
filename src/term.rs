@@ -504,15 +504,13 @@ pub fn spawn(
     })
 }
 
-/// Opens `url`, or a folder, with the system's default app. Not in tests.
+/// Opens `url` in the default browser. Not in tests.
 pub fn open_url(url: &str) -> std::io::Result<()> {
     if cfg!(test) {
         return Ok(());
     }
     let program = if cfg!(target_os = "macos") {
         "open"
-    } else if cfg!(windows) {
-        "explorer"
     } else {
         "xdg-open"
     };
