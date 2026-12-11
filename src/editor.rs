@@ -1485,6 +1485,35 @@ impl Editor {
         }
     }
 
+    /// The files open in tabs, with each cursor, and which of them is active.
+    pub fn saved(&self) -> (Vec<(PathBuf, Pos)>, usize) {
+        let mut active = 0;
+        let mut files = Vec::new();
+        for (index, doc) in self.docs.iter().enumerate() {
+            if let (Some(path), None, None) = (&doc.path, &doc.view, &doc.proposal) {
+                if index == self.active {
+                    active = files.len();
+                }
+                files.push((path.clone(), doc.buf.cursor));
+            }
+        }
+        (files, active)
+    }
+
+    /// Reopens files as `saved` gave them, each at its cursor, leaving out those that are gone.
+    pub fn restore(&mut self, files: &[(PathBuf, Pos)], active: usize) {
+        let mut chosen = None;
+        for (index, (path, cursor)) in files.iter().enumerate() {
+            if self.open(path).is_ok() {
+                self.go_to(cursor.line, |_| cursor.col);
+                if index == active {
+                    chosen = Some(self.active);
+                }
+            }
+        }
+        self.active = chosen.unwrap_or(self.active);
+    }
+
     /// Opens a file at a position, remembering where this came from so Shift+F12 can go back.
     /// If the file can't be opened, nothing moves.
     pub fn jump_to(

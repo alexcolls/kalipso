@@ -1053,6 +1053,70 @@ fn git_state_reaches_the_tree_and_the_gutter() {
 }
 
 #[test]
+fn open_files_and_tabs_are_saved_as_they_change_and_reopened() {
+    let (mut app, dir) = app_in("session");
+    fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    fs::write(dir.join("b.txt"), "b\n").unwrap();
+    app.editor.open(&dir.join("a.txt")).unwrap();
+    app.editor.go_to(2, |_| 3);
+    app.editor.open_view("a diff".into(), "+x\n");
+    app.editor.open(&dir.join("b.txt")).unwrap();
+    for kind in [Kind::Claude, Kind::Shell, Kind::Codex] {
+        app.claude.new_tab(kind, None).unwrap();
+    }
+    app.claude.cycle(-1);
+    app.handle(Event::Tick);
+
+    let path = session::file(&app.servers.config_path, &app.root);
+    let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    let saved = read();
+    let id = saved["tabs"][0]["session"].as_str().unwrap().to_owned();
+    assert!(claude::is_id(&id), "{saved}");
+    assert_eq!(
+        saved["tabs"][1],
+        json!({"kind": "terminal", "session": null})
+    );
+    assert_eq!(saved["tabs"][2]["kind"], "codex");
+    assert_eq!(saved["tab"], 1);
+    let a = json!({"path": dir.join("a.txt").to_string_lossy(), "line": 2, "column": 3});
+    assert_eq!(saved["files"][0], a);
+    assert_eq!(
+        saved["files"].as_array().unwrap().len(),
+        2,
+        "not the diff: {saved}"
+    );
+    assert_eq!(saved["file"], 1);
+
+    // Another app opened on the same folder, with the same settings, gets it all back.
+    let (tx, _rx) = mpsc::sync_channel(8);
+    let mut again = App::new(dir.clone(), tx.clone());
+    again.servers = Servers::with_config(dir.clone(), tx, app.servers.config_path.clone());
+    fs::remove_file(dir.join("b.txt")).unwrap();
+    again.restore_session();
+    let (files, active) = again.editor.saved();
+    assert_eq!(
+        files,
+        [(dir.join("a.txt"), editor::Pos { line: 2, col: 3 })]
+    );
+    assert_eq!(active, 0, "b.txt is gone, so a.txt is the one left");
+    let (tabs, active) = again.claude.saved();
+    let kinds: Vec<Kind> = tabs.iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(kinds, [Kind::Claude, Kind::Shell, Kind::Codex]);
+    assert_eq!(
+        tabs[0].1.as_deref(),
+        Some(id.as_str()),
+        "Claude's own conversation"
+    );
+    assert_eq!(active, 1);
+
+    // Closing a tab is saved on the next tick.
+    again.claude.close_tab();
+    again.handle(Event::Tick);
+    assert_eq!(read()["tabs"].as_array().unwrap().len(), 2);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn buttons_open_their_popups_beside_them_and_keys_do_the_same() {
     let (mut app, dir) = app_in("beside");
     let out = std::process::Command::new("git")

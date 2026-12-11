@@ -30,6 +30,7 @@ use crate::lsp::{self, LspEvent, SERVERS, Servers};
 use crate::market;
 use crate::modal::{Modal, Then, draw_modal, rank};
 use crate::search;
+use crate::session;
 use crate::stats;
 use crate::term::{self, Kind, Terminals};
 use crate::theme;
@@ -417,6 +418,8 @@ pub struct App {
     anchor: Option<Rect>,
     /// Whether a theme or accent is showing on trial, to put the saved one back.
     previewing: bool,
+    /// The session as last saved, or as reopened, to save it again only when it changes.
+    session: Value,
     /// The Stats popover's last rows from `stats::collect`.
     stats: Vec<String>,
     /// Whether to look for updates.
@@ -497,6 +500,7 @@ impl App {
             modal_hits: TabHits::default(),
             anchor: None,
             previewing: false,
+            session: Value::Null,
             stats: Vec::new(),
             auto_update: true,
             quotes: Vec::new(),
@@ -822,6 +826,34 @@ impl App {
             }
             Action::Popover(kind) => self.open_popover(kind),
         }
+    }
+
+    /// Reopens the files and tabs that were open here last time.
+    pub fn restore_session(&mut self) {
+        let path = session::file(&self.servers.config_path, &self.root);
+        let Some(saved) =
+            (fs::read(&path).ok()).and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            return;
+        };
+        self.message = session::restore(&saved, &self.root, &mut self.editor, &mut self.claude);
+        self.session = saved;
+        self.needs_draw = true;
+    }
+
+    /// Saves what's open, when it has changed, so closing the window loses none of it.
+    fn save_session(&mut self) {
+        let now = session::save(&self.root, &self.editor, &self.claude);
+        if now == self.session {
+            return;
+        }
+        let path = session::file(&self.servers.config_path, &self.root);
+        let saved = (path.parent().map_or(Ok(()), fs::create_dir_all))
+            .and_then(|()| editor::write_atomic(&path, now.to_string().as_bytes()));
+        if let Err(err) = saved {
+            self.message = Some(format!("Can't save the open files and tabs: {err}"));
+        }
+        self.session = now; // Tried once until it changes again.
     }
 
     /// Offers an update once the user pauses, with nothing unsaved for a restart to lose.
@@ -2101,6 +2133,7 @@ impl App {
             Event::Input(TermEvent::Resize(..)) => self.needs_draw = true,
             Event::Input(_) => {}
             Event::Tick => {
+                self.save_session();
                 let tree = self.files.check_disk();
                 let docs = self.editor.check_disk();
                 self.needs_draw |= tree || docs;

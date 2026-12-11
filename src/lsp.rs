@@ -455,7 +455,7 @@ pub struct Servers {
     pub command_override: Option<Vec<String>>,
     /// Kalipso's settings file, which remembers the servers each project okayed and the pane
     /// sizes. Always a JSON object.
-    config_path: PathBuf,
+    pub config_path: PathBuf,
     pub config: Value,
 }
 
