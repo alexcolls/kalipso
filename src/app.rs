@@ -1005,6 +1005,9 @@ impl App {
         } else if item == SHOW_TERMINAL {
             return self.show_panes(!self.hide_files, self.hide_claude);
         } else if item == RESET_PANES {
+            // Everything back, or a hidden pane or a zoom makes it look like it did nothing.
+            self.zoom = false;
+            self.show_panes(true, true);
             (self.files_width, self.claude_width) = saved_widths(&Value::Null);
             self.resized = true; // Saved on the next tick.
             return;
