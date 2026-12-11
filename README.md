@@ -83,8 +83,8 @@ updates and uninstalling.
 
 | Key | Action |
 |---|---|
-| Alt+1 / Alt+2 / Alt+3 | Focus Files / Editor / Claude |
-| Alt+← / Alt+→ | Move between the panes |
+| Alt+← / Alt+→ | Previous / next tab, on across the panes: Files, Changes, History, the editor's files, the Claude pane's tabs, and round |
+| Alt+1 … Alt+9 | A tab of the focused pane: Alt+2 in Files is Changes |
 | Ctrl+P | Find a file by name |
 | Alt+F | Search the project's text |
 | F1 | Every command, with its keys |
