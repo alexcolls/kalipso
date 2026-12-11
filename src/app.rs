@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
@@ -31,6 +31,7 @@ use crate::market;
 use crate::modal::{Modal, Then, draw_modal, rank};
 use crate::search;
 use crate::session;
+use crate::skills;
 use crate::stats;
 use crate::term::{self, Kind, Terminals};
 use crate::theme;
@@ -120,6 +121,8 @@ pub enum Event {
     PrDraft(Result<changes::PrDraft, String>),
     /// The Stats popover's rows from `stats::collect`.
     Stats(Vec<String>),
+    /// The skills the Claude conversation with this id has called, from `skills::used`.
+    SkillsUsed(String, HashSet<String>),
     /// A git action from the Changes or History tab finished, with what to tell the user.
     GitDone(Result<String, String>),
     /// `git::compare` of `head` with `base`, or `None` when it failed.
@@ -426,6 +429,8 @@ pub struct App {
     session: Value,
     /// The Stats popover's last rows from `stats::collect`.
     stats: Vec<String>,
+    /// The Skills popover's agents, skills and rows.
+    skills: skills::View,
     /// Whether to look for updates.
     auto_update: bool,
     /// The footer's market quotes, the last ones `market::watch` got, and when.
@@ -507,6 +512,7 @@ impl App {
             previewing: false,
             session: Value::Null,
             stats: Vec::new(),
+            skills: skills::View::default(),
             auto_update: true,
             quotes: Vec::new(),
             quotes_at: None,
@@ -639,6 +645,14 @@ impl App {
                 (format!("Stats: {}", self.project_name()), self.stats_rows())
             }
             Popover::Markets => (self.markets_title(), self.markets_rows()),
+            Popover::Skills => {
+                self.find_skills();
+                let title = "Skills: Enter types it in its tab · Tab turns it on/off";
+                (
+                    title.to_owned(),
+                    self.skills.rebuild(&self.claude.programs()),
+                )
+            }
             Popover::Kalipso => {
                 let mut items = vec![AUTO_UPDATE.to_owned()];
                 items.extend(self.update.iter().map(|tag| format!("{UPDATE_TO}{tag}")));
@@ -679,6 +693,150 @@ impl App {
         thread::spawn(move || {
             let _ = tx.send(Event::Stats(stats::collect(&root)));
         });
+    }
+
+    fn skill_dirs(&self) -> skills::Dirs {
+        skills::Dirs {
+            home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            claude: ide::claude_dir(),
+            root: self.root.clone(),
+        }
+    }
+
+    /// Finds the skills of every agent the user has, and starts looking for those the active
+    /// Claude tab has called.
+    fn find_skills(&mut self) {
+        let dirs = self.skill_dirs();
+        let tabs = self.claude.programs();
+        let open: Vec<&str> = tabs.iter().map(|tab| tab.kind.name()).collect();
+        self.skills.agents = (skills::agents(&dirs, &open).into_iter())
+            .map(|spec| (spec, skills::list(spec, &dirs)))
+            .collect();
+        self.scan_used();
+    }
+
+    /// Reads, in the background, which skills the active Claude tab's conversation called.
+    fn scan_used(&mut self) {
+        self.skills.used.clear();
+        let active = self.claude.programs().into_iter().find(|tab| tab.active);
+        let Some(session) = active.and_then(|tab| tab.session) else {
+            return;
+        };
+        let transcript = claude::conversation(&ide::claude_dir(), &self.root, &session);
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Event::SkillsUsed(session, skills::used(&transcript)));
+        });
+    }
+
+    /// Rebuilds the open Skills popover's rows, keeping what was typed and the selection.
+    fn refresh_skills(&mut self) {
+        let rows = self.skills.rebuild(&self.claude.programs());
+        if let Some(Modal::Pick {
+            then: Then::Popover(Popover::Skills),
+            items,
+            filter,
+            shown,
+            selected,
+            ..
+        }) = &mut self.modal
+        {
+            *shown = rank(&rows, filter);
+            *items = rows;
+            *selected = (*selected).min(shown.len().saturating_sub(1));
+            self.needs_draw = true;
+        }
+    }
+
+    /// The Skills popover's row `index`: a tab becomes the one skills go to, and a skill is typed
+    /// into a tab of its agent.
+    fn choose_skill(&mut self, index: usize) {
+        match self.skills.rows.get(index) {
+            Some(&skills::Row::Tab { number, .. }) => {
+                self.claude.show(number);
+                self.scan_used();
+                self.refresh_skills();
+            }
+            Some(&skills::Row::Skill { agent, skill }) => {
+                let (spec, skills) = &self.skills.agents[agent];
+                let (spec, name) = (*spec, skills[skill].name.clone());
+                self.type_skill(spec, &name);
+            }
+            _ => {}
+        }
+    }
+
+    /// Types the call of skill `name` into a tab of `spec`'s agent, without Enter: the active
+    /// tab if it runs that agent, else its newest tab, else a new one.
+    fn type_skill(&mut self, spec: &'static skills::Spec, name: &str) {
+        if spec.call.is_empty() {
+            self.message = Some(format!("{} runs skills from its own menu", spec.label));
+            return;
+        }
+        self.modal = None;
+        self.set_focus(Focus::Claude);
+        let tabs = self.claude.programs();
+        let runs = |tab: &&term::Running| tab.kind.name() == spec.program;
+        if !tabs.iter().any(|tab| tab.active && runs(&tab)) {
+            match tabs.iter().rev().find(runs) {
+                Some(tab) => self.claude.show(tab.number),
+                None => {
+                    let kind = Kind::all().find(|kind| kind.name() == spec.program);
+                    let kind = kind.expect("every skills agent has a tab");
+                    if let Err(err) = self.claude.new_tab(kind, None) {
+                        self.message = Some(format!("Can't start {}: {err}", spec.label));
+                        return;
+                    }
+                }
+            }
+        }
+        self.claude.paste(&spec.call.replace("{}", name));
+    }
+
+    /// Tab, or a click on the ✓, on a Skills popover row: turns that skill on or off for every
+    /// new session of its agent, in the agent's own config.
+    fn toggle_skill(&mut self) {
+        let Some(Modal::Pick {
+            then: Then::Popover(Popover::Skills),
+            shown,
+            selected,
+            ..
+        }) = &self.modal
+        else {
+            return;
+        };
+        let row = shown
+            .get(*selected)
+            .and_then(|&index| self.skills.rows.get(index));
+        let Some(&skills::Row::Skill { agent, skill }) = row else {
+            return;
+        };
+        let dirs = self.skill_dirs();
+        let (spec, skills) = &mut self.skills.agents[agent];
+        let skill = &mut skills[skill];
+        if skill.locked {
+            let plugin = skill.name.split(':').next().unwrap_or_default();
+            self.message = Some(format!(
+                "{} goes on and off with the {plugin} plugin, in Claude Code's /plugin",
+                skill.name
+            ));
+            return;
+        }
+        match skills::set(spec, &dirs, &skill.name, !skill.on) {
+            Ok(()) => {
+                skill.on = !skill.on;
+                let state = if skill.on { "on" } else { "off" };
+                let label = spec.label;
+                self.message = Some(format!(
+                    "{} is {state} for {label} from its next session",
+                    skill.name
+                ));
+                self.refresh_skills();
+            }
+            Err(err) => self.message = Some(err),
+        }
     }
 
     /// The Stats popover's rows: what's known now, then the last count.
@@ -2241,6 +2399,13 @@ impl App {
                     self.needs_draw = true;
                 }
             }
+            Event::SkillsUsed(session, used) => {
+                let active = self.claude.programs().into_iter().find(|tab| tab.active);
+                if active.and_then(|tab| tab.session).as_deref() == Some(session.as_str()) {
+                    self.skills.used = used;
+                    self.refresh_skills();
+                }
+            }
             Event::Installed(result) => self.on_installed(result),
             Event::CommitPlan(plan) => self.on_commit_plan(plan),
             Event::PrDraft(draft) => self.on_pr_draft(draft),
@@ -2598,6 +2763,7 @@ impl App {
                 match key.code {
                     KeyCode::Esc => return self.close_modal(),
                     KeyCode::Enter => return self.choose(),
+                    KeyCode::Tab => return self.toggle_skill(),
                     KeyCode::Up => *selected = selected.saturating_sub(1),
                     KeyCode::Down => *selected = (*selected + 1).min(last),
                     KeyCode::PageUp => *selected = selected.saturating_sub(10),
@@ -2635,6 +2801,13 @@ impl App {
         else {
             return;
         };
+        // Its rows are told apart by where they are, not by their text.
+        if matches!(then, Then::Popover(Popover::Skills)) {
+            if let Some(index) = shown.get(*selected).copied() {
+                self.choose_skill(index);
+            }
+            return;
+        }
         let Some(choice) = shown.get(*selected).map(|&index| items[index].clone()) else {
             return;
         };
@@ -2657,6 +2830,8 @@ impl App {
         let anchored = self.anchor;
         let row = self.modal_hits.at(mouse.column, mouse.row);
         let inside = (self.modal_area).contains(Position::new(mouse.column, mouse.row));
+        // The ✓ column, inside the border.
+        let on_check = mouse.column <= self.modal_area.x + 2;
         let Some(Modal::Pick {
             shown,
             selected,
@@ -2683,6 +2858,9 @@ impl App {
                 self.needs_draw = true;
                 if let Some(row) = row {
                     *selected = row;
+                    if open == Some(Popover::Skills) && on_check {
+                        return self.toggle_skill();
+                    }
                     return self.choose();
                 }
                 // A list in the middle of the screen keeps what was typed into it.
@@ -3177,7 +3355,13 @@ impl App {
         self.draw_footer(frame, self.areas.status);
         if let Some(modal) = &self.modal {
             (self.modal_area, self.modal_hits) =
-                draw_modal(frame, modal, self.anchor, &|_, item| self.is_set(item));
+                draw_modal(frame, modal, self.anchor, &|index, item| match modal {
+                    Modal::Pick {
+                        then: Then::Popover(Popover::Skills),
+                        ..
+                    } => self.skills.mark(index),
+                    _ => self.is_set(item),
+                });
         }
     }
 
