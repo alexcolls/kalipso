@@ -82,8 +82,8 @@ These work everywhere, including inside the Claude pane.
 
 | Key | Action |
 |---|---|
-| Alt+←/→ | Files ↔ Editor ↔ Claude |
-| Alt+1/2/3 | Focus Files / Editor / Claude |
+| Alt+←/→ | Previous / next tab, on into the next pane: past the last tab of Files comes the editor's first, past the terminal's last the Files tab. A pane with no tabs is one stop |
+| Alt+1…9 | The focused pane's first to ninth tab: Alt+2 in Files is Changes, Alt+3 in the terminal its third tab. In the Kalipso window only Alt+1…4, as Alt+5 to Alt+0 switch its themes |
 | Alt+Shift+←/→ | Move the focused pane's border, or the editor's border on that side |
 | Alt+Z | Zoom the focused pane to full screen and back |
 | Ctrl+B | Hide / show the Files pane (not in the Claude pane, where Claude Code uses it). Going to Files shows it |
