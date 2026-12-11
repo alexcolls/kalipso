@@ -399,6 +399,8 @@ pub struct App {
     /// Once an update is installed, to open it after quitting: whether Claude had a
     /// conversation to continue.
     pub reopen: Option<bool>,
+    /// Set by Alt+O: quit to the welcome, to open another folder.
+    pub welcome: bool,
     pub files: FileTree,
     /// Which of [`LEFT_TABS`] the Files pane shows.
     pub left: usize,
@@ -556,6 +558,7 @@ impl App {
             needs_draw: true,
             should_quit: false,
             reopen: None,
+            welcome: false,
             modal: None,
             message: None,
             message_seen: (None, 0),
@@ -2998,22 +3001,7 @@ impl App {
             return true;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q') {
-            // Kalipso can't tell whether a tab is mid-task, so an open one always asks.
-            let worry = match (self.editor.has_unsaved(), !self.claude.tabs.is_empty()) {
-                (true, true) => Some("Terminal will be closed, unsaved files will be lost. Quit?"),
-                (true, false) => Some("Unsaved files will be lost. Quit?"),
-                (false, true) => Some("Terminal will be closed. Quit?"),
-                (false, false) => None,
-            };
-            match worry {
-                Some(title) => {
-                    self.modal = Some(Modal::Confirm {
-                        title: title.into(),
-                        then: Then::Quit,
-                    })
-                }
-                None => self.should_quit = true,
-            }
+            self.leave(Then::Quit);
             return true;
         }
         // Alt+Shift+←/→ moves the focused pane's border, or the editor's on that side.
@@ -3047,6 +3035,7 @@ impl App {
             KeyCode::Char('f') if self.focus != Focus::Claude => self.search_prompt(),
             KeyCode::Char('t') => self.new_tab(),
             KeyCode::Char('w') => self.close_tab(),
+            KeyCode::Char('o') => self.leave(Then::Welcome),
             KeyCode::Char('k') if self.focus == Focus::Editor => self.mention_in_claude(),
             KeyCode::Char('k') if self.focus == Focus::Files && self.left == 0 => {
                 self.mention_files()
@@ -3056,6 +3045,23 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// Quits, for good or to the welcome, asking first when that would lose unsaved files or tabs.
+    /// Kalipso can't tell whether a tab is mid-task, so an open one always asks.
+    fn leave(&mut self, then: Then) {
+        let worry = match (self.editor.has_unsaved(), !self.claude.tabs.is_empty()) {
+            (true, true) => "Terminal will be closed, unsaved files will be lost.",
+            (true, false) => "Unsaved files will be lost.",
+            (false, true) => "Terminal will be closed.",
+            (false, false) => return self.finish(then, String::new()),
+        };
+        let what = match then {
+            Then::Welcome => "Open another folder?",
+            _ => "Quit?",
+        };
+        let title = format!("{worry} {what}");
+        self.modal = Some(Modal::Confirm { title, then });
     }
 
     fn new_tab(&mut self) {
@@ -3573,6 +3579,10 @@ impl App {
         let text = |err: std::io::Error| err.to_string();
         match then {
             Then::Quit => self.should_quit = true,
+            Then::Welcome => {
+                self.welcome = true;
+                self.should_quit = true;
+            }
             Then::Update(tag) => {
                 let title = format!("Updating Kalipso to {tag}. It reopens when done.");
                 self.modal = Some(Modal::Wait(title));

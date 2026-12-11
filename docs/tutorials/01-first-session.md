@@ -13,6 +13,9 @@ kalipso ~/code/my-project       # a new Kalipso window there
 kalipso-cli ~/code/my-project   # or kalipso-cli in the terminal you're in
 ```
 
+Or open Kalipso from your applications menu. The first time, its welcome lists the git repositories
+in your home folder and opens any folder you type. Later it reopens the project you worked in last.
+
 Three panes open: **1 Files**, **2 Editor** and **3 Terminal**, where Claude Code starts. Below them
 is the footer. The first time, the Terminal pane may offer to install Claude Code, and Claude Code
 then asks you to log in.
@@ -74,6 +77,7 @@ the gutter marks lines that differ from git's HEAD: green added, yellow changed,
 
 ```keys
 Ctrl+Q  Quit. With unsaved changes it asks first
+Alt+O  Back to the welcome, to open another folder
 ```
 
 Open the same folder again and your files come back at their cursors, with the Terminal pane's tabs

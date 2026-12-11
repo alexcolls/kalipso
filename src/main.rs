@@ -19,6 +19,7 @@ mod term;
 mod theme;
 mod ui;
 mod update;
+mod welcome;
 
 use std::io::{self, IsTerminal, stdout};
 use std::path::PathBuf;
@@ -51,9 +52,13 @@ const CHANNEL_SIZE: usize = 32;
 
 fn main() -> ExitCode {
     let resume = std::env::var_os(update::CONTINUE_VAR).is_some();
+    let welcome = std::env::var_os(welcome::VAR).is_some();
     // SAFETY: no other thread has started yet. Removed so programs started from here don't pass
-    // it on to a later Kalipso.
-    unsafe { std::env::remove_var(update::CONTINUE_VAR) };
+    // them on to a later Kalipso.
+    unsafe {
+        std::env::remove_var(update::CONTINUE_VAR);
+        std::env::remove_var(welcome::VAR);
+    }
     let arg = std::env::args().nth(1);
     let root = PathBuf::from(arg.as_deref().unwrap_or("."));
     let root = match root.canonicalize() {
@@ -62,6 +67,16 @@ fn main() -> ExitCode {
             eprintln!("usage: kalipso-cli [directory]");
             return ExitCode::from(2);
         }
+    };
+    // With no folder from home or `/`, as the app's icon starts it: the project worked in last,
+    // or else the welcome. `None` is the welcome.
+    let config = lsp::default_config_path();
+    let start = if welcome {
+        None
+    } else if arg.is_none() && session::nowhere(&root) {
+        session::recent(&config).into_iter().next()
+    } else {
+        Some(root)
     };
     if !stdout().is_terminal() {
         eprintln!("kalipso-cli must run in a terminal");
@@ -96,13 +111,21 @@ fn main() -> ExitCode {
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
             )?;
         }
-        let result = run(terminal, root.clone(), resume);
+        let root = match start {
+            Some(root) => Ok(Some(root)),
+            None => welcome::run(terminal, &config),
+        };
+        let result = match root {
+            Ok(Some(root)) => run(terminal, root.clone(), resume).map(|next| Some((root, next))),
+            other => other.map(|_| None),
+        };
         release_terminal()?;
         result
     });
-    let result = result.and_then(|reopen| match reopen {
-        Some(resume) => update::reopen(&root, resume),
-        None => Ok(()),
+    let result = result.and_then(|next| match next {
+        Some((root, (Some(resume), _))) => update::reopen(&root, resume),
+        Some((_, (None, true))) => Err(welcome::reexec()),
+        _ => Ok(()),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -131,12 +154,13 @@ fn release_terminal() -> io::Result<()> {
 }
 
 /// Runs until the user quits, with Claude continuing its last conversation if `resume`. Returns
-/// `App::reopen`, to open an update once the terminal is released.
+/// `App::reopen` and `App::welcome`, to open an update or the welcome once the terminal is
+/// released.
 fn run(
     terminal: &mut ratatui::DefaultTerminal,
     root: PathBuf,
     resume: bool,
-) -> io::Result<Option<bool>> {
+) -> io::Result<(Option<bool>, bool)> {
     let (tx, rx) = mpsc::sync_channel(CHANNEL_SIZE);
 
     let input_tx = tx.clone();
@@ -195,5 +219,5 @@ fn run(
             next_frame = Instant::now() + FRAME;
         }
     }
-    Ok(app.reopen)
+    Ok((app.reopen, app.welcome))
 }

@@ -75,7 +75,9 @@ curl -fsSL https://raw.githubusercontent.com/alexcolls/kalipso/main/install-cli.
 kalipso-cli path/to/project
 ```
 
-Open Kalipso from your applications menu, or run `kalipso [folder]` or `kalipso-cli [folder]`. If
+Open Kalipso from your applications menu: it reopens the project you worked in last, or the first
+time shows a welcome with your git repositories and the tutorials. Or run `kalipso [folder]` or
+`kalipso-cli [folder]`. If
 Claude Code isn't installed, its tab offers Anthropic's installer. You then log in with your
 Claude plan or an API key, which Kalipso never sees. New releases install themselves once you say
 yes, so there's nothing to run again.
@@ -100,6 +102,7 @@ updates and uninstalling.
 | Alt+Z | Zoom the focused pane |
 | Ctrl+B | Hide or show the Files pane |
 | `!` in Claude | Run a shell command |
+| Alt+O | Open another folder |
 | Ctrl+Q | Quit |
 
 Ctrl+P, Alt+F and Ctrl+B work everywhere but the Terminal pane, where those keys are the agent's.

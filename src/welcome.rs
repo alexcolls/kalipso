@@ -1,0 +1,485 @@
+//! The welcome: what kalipso-cli shows when the app's icon starts it with no project to reopen,
+//! and after Alt+O. It opens a project (a recent one, a git repository found in the home folder,
+//! or any folder typed in), or a page of kalipso.sh in the browser.
+
+use std::env;
+use std::fs;
+use std::io;
+use std::ops::ControlFlow::{self, Break, Continue};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crossterm::event::{
+    self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{List, ListItem, ListState, Paragraph};
+use ratatui::{DefaultTerminal, Frame};
+use serde_json::Value;
+use unicode_width::UnicodeWidthStr;
+
+use crate::editor::{Buffer, col_to_display, render_line};
+use crate::{modal, session, term, theme};
+
+/// Set to show the welcome whatever the folder: how Alt+O reopens kalipso-cli.
+pub const VAR: &str = "KALIPSO_WELCOME";
+
+/// kalipso.sh's tutorials and docs, and the code: (kind, title, URL).
+pub const LINKS: [(&str, &str, &str); 12] = [
+    (
+        "Tutorial",
+        "Your first session",
+        "https://kalipso.sh/tutorials/first-session/",
+    ),
+    (
+        "Tutorial",
+        "Commits that write themselves",
+        "https://kalipso.sh/tutorials/git-flow/",
+    ),
+    (
+        "Tutorial",
+        "A team of agents",
+        "https://kalipso.sh/tutorials/agents/",
+    ),
+    (
+        "Tutorial",
+        "Make it yours",
+        "https://kalipso.sh/tutorials/make-it-yours/",
+    ),
+    ("Docs", "Overview", "https://kalipso.sh/docs/"),
+    (
+        "Docs",
+        "Installation",
+        "https://kalipso.sh/docs/installation/",
+    ),
+    ("Docs", "Using kalipso-cli", "https://kalipso.sh/docs/cli/"),
+    (
+        "Docs",
+        "Kalipso desktop",
+        "https://kalipso.sh/docs/desktop/",
+    ),
+    (
+        "Docs",
+        "Language servers",
+        "https://kalipso.sh/docs/language-servers/",
+    ),
+    (
+        "Docs",
+        "Troubleshooting",
+        "https://kalipso.sh/docs/troubleshooting/",
+    ),
+    ("Website", "kalipso.sh", "https://kalipso.sh/"),
+    (
+        "Code",
+        "Kalipso on GitHub",
+        "https://github.com/alexcolls/kalipso",
+    ),
+];
+
+/// How many folders deep under the home folder git repositories are looked for.
+const DEPTH: usize = 3;
+/// The most folders listed at once, so the links stay in sight. Typing finds the others.
+const FOLDER_ROWS: usize = 10;
+
+/// One line of the list. `More` and `Heading` are never selected.
+#[derive(Debug, PartialEq)]
+enum Row {
+    /// A folder to open, and what it is: "recent", "git" or "".
+    Folder(PathBuf, &'static str),
+    /// No folder to open: none matches what's typed, or there are none yet.
+    Nothing,
+    /// How many more folders there are than `FOLDER_ROWS`.
+    More(usize),
+    /// A gap between groups, or a group's title.
+    Heading(&'static str),
+    /// One of `LINKS`.
+    Link(usize),
+}
+
+struct Welcome {
+    home: PathBuf,
+    /// Recent projects, then the repositories found in `home`.
+    projects: Vec<(PathBuf, &'static str)>,
+    input: Buffer,
+    rows: Vec<Row>,
+    list: ListState,
+    /// Where the list was drawn, for clicks.
+    list_area: Rect,
+    message: Option<String>,
+}
+
+/// Shows the welcome until a folder is picked, or `None` to quit. Reads the terminal's events
+/// itself, so it runs before anything else does.
+pub fn run(terminal: &mut DefaultTerminal, config: &Path) -> io::Result<Option<PathBuf>> {
+    let settings: Value = (fs::read(config).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    if let Some(accent) = settings["accent"].as_str() {
+        theme::set_accent(accent);
+    }
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = home.canonicalize().unwrap_or(home);
+    let mut projects: Vec<_> = (session::recent(config).into_iter())
+        .map(|root| (root, "recent"))
+        .collect();
+    let mut repos = Vec::new();
+    find_repos(&home, DEPTH, &mut repos);
+    repos.sort();
+    for repo in repos {
+        if !projects.iter().any(|(root, _)| *root == repo) {
+            projects.push((repo, "git"));
+        }
+    }
+    let mut welcome = Welcome::new(home, projects);
+    loop {
+        terminal.draw(|frame| welcome.draw(frame))?;
+        if let Break(choice) = welcome.handle(event::read()?) {
+            return Ok(choice);
+        }
+    }
+}
+
+/// Starts kalipso-cli again in this terminal, on the welcome. Returns only if that fails.
+pub fn reexec() -> io::Error {
+    // By the name it was started with, so PATH finds a newer kalipso-cli if one was installed since.
+    let program = env::args_os()
+        .next()
+        .unwrap_or_else(|| "kalipso-cli".into());
+    Command::new(program).env(VAR, "1").exec()
+}
+
+/// Git repositories in `dir`, down to `depth` folders deep, skipping hidden folders and those
+/// inside another repository. Symlinks aren't followed, so it can't loop.
+// ponytail: runs before the first frame; move it to a thread if a big home folder makes that slow.
+fn find_repos(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        if hidden || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        if path.join(".git").exists() {
+            found.push(path);
+        } else if depth > 1 {
+            find_repos(&path, depth - 1, found);
+        }
+    }
+}
+
+/// `path` with the home folder as `~`.
+fn tilde(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// The folders `text` points at. A path (from `/` or `~/`) gives the subfolders that start with
+/// its last part, after the folder itself when it ends in `/`. Other text filters `projects`.
+fn candidates(
+    text: &str,
+    projects: &[(PathBuf, &'static str)],
+    home: &Path,
+) -> Vec<(PathBuf, &'static str)> {
+    if text.is_empty() {
+        return projects.to_vec();
+    }
+    if !(text.starts_with('/') || text == "~" || text.starts_with("~/")) {
+        let names: Vec<String> = projects.iter().map(|(path, _)| tilde(path, home)).collect();
+        // Words in order, as "aurea web" for aurea-web: the letters only have to come in order.
+        return (modal::rank(&names, &text.replace(' ', "")).into_iter())
+            .map(|index| projects[index].clone())
+            .collect();
+    }
+    let expanded = match text.strip_prefix('~') {
+        Some(rest) => format!("{}{rest}", home.display()),
+        None => text.to_owned(),
+    };
+    let (dir, prefix) = expanded.rsplit_once('/').unwrap_or(("", &expanded));
+    let dir = Path::new(if dir.is_empty() { "/" } else { dir });
+    let tag = |path: &Path| {
+        (projects.iter())
+            .find(|(root, _)| root == path)
+            .map_or("", |p| p.1)
+    };
+    let mut found = Vec::new();
+    if prefix.is_empty() && dir.is_dir() {
+        found.push((dir.to_path_buf(), tag(dir)));
+    }
+    let mut subfolders: Vec<PathBuf> = (fs::read_dir(dir).into_iter().flatten().flatten())
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(prefix) && (prefix.starts_with('.') || !name.starts_with('.'))
+        })
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    subfolders.sort();
+    found.extend(subfolders.into_iter().map(|path| {
+        let tag = tag(&path);
+        (path, tag)
+    }));
+    found
+}
+
+impl Welcome {
+    fn new(home: PathBuf, projects: Vec<(PathBuf, &'static str)>) -> Welcome {
+        let mut welcome = Welcome {
+            home,
+            projects,
+            input: Buffer::from_text(""),
+            rows: Vec::new(),
+            list: ListState::default(),
+            list_area: Rect::default(),
+            message: None,
+        };
+        welcome.refilter();
+        welcome
+    }
+
+    /// The rows for what's typed now, with the first selected.
+    fn refilter(&mut self) {
+        let folders = candidates(&self.input.text(), &self.projects, &self.home);
+        let more = folders.len().saturating_sub(FOLDER_ROWS);
+        self.rows = (folders.into_iter().take(FOLDER_ROWS))
+            .map(|(path, tag)| Row::Folder(path, tag))
+            .collect();
+        if self.rows.is_empty() {
+            self.rows.push(Row::Nothing);
+        }
+        if more > 0 {
+            self.rows.push(Row::More(more));
+        }
+        self.rows
+            .extend([Row::Heading(""), Row::Heading("Learn on kalipso.sh")]);
+        self.rows.extend((0..LINKS.len()).map(Row::Link));
+        self.list.select(Some(0));
+    }
+
+    fn handle(&mut self, event: Event) -> ControlFlow<Option<PathBuf>> {
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                self.message = None;
+                let page = self.list_area.height.max(2) as isize - 1;
+                match key.code {
+                    KeyCode::Esc if !self.input.text().is_empty() => {
+                        self.input = Buffer::from_text("");
+                        self.refilter();
+                    }
+                    KeyCode::Esc => return Break(None),
+                    KeyCode::Char('q' | 'c') if key.modifiers == KeyModifiers::CONTROL => {
+                        return Break(None);
+                    }
+                    KeyCode::Enter => return self.open(),
+                    KeyCode::Tab => self.complete(),
+                    KeyCode::Up => self.step(-1),
+                    KeyCode::Down => self.step(1),
+                    KeyCode::PageUp => self.step(-page),
+                    KeyCode::PageDown => self.step(page),
+                    _ => {
+                        let before = self.input.text();
+                        self.input.edit_key(key, 1, "");
+                        if self.input.text() != before {
+                            self.refilter();
+                        }
+                    }
+                }
+            }
+            Event::Paste(text) => {
+                self.input.insert(&text.replace(['\r', '\n'], ""));
+                self.refilter();
+            }
+            Event::Mouse(mouse) => match mouse.kind {
+                MouseEventKind::ScrollUp => self.step(-1),
+                MouseEventKind::ScrollDown => self.step(1),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some(row) = self.row_at(mouse.column, mouse.row) {
+                        self.list.select(Some(row));
+                        return self.open();
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        Continue(())
+    }
+
+    /// Moves the selection `by` rows, on past those never selected, which are never first or last.
+    fn step(&mut self, by: isize) {
+        let last = self.rows.len() as isize - 1;
+        let mut at = (self.list.selected().unwrap_or(0) as isize + by).clamp(0, last);
+        while matches!(self.rows[at as usize], Row::Heading(_) | Row::More(_)) {
+            at += by.signum();
+        }
+        self.list.select(Some(at as usize));
+    }
+
+    /// The row at a screen position, unless it's one never selected.
+    fn row_at(&self, column: u16, row: u16) -> Option<usize> {
+        if !self.list_area.contains(Position::new(column, row)) {
+            return None;
+        }
+        let index = self.list.offset() + (row - self.list_area.y) as usize;
+        (self.rows.get(index)).filter(|row| !matches!(row, Row::Heading(_) | Row::More(_)))?;
+        Some(index)
+    }
+
+    /// Opens the selected row: a folder ends the welcome, a link opens in the browser.
+    fn open(&mut self) -> ControlFlow<Option<PathBuf>> {
+        match &self.rows[self.list.selected().unwrap_or(0)] {
+            Row::Folder(path, _) => return Break(Some(path.clone())),
+            Row::Link(index) => {
+                let url = LINKS[*index].2;
+                self.message = Some(match term::open_url(url) {
+                    Ok(()) => format!("Opening {url}"),
+                    Err(err) => format!("Can't open {url}: {err}"),
+                });
+            }
+            Row::Nothing | Row::More(_) | Row::Heading(_) => {}
+        }
+        Continue(())
+    }
+
+    /// Tab: the selected folder's path in the field, to go on into its subfolders.
+    fn complete(&mut self) {
+        let Some(Row::Folder(path, _)) = self.list.selected().map(|index| &self.rows[index]) else {
+            return;
+        };
+        let mut text = tilde(path, &self.home);
+        if !text.ends_with('/') {
+            text.push('/');
+        }
+        self.input = Buffer::from_text("");
+        self.input.insert(&text);
+        self.refilter();
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        let screen = frame.area();
+        let width = screen.width.min(100);
+        let area = Rect {
+            x: screen.x + (screen.width - width) / 2,
+            width,
+            ..screen
+        };
+        let [title, field, list, footer] = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Length(2),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        let accent = Style::new().fg(theme::accent());
+        let muted = Style::new().fg(theme::MUTED);
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+
+        let version = concat!(" v", env!("CARGO_PKG_VERSION"));
+        let heading = Line::from(vec![
+            Span::styled("Kalipso", accent.add_modifier(Modifier::BOLD)),
+            Span::styled(version, muted),
+            Span::raw("  Multi-agent open-source IDE for the terminal"),
+        ]);
+        frame.render_widget(Paragraph::new(vec![Line::default(), heading]), title);
+
+        let label = "Open a folder › ";
+        let [label_area, input_area] =
+            Layout::horizontal([Constraint::Length(label.width() as u16), Constraint::Min(1)])
+                .areas(Rect { height: 1, ..field });
+        frame.render_widget(Paragraph::new(Span::styled(label, bold)), label_area);
+        let text = &self.input.lines()[0];
+        let display = col_to_display(text, self.input.cursor.col);
+        let left = (display + 1).saturating_sub(input_area.width as usize);
+        if text.is_empty() {
+            let hint = "a path like ~/code/app, or a word to find a project";
+            frame.render_widget(Paragraph::new(Span::styled(hint, muted)), input_area);
+        } else {
+            let selected = self
+                .input
+                .selection()
+                .map(|(start, end)| (start.col, end.col));
+            let line = render_line(text, &[], selected, left, input_area.width as usize);
+            frame.render_widget(Paragraph::new(line), input_area);
+        }
+        frame.set_cursor_position((input_area.x + (display - left) as u16, input_area.y));
+
+        let width = list.width as usize;
+        let items: Vec<ListItem> = (self.rows.iter())
+            .map(|row| ListItem::new(self.row_line(row, width)))
+            .collect();
+        let highlight = Style::new().fg(Color::Black).bg(theme::accent());
+        frame.render_stateful_widget(
+            List::new(items).highlight_style(highlight),
+            list,
+            &mut self.list,
+        );
+        self.list_area = list;
+
+        let line = match &self.message {
+            Some(message) => Line::from(Span::styled(message.clone(), muted)),
+            None => {
+                let mut spans = Vec::new();
+                for (key, what) in [
+                    ("↑↓", "move"),
+                    ("Enter", "open"),
+                    ("Tab", "complete"),
+                    ("Esc", "quit"),
+                ] {
+                    spans.push(Span::styled(key, accent.add_modifier(Modifier::BOLD)));
+                    spans.push(Span::raw(format!(" {what}  ")));
+                }
+                Line::from(spans)
+            }
+        };
+        frame.render_widget(Paragraph::new(line), footer);
+    }
+
+    /// A row as shown: what it opens on the left, what it is on the right.
+    fn row_line(&self, row: &Row, width: usize) -> Line<'static> {
+        let muted = Style::new().fg(theme::MUTED);
+        let (left, right) = match row {
+            Row::Folder(path, tag) => (vec![Span::raw(tilde(path, &self.home))], *tag),
+            Row::Nothing => {
+                let text = if self.input.text().is_empty() {
+                    "No projects yet: type a folder's path to open it"
+                } else {
+                    "No folder matches"
+                };
+                (vec![Span::styled(text, muted)], "")
+            }
+            Row::More(more) => {
+                let text = format!("… and {more} more: type to find them");
+                (vec![Span::styled(text, muted)], "")
+            }
+            Row::Heading(title) => {
+                let bold = Style::new().add_modifier(Modifier::BOLD);
+                return Line::from(Span::styled(*title, bold));
+            }
+            Row::Link(index) => {
+                let (kind, title, url) = LINKS[*index];
+                let url = url.trim_start_matches("https://");
+                let spans = vec![Span::styled(format!("{kind:<10}"), muted), Span::raw(title)];
+                (spans, url)
+            }
+        };
+        let mut spans = vec![Span::raw("  ")];
+        spans.extend(left);
+        let used: usize = spans.iter().map(Span::width).sum();
+        let gap = width.saturating_sub(used + right.width() + 2).max(2);
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled(right, muted));
+        Line::from(spans)
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/welcome.rs"]
+mod tests;
