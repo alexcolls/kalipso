@@ -1089,7 +1089,8 @@ fn open_files_and_tabs_are_saved_as_they_change_and_reopened() {
     app.editor.go_to(2, |_| 3);
     app.editor.open_view("a diff".into(), "+x\n");
     app.editor.open(&dir.join("b.txt")).unwrap();
-    for kind in [Kind::Claude, Kind::Shell, Kind::Codex] {
+    let codex = Kind::all().find(|kind| kind.name() == "codex").unwrap();
+    for kind in [Kind::Claude, Kind::Shell, codex] {
         app.claude.new_tab(kind, None).unwrap();
     }
     app.claude.cycle(-1);
@@ -1129,7 +1130,7 @@ fn open_files_and_tabs_are_saved_as_they_change_and_reopened() {
     assert_eq!(active, 0, "b.txt is gone, so a.txt is the one left");
     let (tabs, active) = again.claude.saved();
     let kinds: Vec<Kind> = tabs.iter().map(|(kind, _)| *kind).collect();
-    assert_eq!(kinds, [Kind::Claude, Kind::Shell, Kind::Codex]);
+    assert_eq!(kinds, [Kind::Claude, Kind::Shell, codex]);
     assert_eq!(
         tabs[0].1.as_deref(),
         Some(id.as_str()),

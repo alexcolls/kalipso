@@ -51,9 +51,7 @@ pub fn restore(
     editor.restore(&files, index("file"));
     let tabs = (list("tabs").iter())
         .filter_map(|tab| {
-            let kind = Kind::ALL
-                .into_iter()
-                .find(|kind| tab["kind"] == kind.name())?;
+            let kind = Kind::all().find(|kind| tab["kind"] == kind.name())?;
             Some((kind, tab["session"].as_str().map(str::to_owned)))
         })
         .collect();

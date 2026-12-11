@@ -1,6 +1,7 @@
-//! Claude Code, and Codex, run unmodified in the Claude pane. People sign in through their own
-//! logins, with their plan or a key. Kalipso never sees or stores those credentials: each tab is a
-//! terminal running `claude` or `codex`, as if it had been typed in a shell.
+//! Claude Code, and the other coding agents' CLIs, run unmodified in the Claude pane. People sign
+//! in through their own logins, with their plan or a key. Kalipso never sees or stores those
+//! credentials: each tab is a terminal running `claude`, `codex` and the like, as if it had been
+//! typed in a shell.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,41 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// The model and effort until the user picks others.
 pub const DEFAULT: (&str, &str) = ("claude-opus-5-5", "xhigh");
 const INSTALL: &str = "curl -fsSL https://claude.ai/install.sh | bash";
-const CODEX_INSTALL: &str = "npm install -g @openai/codex";
+
+/// A coding agent's CLI other than Claude Code, which runs as it is, offered for install first if
+/// it's missing. It can't be told a session id, so a reopened tab runs it with `resume`, which
+/// picks up its last session there: as close as it gets to its own.
+#[derive(PartialEq, Eq, Debug)]
+pub struct Agent {
+    pub label: &'static str,
+    pub program: &'static str,
+    pub install: &'static str,
+    pub args: &'static [&'static str],
+    pub resume: &'static [&'static str],
+}
+
+const fn agent_row(
+    label: &'static str,
+    program: &'static str,
+    install: &'static str,
+    resume: &'static [&'static str],
+) -> Agent {
+    Agent {
+        label,
+        program,
+        install,
+        args: &[],
+        resume,
+    }
+}
+
+/// In the order of Alt+T's menu, after the terminal and Claude Code.
+pub static AGENTS: [Agent; 1] = [agent_row(
+    "Codex",
+    "codex",
+    "npm install -g @openai/codex",
+    &["resume", "--last"],
+)];
 
 /// Runs a program, or offers its installer first. $1 is the program, $2 its name, $3 the install
 /// command, and the rest are the program's arguments.
@@ -73,14 +108,11 @@ pub fn launch(
     command
 }
 
-/// The command for a Codex tab in `root`, with `env` added to what it inherits. With `resume`,
-/// it picks up the last session there. Codex can't be told an id to start one under, so that's
-/// as close as a reopened tab gets to its own.
-pub fn codex(root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
-    let mut command = command("codex", "Codex", CODEX_INSTALL, root, env);
-    if resume {
-        command.args(["resume", "--last"]);
-    }
+/// The command for `agent`'s tab in `root`, with `env` added to what it inherits. With `resume`,
+/// it picks up the last session there.
+pub fn agent(agent: &Agent, root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
+    let mut command = command(agent.program, agent.label, agent.install, root, env);
+    command.args(if resume { agent.resume } else { agent.args });
     command
 }
 
@@ -417,8 +449,9 @@ mod tests {
             "the prompt is the first message"
         );
 
-        assert!(words(codex(root, &[], true)).ends_with(" resume --last"));
-        assert!(!words(codex(root, &[], false)).contains("resume"));
+        let codex = &AGENTS[0];
+        assert!(words(agent(codex, root, &[], true)).ends_with(" resume --last"));
+        assert!(!words(agent(codex, root, &[], false)).contains("resume"));
 
         let id = new_id();
         let parts: Vec<usize> = id.split('-').map(str::len).collect();
