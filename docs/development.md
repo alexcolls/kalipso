@@ -42,7 +42,7 @@ items. Cargo doesn't build them as test targets of their own.
 
 All of these run in CI, with `cargo fmt --check` and `cargo clippy`.
 
-Unit tests run `sh` in the Claude pane, and the integration and e2e tests a fake `claude`, so none
+Unit tests run `sh` in the Terminal pane, and the integration and e2e tests a fake `claude`, so none
 starts a real Claude session.
 
 ## Releasing
