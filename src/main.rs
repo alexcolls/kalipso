@@ -11,6 +11,7 @@ mod lsp;
 mod market;
 mod modal;
 mod search;
+mod session;
 mod stats;
 mod term;
 mod theme;
@@ -155,8 +156,11 @@ fn run(
     let mut app = App::new(root, tx.clone());
     market::watch(tx.clone());
     update::watch(tx); // After the settings say whether to.
-    app.claude.resume = resume && claude::has_conversation(&ide::claude_dir(), &app.root);
-    app.start_ide();
+    app.claude.resume = resume
+        .then(|| claude::latest_conversation(&ide::claude_dir(), &app.root))
+        .flatten();
+    app.start_ide(); // Before any tab starts, for Claude's to connect.
+    app.restore_session();
     let mut next_frame = Instant::now();
     loop {
         let first = if app.needs_draw {
