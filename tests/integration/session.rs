@@ -5,7 +5,8 @@ use std::fs;
 
 use crate::support::{Sandbox, lock_file, wait_until};
 
-const ALT_3: &str = "\x1b3";
+/// From the Files tab, round to the Terminal pane's last tab.
+const ALT_LEFT: &str = "\x1b[1;3D";
 const CTRL_Q: &str = "\x11";
 const CLAUDE: &str = "--model claude-opus-5-5 --effort xhigh";
 
@@ -34,7 +35,7 @@ fn it_starts_with_every_pane_and_quits_leaving_the_terminal_as_it_was() {
     for title in ["1 Files", "2 Editor", "3 Terminal", "hello.rs"] {
         kalipso.wait_for(title);
     }
-    kalipso.keys(ALT_3);
+    kalipso.keys(ALT_LEFT);
     kalipso.wait_for("continue var: unset");
     id_after(&sandbox.claude_runs()[0], "--session-id");
     let (_, _, lock) = lock_file(&sandbox.lock_dir());
@@ -66,7 +67,7 @@ fn claude_continues_after_an_update_only_where_it_saved_a_conversation() {
     let sandbox = Sandbox::new("continue");
     let started = |sandbox: &Sandbox| {
         let kalipso = sandbox.start(&[("KALIPSO_CONTINUE", "1")]);
-        kalipso.keys(ALT_3);
+        kalipso.keys(ALT_LEFT);
         kalipso.wait_for("continue var: unset");
         sandbox.claude_runs().pop().unwrap()
     };
@@ -84,7 +85,7 @@ fn claude_continues_after_an_update_only_where_it_saved_a_conversation() {
 fn reopening_the_project_resumes_the_conversation_its_claude_tab_had() {
     let sandbox = Sandbox::new("reopen");
     let mut kalipso = sandbox.start(&[]);
-    kalipso.keys(ALT_3);
+    kalipso.keys(ALT_LEFT);
     kalipso.wait_for("continue var: unset");
     let id = id_after(&sandbox.claude_runs()[0], "--session-id").to_owned();
     fs::write(sandbox.conversation(&id), "{}\n").unwrap(); // As Claude Code would.
@@ -104,7 +105,7 @@ fn reopening_the_project_resumes_the_conversation_its_claude_tab_had() {
     assert_eq!(kalipso.wait_exit(), 0);
 
     let kalipso = sandbox.start(&[]);
-    kalipso.keys(ALT_3);
+    kalipso.keys(ALT_LEFT);
     wait_until("started claude again", || sandbox.claude_runs().len() == 2);
     assert_eq!(id_after(&sandbox.claude_runs()[1], "--resume"), id);
 }

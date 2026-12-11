@@ -8,7 +8,8 @@
 | `desktop/` | The Kalipso program: bundle script, WezTerm config (`kalipso.lua`), launcher |
 | `tests/` | `unit/` (each module's tests, compiled into it through `#[path]`), `integration/` (the binary in a pseudo-terminal, talking to it as Claude Code would), `e2e/` (tmux), `install/` (installers), `fixtures/` (a mock language server), `run.sh` |
 | `install.sh`, `install.ps1`, `install-cli.sh` | Installers |
-| `docs/` | This documentation and its [web viewer](index.html) |
+| `docs/` | This documentation, with the tutorials in `docs/tutorials/` |
+| `site/` | The website: `build.ts` turns `docs/` into the pages, with the styles and scripts in `site/src/` |
 
 ## Build and run
 
@@ -58,15 +59,21 @@ once it passes.
 Every kalipso-cli older than the tag offers it within the hour. Only plain `vX.Y.Z` tags count, so a
 tag like `v1.0.0-rc1` isn't offered.
 
-## Docs site
+## Website
 
-Pushes to `main` that change `docs/` publish this folder to
-[GitHub Pages](https://alexcolls.github.io/kalipso/).
-
-### Viewing these docs locally
-
-The docs web is a static page that fetches the Markdown files, so serve the folder:
+[alexcolls.github.io/kalipso](https://alexcolls.github.io/kalipso/) is built from `docs/` by
+`site/build.ts`, which also reads the themes from `src/theme.rs`, the coding agents from
+`src/claude.rs` and the version from `Cargo.toml`, and stops if it can't. Pushes to `main` that
+change any of them publish it to GitHub Pages; pull requests only build it.
 
 ```sh
-python3 -m http.server -d docs 8000   # then open http://localhost:8000
+cd site
+npm install
+npm run dev     # http://localhost:8000, rebuilt on every page load
+npm run check   # type-check
+npm run build   # into site/dist
 ```
+
+It needs Node 24, and no framework. A new `docs/*.md` shows up on the site by itself. Tutorials go in
+`docs/tutorials/`, numbered, and their ```` ```keys ```` blocks list the keys to press, one per line:
+the keys, two spaces, then what they do. `"text"` in place of keys is something to type.

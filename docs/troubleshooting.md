@@ -30,7 +30,7 @@ local function kalipso_or(key, fallback)
   end)
 end
 
--- Do the same for the other arrows, and Alt+1-3 if you've bound them.
+-- Do the same for the other arrows, and Alt+1-9 if you've bound them.
 { key = 'LeftArrow', mods = 'ALT', action = kalipso_or('LeftArrow', act.ActivatePaneDirection 'Left') },
 ```
 

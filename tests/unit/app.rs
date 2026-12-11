@@ -75,18 +75,32 @@ fn claude_proposes_a_change_and_the_user_accepts_or_rejects_it() {
 }
 
 #[test]
-fn navigation_is_spatial() {
-    use Dir::*;
+fn alt_arrows_walk_tabs_across_panes() {
     use Focus::*;
-    assert_eq!(neighbor(Files, Right), Editor);
-    assert_eq!(neighbor(Editor, Right), Claude);
-    assert_eq!(neighbor(Claude, Left), Editor);
-    assert_eq!(neighbor(Editor, Left), Files);
-    // Moves with nothing in that direction stay put.
-    assert_eq!(neighbor(Files, Left), Files);
-    assert_eq!(neighbor(Claude, Right), Claude);
-    assert_eq!(neighbor(Editor, Up), Editor);
-    assert_eq!(neighbor(Claude, Down), Claude);
+    // Files' 3 tabs, 2 open files, 2 terminal tabs.
+    let tabs = [3, 2, 2];
+    assert_eq!(walk(tabs, Files, 0, 1), (Files, 1));
+    assert_eq!(
+        walk(tabs, Files, 2, 1),
+        (Editor, 0),
+        "past History into the editor"
+    );
+    assert_eq!(walk(tabs, Editor, 1, 1), (Claude, 0));
+    assert_eq!(
+        walk(tabs, Claude, 0, -1),
+        (Editor, 1),
+        "the editor's last tab"
+    );
+    assert_eq!(
+        walk(tabs, Claude, 1, 1),
+        (Files, 0),
+        "round to the Files tab"
+    );
+    assert_eq!(walk(tabs, Files, 0, -1), (Claude, 1));
+    // A pane with no tabs is one stop.
+    assert_eq!(walk([3, 0, 0], Files, 2, 1), (Editor, 0));
+    assert_eq!(walk([3, 0, 0], Editor, 0, 1), (Claude, 0));
+    assert_eq!(walk([3, 0, 0], Claude, 0, 1), (Files, 0));
 }
 
 fn test_app() -> App {
@@ -178,7 +192,7 @@ fn rename_moves_the_open_buffer_and_delete_needs_confirmation() {
     fs::write(dir.join("old.txt"), "text").unwrap();
     app.files.refresh();
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_focus(Focus::Files);
 
     type_text(&mut app, "r");
     type_text(&mut app, "new.txt");
@@ -207,7 +221,7 @@ fn rename_moves_the_open_buffer_and_delete_needs_confirmation() {
 #[test]
 fn quit_and_close_ask_only_when_there_are_unsaved_changes() {
     let (mut app, dir) = app_in("quit");
-    press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
+    app.set_focus(Focus::Editor);
     press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
     press(&mut app, KeyCode::Char('w'), KeyModifiers::ALT);
     assert!(
@@ -237,7 +251,7 @@ fn updates_are_offered_when_idle_with_nothing_unsaved_and_reopen_once_installed(
     let (mut app, dir) = app_in("update");
     let idle = |app: &mut App| (0..OFFER_UPDATE_WHEN_IDLE).for_each(|_| app.handle(Event::Tick));
     app.handle(Event::Update("v9.0.0".into()));
-    press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
+    app.set_focus(Focus::Editor);
     press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
     type_text(&mut app, "x");
     idle(&mut app);
@@ -337,7 +351,7 @@ fn alt_t_opens_a_tab_that_asks_what_to_run_in_it_and_shift_arrows_switch_tabs() 
     let mut app = test_app();
     screen_text(&mut app);
     assert_eq!(app.claude.tabs.len(), 1, "the pane starts with Claude");
-    press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
+    app.set_focus(Focus::Claude);
     press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
     assert!(app.modal.is_none(), "the new tab asks, not a popup");
     assert_eq!((app.claude.tabs.len(), app.claude.active), (2, 1));
@@ -415,7 +429,7 @@ fn f1_lists_every_command_and_runs_the_one_picked() {
             .iter()
             .any(|item| item.contains("Close the focused tab") && item.ends_with("Alt+W"))
     );
-    type_text(&mut app, "go to the editor");
+    type_text(&mut app, "back into the previous pane");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert!(app.modal.is_none());
     assert_eq!(app.focus, Focus::Editor, "the command ran");
@@ -830,7 +844,7 @@ fn popovers_run_commands_change_settings_and_close_on_a_click_outside() {
     };
     assert_eq!(title, "Keys in 2 Editor");
     let has = |name: &str| items.iter().any(|item| item.starts_with(name));
-    assert!(has("Editor: save") && has("Go to the Files pane"));
+    assert!(has("Editor: save") && has("Next tab, on into the next pane"));
     assert!(!has("Files: new file"), "only the focused pane's");
     assert!(!has("Show the keys"), "and only commands with keys");
 
@@ -948,24 +962,43 @@ fn ctrl_b_hides_the_files_and_going_to_them_brings_them_back() {
     assert_eq!(app.focus, Focus::Editor, "focus leaves the hidden pane");
     screen_text(&mut app);
     assert!(app.areas.files.is_empty());
-    app.handle(alt(KeyCode::Char('1')));
-    assert!(!app.hide_files);
+    app.handle(alt(KeyCode::Left));
+    assert!(!app.hide_files && app.focus == Focus::Files);
     app.focus = Focus::Claude;
     ctrl_b(&mut app);
     assert!(!app.hide_files, "Ctrl+B belongs to Claude in its pane");
 }
 
 #[test]
-fn alt_numbers_focus_the_panes() {
+fn alt_numbers_pick_a_tab_in_the_focused_pane_and_alt_arrows_walk_on() {
     let mut app = test_app();
-    for (key, pane) in [
-        ('3', Focus::Claude),
-        ('2', Focus::Editor),
-        ('1', Focus::Files),
-    ] {
-        app.handle(alt(KeyCode::Char(key)));
-        assert_eq!(app.focus, pane);
-    }
+    app.handle(alt(KeyCode::Char('2')));
+    assert_eq!((app.focus, app.left), (Focus::Files, CHANGES));
+    app.handle(alt(KeyCode::Char('9')));
+    assert_eq!(app.left, CHANGES, "no ninth tab: nothing happens");
+
+    app.set_focus(Focus::Editor);
+    app.handle(alt(KeyCode::Char('t')));
+    app.handle(alt(KeyCode::Char('t')));
+    app.handle(alt(KeyCode::Char('1')));
+    assert_eq!((app.focus, app.editor.active), (Focus::Editor, 0));
+    app.handle(alt(KeyCode::Right));
+    assert_eq!((app.focus, app.editor.active), (Focus::Editor, 1));
+    app.handle(alt(KeyCode::Right));
+    assert_eq!(app.focus, Focus::Claude, "on past the editor's last tab");
+    app.handle(alt(KeyCode::Right));
+    assert_eq!(
+        (app.focus, app.left),
+        (Focus::Files, 0),
+        "round to the Files tab"
+    );
+    app.handle(alt(KeyCode::Left));
+    app.handle(alt(KeyCode::Left));
+    assert_eq!(
+        (app.focus, app.editor.active),
+        (Focus::Editor, 1),
+        "back into the editor's last tab"
+    );
 }
 
 #[test]
@@ -1005,10 +1038,10 @@ fn project_search_opens_the_match_with_it_selected() {
     fs::write(dir.join(".env"), "needle=secret").unwrap();
     app.files.refresh();
 
-    press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
+    app.set_focus(Focus::Claude);
     press(&mut app, KeyCode::Char('f'), KeyModifiers::ALT);
     assert!(app.modal.is_none(), "Claude Code uses Alt+F");
-    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_focus(Focus::Files);
     press(&mut app, KeyCode::Char('f'), KeyModifiers::ALT);
     type_text(&mut app, "needle");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -1204,7 +1237,7 @@ fn buttons_open_their_popups_beside_them_and_keys_do_the_same() {
     assert!(out.status.success());
     fs::write(dir.join("a.txt"), "").unwrap();
     app.handle(Event::Git(git::snapshot(&dir, &[])));
-    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_focus(Focus::Files);
     app.set_left(CHANGES);
 
     // A button high in a pane opens its popup below it, and the panes don't fade.
@@ -1355,7 +1388,7 @@ fn the_changes_tab_picks_files_compares_branches_and_runs_git_actions_once_confi
         app.editor.docs[app.editor.active].title(),
         "b.txt main...side"
     );
-    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_focus(Focus::Files);
     press(&mut app, KeyCode::Char('g'), KeyModifiers::NONE);
     let Some(Modal::Confirm { title, .. }) = &app.modal else {
         panic!("taking a file asks first")
@@ -1413,7 +1446,7 @@ fn the_changes_tab_picks_files_compares_branches_and_runs_git_actions_once_confi
     );
     assert_eq!(git_in(&["status", "--porcelain"]), " M a.txt\n");
 
-    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_focus(Focus::Files);
     press(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
     assert_eq!(app.focus, Focus::Claude, "the review runs in a Claude tab");
     assert_eq!(
@@ -1660,7 +1693,7 @@ fn changes_and_history_tabs_open_read_only_diffs() {
     assert!(app.modal.is_none(), "a diff can't be saved");
     assert_eq!(diff(&app), before, "or typed into");
 
-    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_focus(Focus::Files);
     press(&mut app, KeyCode::Down, KeyModifiers::NONE);
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(
@@ -1669,7 +1702,7 @@ fn changes_and_history_tabs_open_read_only_diffs() {
         "a new file has no diff, so it opens"
     );
 
-    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_focus(Focus::Files);
     press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
     assert_eq!(app.left, HISTORY);
     assert!(app.history_running, "opening the tab reads the history");
@@ -1696,7 +1729,7 @@ fn changes_and_history_tabs_open_read_only_diffs() {
         .count();
     assert_eq!(views, 1, "the commit replaced the diff in the same tab");
 
-    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_focus(Focus::Files);
     press(&mut app, KeyCode::PageDown, KeyModifiers::ALT);
     assert_eq!(app.left, 0, "tabs wrap around");
     drop(app);
@@ -2000,11 +2033,11 @@ fn a_late_definition_answer_does_not_pull_the_user_away() {
 
     // Moved to another pane: keystrokes must stay there.
     asked(&mut app);
-    press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
+    app.set_focus(Focus::Claude);
     pump(&mut app, &rx, |app| app.message.is_none());
     assert_eq!(app.focus, Focus::Claude);
     assert_eq!(app.editor.docs[0].buf.cursor.line, 1, "no jump");
-    press(&mut app, KeyCode::Char('2'), KeyModifiers::ALT);
+    app.set_focus(Focus::Editor);
 
     // Moved the cursor.
     asked(&mut app);
@@ -2153,11 +2186,11 @@ fn ctrl_p_finds_a_file_and_stays_out_of_claudes_way() {
     fs::write(dir.join("skipped.txt"), "").unwrap();
     app.files.refresh();
 
-    press(&mut app, KeyCode::Char('3'), KeyModifiers::ALT);
+    app.set_focus(Focus::Claude);
     press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
     assert!(app.modal.is_none(), "Claude Code uses Ctrl+P");
 
-    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_focus(Focus::Files);
     press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
     let Some(Modal::Pick { items, .. }) = &app.modal else {
         panic!("expected the picker")
@@ -2398,7 +2431,7 @@ fn drawing_never_panics_at_any_terminal_size() {
         terminal.draw(|frame| app.draw(frame)).unwrap();
         press(&mut app, KeyCode::Char('z'), KeyModifiers::ALT);
     }
-    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_focus(Focus::Files);
     type_text(&mut app, "n");
     draw_all(&mut app);
     app.modal = Some(Modal::pick(

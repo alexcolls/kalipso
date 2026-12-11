@@ -7,10 +7,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::support::{Claude, Kalipso, Sandbox, lock_file};
+use crate::support::{Claude, Kalipso, Sandbox, lock_file, wait_until};
 
-const ALT_2: &str = "\x1b2";
-const ALT_3: &str = "\x1b3";
+/// From the Files tab, round to the Terminal pane's last tab; from its first, the editor's last.
+const ALT_LEFT: &str = "\x1b[1;3D";
 const ALT_W: &str = "\x1bw";
 const CTRL_S: &str = "\x13";
 
@@ -47,7 +47,7 @@ fn claude_finds_the_editor_through_its_lock_file_and_the_port_it_was_given() {
     let mode = fs::metadata(&lock).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "only the user may read the token");
 
-    kalipso.keys(ALT_3);
+    kalipso.keys(ALT_LEFT);
     kalipso.wait_for(&format!("ide port: {port} true"));
 
     let refused = Claude::connect(port, "not-the-token").err().unwrap();
@@ -113,7 +113,8 @@ fn a_proposed_change_waits_for_the_user_and_claude_gets_their_answer() {
     let file = sandbox.project.join("hello.txt");
 
     propose(&kalipso, &mut claude, &file, 100);
-    kalipso.keys(ALT_2);
+    kalipso.keys(ALT_LEFT); // The terminal,
+    kalipso.keys(ALT_LEFT); // then the editor's last tab: the proposal.
     kalipso.keys(CTRL_S);
     let accepted = claude.answer(100);
     let content = &accepted["result"]["content"];
@@ -124,10 +125,12 @@ fn a_proposed_change_waits_for_the_user_and_claude_gets_their_answer() {
         "hello from disk\n",
         "Claude writes the file itself"
     );
+    // Otherwise the next proposal could be matched on a screen not yet redrawn.
+    let closed = || !kalipso.screen().contains("(proposed)");
+    wait_until("closed the accepted proposal", closed);
 
     propose(&kalipso, &mut claude, &file, 101);
-    kalipso.keys(ALT_2);
-    kalipso.keys(ALT_W);
+    kalipso.keys(ALT_W); // Still in the editor, where the new proposal is the active tab.
     let rejected = claude.answer(101);
     assert_eq!(rejected["result"]["content"][0]["text"], "DIFF_REJECTED");
 }
