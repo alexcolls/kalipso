@@ -62,7 +62,18 @@ const MODEL: &str = "Model: ";
 const EFFORT: &str = "Effort: ";
 const SHOW_HIDDEN: &str = "Show dotfiles and ignored files";
 const AUTO_UPDATE: &str = "Check for updates every hour";
-const RESET_PANES: &str = "Reset the pane sizes";
+/// The command whose row has a ✓ while zoomed.
+const ZOOM: &str = "Zoom the focused pane";
+const SHOW_FILES: &str = "Show the Files pane";
+const SHOW_TERMINAL: &str = "Show the Terminal pane";
+/// The Layout popover's arrangements: the Files and Terminal panes' shares of the width, 0 for
+/// hidden. Each also shows the Terminal pane and ends a zoom. The first is the default.
+const LAYOUTS: [(&str, f32, f32); 4] = [
+    ("Layout: default", 0.18, 0.4),
+    ("Layout: wide editor", 0.15, 0.25),
+    ("Layout: wide terminal", 0.15, 0.6),
+    ("Layout: editor and terminal, half each", 0.0, 0.5),
+];
 const SHOW_QUOTES: &str = "Show market quotes in the footer";
 const AI_COMPLETE: &str = "Suggest code as you type (uses Claude quota)";
 /// Followed by a release's tag.
@@ -368,6 +379,7 @@ pub struct App {
     pub focus: Focus,
     pub zoom: bool,
     pub hide_files: bool,
+    pub hide_claude: bool,
     /// The Files and Claude panes' shares of the width. The editor gets the rest.
     files_width: f32,
     claude_width: f32,
@@ -518,6 +530,7 @@ impl App {
             focus: Focus::Files,
             zoom: false,
             hide_files: false,
+            hide_claude: false,
             files_width,
             claude_width,
             resizing: None,
@@ -672,14 +685,17 @@ impl App {
                 let panes = [
                     "Next tab, on into the next pane",
                     "Previous tab, back into the previous pane",
-                    "Zoom the focused pane",
-                    "Hide or show the Files pane",
+                    ZOOM,
                 ];
                 let mut items: Vec<String> = (panes.into_iter())
                     .filter_map(commands::named)
                     .map(Command::item)
                     .collect();
-                items.extend([RESET_PANES, SHOW_HIDDEN, SHOW_QUOTES].map(str::to_owned));
+                // A setting rather than Ctrl+B's command, which would move the focus first.
+                items.push(format!("{SHOW_FILES:<46}Ctrl+B"));
+                items.push(SHOW_TERMINAL.to_owned());
+                items.extend(LAYOUTS.map(|(name, ..)| name.to_owned()));
+                items.extend([SHOW_HIDDEN, SHOW_QUOTES].map(str::to_owned));
                 ("Layout".to_owned(), items)
             }
             Popover::Theme => {
@@ -959,6 +975,16 @@ impl App {
             Some(self.show_quotes)
         } else if item == AI_COMPLETE {
             Some(self.ai_complete)
+        } else if item.starts_with(ZOOM) {
+            Some(self.zoom)
+        } else if item.starts_with(SHOW_FILES) {
+            Some(!self.hide_files)
+        } else if item == SHOW_TERMINAL {
+            Some(!self.hide_claude)
+        } else if let Some(&(_, files, claude)) = LAYOUTS.iter().find(|layout| layout.0 == item) {
+            let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+            let (shown_files, shown_claude) = self.shown_widths();
+            Some(!self.zoom && near(shown_files, files) && near(shown_claude, claude))
         } else {
             None
         }
@@ -996,8 +1022,17 @@ impl App {
             let url = quote.url();
             self.modal = None;
             return self.open_url(url);
-        } else if item == RESET_PANES {
-            (self.files_width, self.claude_width) = saved_widths(&Value::Null);
+        } else if item.starts_with(SHOW_FILES) {
+            return self.show_panes(self.hide_files, !self.hide_claude);
+        } else if item == SHOW_TERMINAL {
+            return self.show_panes(!self.hide_files, self.hide_claude);
+        } else if let Some(&(_, files, claude)) = LAYOUTS.iter().find(|layout| layout.0 == item) {
+            self.zoom = false;
+            self.show_panes(files > 0.0, true);
+            if files > 0.0 {
+                self.files_width = files;
+            }
+            self.claude_width = claude;
             self.resized = true; // Saved on the next tick.
             return;
         } else if let Some(tag) = item.strip_prefix(UPDATE_TO) {
@@ -2824,8 +2859,26 @@ impl App {
 
     fn set_focus(&mut self, pane: Focus) {
         self.focus = pane;
-        // Going to the files brings them back.
+        // Going to a hidden pane brings it back.
         self.hide_files &= pane != Focus::Files;
+        self.hide_claude &= pane != Focus::Claude;
+    }
+
+    /// The Files and Claude panes' shares of the width, 0 when hidden.
+    fn shown_widths(&self) -> (f32, f32) {
+        let shown = |hidden, width| if hidden { 0.0 } else { width };
+        (
+            shown(self.hide_files, self.files_width),
+            shown(self.hide_claude, self.claude_width),
+        )
+    }
+
+    /// Shows or hides the Files and Terminal panes, moving the focus off one that hides.
+    fn show_panes(&mut self, files: bool, claude: bool) {
+        (self.hide_files, self.hide_claude) = (!files, !claude);
+        if (self.focus == Focus::Files && !files) || (self.focus == Focus::Claude && !claude) {
+            self.focus = Focus::Editor;
+        }
     }
 
     fn on_key(&mut self, key: KeyEvent) {
@@ -2884,10 +2937,7 @@ impl App {
             && key.code == KeyCode::Char('b')
             && self.focus != Focus::Claude
         {
-            self.hide_files = !self.hide_files;
-            if self.hide_files && self.focus == Focus::Files {
-                self.focus = Focus::Editor;
-            }
+            self.show_panes(self.hide_files, !self.hide_claude);
             return true;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q') {
@@ -3885,17 +3935,8 @@ impl App {
     pub fn draw(&mut self, frame: &mut Frame) {
         let active = (self.editor.docs.get(self.editor.active)).and_then(|doc| doc.path.as_deref());
         self.files.set_active(active);
-        let files = if self.hide_files {
-            0.0
-        } else {
-            self.files_width
-        };
-        self.areas = Areas::compute(
-            frame.area(),
-            self.zoom.then_some(self.focus),
-            files,
-            self.claude_width,
-        );
+        let (files, claude) = self.shown_widths();
+        self.areas = Areas::compute(frame.area(), self.zoom.then_some(self.focus), files, claude);
         for pane in Focus::ALL {
             let area = self.areas.get(pane);
             if area.is_empty() {
@@ -4220,7 +4261,8 @@ fn saved_widths(config: &Value) -> (f32, f32) {
             .filter(|share| (0.0..0.9).contains(share))
             .unwrap_or(default)
     };
-    (share("files", 0.18), share("claude", 0.4))
+    let (_, files, claude) = LAYOUTS[0];
+    (share("files", files), share("claude", claude))
 }
 
 /// Where a file's `git status --short` letters put it in the Changes tab, as VS Code does:

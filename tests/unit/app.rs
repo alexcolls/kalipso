@@ -970,6 +970,34 @@ fn ctrl_b_hides_the_files_and_going_to_them_brings_them_back() {
 }
 
 #[test]
+fn layouts_show_hidden_panes_end_a_zoom_and_the_default_resets_everything() {
+    let mut app = test_app();
+    app.focus = Focus::Claude;
+    app.apply_setting(SHOW_TERMINAL);
+    assert!(app.hide_claude);
+    assert_eq!(app.focus, Focus::Editor, "focus leaves the hidden pane");
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    app.zoom = true;
+    let (default, halves) = (LAYOUTS[0].0, LAYOUTS[3].0);
+    assert_eq!(app.is_set(default), Some(false));
+
+    app.apply_setting(halves);
+    assert!(app.hide_files && !app.hide_claude && !app.zoom);
+    assert_eq!(app.is_set(halves), Some(true));
+    assert_eq!(app.is_set(default), Some(false));
+
+    app.apply_setting(default);
+    assert!(!app.hide_files && !app.hide_claude && !app.zoom);
+    assert_eq!(
+        (app.files_width, app.claude_width),
+        saved_widths(&Value::Null)
+    );
+    assert_eq!(app.is_set(default), Some(true));
+    screen_text(&mut app);
+    assert!(!app.areas.files.is_empty() && !app.areas.claude.is_empty());
+}
+
+#[test]
 fn alt_numbers_pick_a_tab_in_the_focused_pane_and_alt_arrows_walk_on() {
     let mut app = test_app();
     app.handle(alt(KeyCode::Char('2')));

@@ -27,9 +27,10 @@ Ctrl+B  Hide or show the Files pane, from any pane but the Terminal
 Alt+Z  Zoom the focused pane, and back
 ```
 
-Dragging a border with the mouse works too. **Layout ▴** in the footer resets the sizes, and also
-chooses whether the Files pane shows dotfiles and ignored files, and whether the footer shows market
-quotes.
+Dragging a border with the mouse works too. **Layout ▴** in the footer hides or shows the Files and
+Terminal panes and picks a layout: default (which also brings back hidden panes and ends a zoom),
+wide editor, wide terminal, or editor and terminal half each. It also chooses whether the Files pane
+shows dotfiles and ignored files, and whether the footer shows market quotes.
 
 ## Turn on a language server
 
