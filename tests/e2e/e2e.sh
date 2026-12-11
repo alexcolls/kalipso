@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end check: drives the real binary in an isolated tmux server, so personal
-# tmux and terminal keybindings are not involved. Usage: tests/e2e.sh
+# tmux and terminal keybindings are not involved. Usage: tests/e2e/e2e.sh
 set -u
-cd "$(dirname "$0")/.." || exit 1
+cd "$(dirname "$0")/../.." || exit 1
 cargo build -q || exit 1
 BIN=$PWD/target/debug/kalipso-cli
 T=(tmux -L "kalipso-test-$$" -f /dev/null)
@@ -105,7 +105,7 @@ git -C "$WORK" -c user.name=t -c user.email=t@example.com commit -qm first
 
 # A fake language server, found on PATH under the name of a real one.
 mkdir "$CONFIG/bin"
-printf '#!/bin/sh\nexec python3 "%s/tests/mock_lsp.py"\n' "$PWD" > "$CONFIG/bin/rust-analyzer"
+printf '#!/bin/sh\nexec python3 "%s/tests/fixtures/mock_lsp.py"\n' "$PWD" > "$CONFIG/bin/rust-analyzer"
 chmod +x "$CONFIG/bin/rust-analyzer"
 # A fake Claude Code that shows how it was started, then is a plain shell. Folders with a real
 # claude are left off PATH, and HOME is a fake one, so the real claude never runs and taking the

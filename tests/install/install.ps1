@@ -1,8 +1,9 @@
 # Drives install.ps1 on Windows against the bundle from desktop/bundle.sh, with copies for downloads,
 # then opens the installed program.
 $ErrorActionPreference = 'Stop'
-$bundle = Join-Path (Split-Path $PSScriptRoot) 'target\bundle'
-$installer = Join-Path (Split-Path $PSScriptRoot) 'install.ps1'
+$root = Split-Path (Split-Path $PSScriptRoot) # The repository, two folders up.
+$bundle = Join-Path $root 'target\bundle'
+$installer = Join-Path $root 'install.ps1'
 $app = Join-Path $env:LOCALAPPDATA 'Programs\Kalipso'
 $badChecksum = $false # Read by the stub below, in a scope install.ps1 is calling it from.
 
