@@ -20,7 +20,7 @@ Kalipso is two separate programs that work well together:
 |---|---|---|
 | **What** | Desktop terminal: [WezTerm](https://wezterm.org) with [a curated config](https://github.com/alexcolls/wezterm-config), ten live-switchable themes and FiraCode Nerd Font | VS Code/Cursor-style IDE that runs entirely in a terminal |
 | **Includes** | Nothing else to install | Project files, git changes and history, an editor, language servers, and Claude Code |
-| **AI** | n/a | [Claude Code](https://claude.com/claude-code) (Opus 5.5 at xhigh effort) and [Codex](https://github.com/openai/codex), next to plain terminals |
+| **AI** | n/a | [Claude Code](https://claude.com/claude-code) (Opus 5.5 at xhigh effort), [Codex](https://github.com/openai/codex), Antigravity CLI, OpenCode, Copilot CLI, Aider, Qwen Code, Cursor CLI, Amp, Crush, Goose and Droid, next to plain terminals |
 | **Platforms** | Linux x86_64, Apple silicon macOS, Windows x86_64 | Linux x86_64, Apple silicon macOS, Windows via WSL |
 
 ```

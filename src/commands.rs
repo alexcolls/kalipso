@@ -152,6 +152,12 @@ pub const COMMANDS: &[Command] = &[
         &[(Char('t'), ALT), (Char('3'), NONE)],
     ),
     keys(
+        "New tab: pick a coding agent",
+        "Alt+T",
+        Pane(Focus::Claude),
+        &[(Char('t'), ALT)],
+    ),
+    keys(
         "Claude pane: scroll back (Esc leaves)",
         "Alt+S",
         Pane(Focus::Claude),
