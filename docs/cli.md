@@ -5,6 +5,12 @@ kalipso-cli path/to/project              # defaults to the current folder
 cargo run --release -- path/to/project   # or from source
 ```
 
+With no folder, from your home folder or `/` (as the Kalipso app starts it from its icon), it
+reopens the project you worked in last, with its files and tabs. The first time there's none, and it
+shows the welcome: a recent project, a git repository found in your home folder, or any folder by
+its path (Tab completes it), and the tutorials and docs on [kalipso.sh](https://kalipso.sh). Typing a
+word finds a project. **Alt+O** brings the welcome back to open another folder.
+
 **Ctrl+Q** quits. With unsaved changes it asks first: `y` quits, Esc stays. Agent sessions stop with
 it, and come back when Kalipso reopens in the folder.
 
@@ -51,8 +57,9 @@ outside closes it. A setting stays open so you can try another; a ✓ marks the 
 - **Git**: commit, compare branches, open a pull request, review, cherry-pick.
 - **Layout**: go to a pane, zoom, hide or show the Files and Terminal panes (a ✓ on those shown),
   and a layout: default (which also brings back hidden panes and ends a zoom), wide editor, wide
-  terminal, or editor and terminal half each. Also whether the Files pane shows dotfiles and
-  ignored files, and whether the footer shows market quotes.
+  terminal, or editor and terminal half each. In the Kalipso window, also the window's opacity,
+  from 40% to 100% (70% by default). Also whether the Files pane shows dotfiles and ignored files,
+  and whether the footer shows market quotes.
 - **Theme**: themes and accent colors, tried out as you move over them.
 - **Stats**: files, lines by language, TODOs, problems in open files, commits, the latest tag,
   contributors, branches, stashes and the remote.
@@ -99,6 +106,7 @@ These work everywhere, including inside the Terminal pane's agents and shells.
 | F1 | Every command, with its keys |
 | Alt+T / Alt+W | New / close a tab in the focused pane. In the Terminal pane, the new tab asks which agent or shell to run |
 | Alt+PgUp / Alt+PgDn | Previous / next tab |
+| Alt+O | Open another folder: back to the welcome. With a tab open or unsaved changes, it asks first |
 | Ctrl+Q | Quit |
 
 If these don't arrive, see [Troubleshooting](troubleshooting.md).

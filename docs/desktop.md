@@ -9,7 +9,8 @@ It keeps its own copy of WezTerm and its config, so a WezTerm you already use is
 
 ## Launching
 
-- From your applications menu or Start menu.
+- From your applications menu or Start menu. It reopens the project you worked in last, with its
+  files and tabs, or the first time shows the welcome, to pick a folder or read the tutorials.
 - From a shell: `kalipso [directory]`. It opens a new window there and gives the shell its prompt back.
 
 When kalipso-cli installs an update, it closes the window and opens a new one, from the new version,
