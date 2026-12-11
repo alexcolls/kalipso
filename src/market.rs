@@ -163,9 +163,19 @@ fn fetch(timeframe: usize) -> Option<Value> {
         TIMEFRAMES[timeframe].2,
         symbols.join(",").replace('^', "%5E")
     );
-    // Yahoo answers 429 to curl's own user agent.
+    // Yahoo answers 429 to curl's own user agent, and now and then 500 to a request that works
+    // a second later: curl tries twice more.
     let out = Command::new("curl")
-        .args(["-fsS", "-m", "10", "-A", "Mozilla/5.0", &url])
+        .args([
+            "-fsS",
+            "-m",
+            "10",
+            "--retry",
+            "2",
+            "-A",
+            "Mozilla/5.0",
+            &url,
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
