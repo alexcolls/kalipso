@@ -6,18 +6,24 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Axis, Block, BorderType, Chart, Clear, Dataset, GraphType, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::changes;
 use crate::commands::Popover;
 use crate::editor::{Buffer, col_to_display, render_line};
+use crate::market::Quote;
 use crate::theme;
-use crate::ui::TabHits;
+use crate::ui::{TabHits, tab_line};
 
 /// Rows the tallest popover shows before it scrolls.
 const POPOVER_ROWS: usize = 18;
+/// The Markets popover's chart, borders included, and how narrow it can be.
+const CHART_WIDTH: u16 = 56;
+const CHART_HEIGHT: u16 = 12;
+const CHART_MIN_WIDTH: u16 = 30;
 
 /// What to do when a popup is answered.
 pub enum Then {
@@ -195,14 +201,16 @@ pub fn rank(items: &[String], filter: &str) -> Vec<usize> {
     scored.into_iter().map(|(_, index)| index).collect()
 }
 
-/// A footer popover: a list right above its button, or in the middle when F1 opened it. Its
-/// settings have a ✓ when `is_set`, given each row's index in `items` and its text. Returns where
-/// it is and where each row is.
+/// A footer popover: a list right above its button, or in the middle when F1 opened it, under
+/// its `tabs` if it has any, with the active one's index. Its settings have a ✓ when `is_set`,
+/// given each row's index in `items` and its text. Returns where it is, where each row is and
+/// where each tab is.
 fn draw_popover(
     frame: &mut Frame,
     modal: &Modal,
     is_set: &dyn Fn(usize, &str) -> Option<bool>,
-) -> (Rect, TabHits) {
+    tabs: Option<(&[String], usize)>,
+) -> (Rect, TabHits, TabHits) {
     let Modal::Pick {
         title,
         items,
@@ -213,10 +221,10 @@ fn draw_popover(
         ..
     } = modal
     else {
-        return (Rect::default(), TabHits::default());
+        return (Rect::default(), TabHits::default(), TabHits::default());
     };
     let screen = frame.area();
-    let rows = shown.len().clamp(1, POPOVER_ROWS) as u16;
+    let rows = shown.len().clamp(1, POPOVER_ROWS) as u16 + u16::from(tabs.is_some());
     let widest = (shown.iter().take(200))
         .map(|&index| items[index].width())
         .max()
@@ -242,12 +250,22 @@ fn draw_popover(
         );
         block = block.title_bottom(typed);
     }
-    let inner = block.inner(area);
+    let mut inner = block.inner(area);
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
     let mut hits = Vec::new();
+    let mut tab_hits = TabHits::default();
+    if let Some((titles, active)) = tabs
+        && !inner.is_empty()
+    {
+        let (line, at) = tab_line(titles, active, Rect { height: 1, ..inner });
+        frame.render_widget(Paragraph::new(line), inner);
+        tab_hits = at;
+        inner.y += 1;
+        inner.height -= 1;
+    }
     if inner.is_empty() {
-        return (area, TabHits(hits));
+        return (area, TabHits(hits), tab_hits);
     }
     if shown.is_empty() {
         let none =
@@ -283,7 +301,81 @@ fn draw_popover(
         frame.render_widget(Paragraph::new(Line::from(line)).style(style), rect);
         hits.push((row, rect));
     }
-    (area, TabHits(hits))
+    (area, TabHits(hits), tab_hits)
+}
+
+/// The Markets popover's chart: a line of `quote`'s prices over the `timeframe`, in a popup
+/// beside the popover at `popover`, level with its row at `row`, on the side with the most room.
+pub fn draw_chart(frame: &mut Frame, quote: &Quote, timeframe: &str, popover: Rect, row: Rect) {
+    let [(start, _), .., (end, _)] = quote.chart[..] else {
+        return; // Not a line.
+    };
+    let screen = frame.area();
+    let right = screen.right().saturating_sub(popover.right());
+    let left = popover.x.saturating_sub(screen.x);
+    let width = right.max(left).min(CHART_WIDTH);
+    let height = CHART_HEIGHT.min(screen.height);
+    if width < CHART_MIN_WIDTH {
+        return; // No room beside it.
+    }
+    let x = match right >= width {
+        true => popover.right(),
+        false => popover.x - width,
+    };
+    // No lower than the popover, which stays off the footer.
+    let y = (row.y.saturating_sub(1))
+        .min(popover.bottom().saturating_sub(height))
+        .max(screen.y);
+    let (low, high) = (quote.chart.iter())
+        .fold((f64::MAX, f64::MIN), |(low, high), &(_, price)| {
+            (low.min(price), high.max(price))
+        });
+    // A flat line in the middle, rather than none.
+    let pad = if high > low {
+        0.0
+    } else {
+        high.abs().max(1.0) / 100.0
+    };
+    let color = match quote.direction() {
+        1 => theme::RISE,
+        -1 => theme::FALL,
+        _ => theme::MUTED,
+    };
+    let line = Dataset::default()
+        .marker(Marker::Braille)
+        .graph_type(GraphType::Line)
+        .style(Style::new().fg(color))
+        .data(&quote.chart);
+    let muted = Style::new().fg(theme::MUTED);
+    let title = format!("{} · {timeframe} {}", quote.name, quote.change_text());
+    let chart = Chart::new(vec![line])
+        .block(popup_block(&title))
+        .x_axis(
+            Axis::default()
+                .bounds([start, end])
+                .labels([format!("{} ago", ago(end - start)), "now".to_owned()])
+                .style(muted),
+        )
+        .y_axis(
+            Axis::default()
+                .bounds([low - pad, high + pad])
+                .labels([quote.format(low - pad), quote.format(high + pad)])
+                .style(muted),
+        );
+    let area = Rect::new(x, y, width, height);
+    frame.render_widget(Clear, area);
+    frame.render_widget(chart, area);
+}
+
+/// How long `secs` seconds is, roughly: `45 min`, `4 h`, `30 d`, `10 y`.
+fn ago(secs: f64) -> String {
+    let secs = secs as u64;
+    match secs / 3600 {
+        0 => format!("{} min", secs / 60),
+        hours @ 1..24 => format!("{hours} h"),
+        hours if hours < 365 * 24 => format!("{} d", hours / 24),
+        hours => format!("{} y", hours / (365 * 24)),
+    }
 }
 
 /// Where a popup `width` by `height` opens by the button at `at`: lined up with its left edge,
@@ -325,19 +417,21 @@ pub(crate) fn popup_block(title: &str) -> Block<'static> {
 }
 
 /// Draws the popup, by the button at `anchor` that opened it, or else in the middle of the
-/// screen. Returns where it is and, for a list, where each row is.
+/// screen, with a popover's `tabs`. Returns where it is and, for a list, where each row is, and
+/// where each tab is.
 pub fn draw_modal(
     frame: &mut Frame,
     modal: &Modal,
     anchor: Option<Rect>,
     is_set: &dyn Fn(usize, &str) -> Option<bool>,
-) -> (Rect, TabHits) {
+    tabs: Option<(&[String], usize)>,
+) -> (Rect, TabHits, TabHits) {
     if let Modal::Pick {
         then: Then::Popover(_),
         ..
     } = modal
     {
-        return draw_popover(frame, modal, is_set);
+        return draw_popover(frame, modal, is_set, tabs);
     }
     let screen = frame.area();
     // Fade what's behind, so the eye goes to the popup. Popovers stay by their button and don't.
@@ -396,7 +490,7 @@ pub fn draw_modal(
     frame.render_widget(block, area);
     let mut hits = Vec::new();
     if inner.is_empty() {
-        return (area, TabHits(hits)); // Too small to show anything inside the border.
+        return (area, TabHits(hits), TabHits::default()); // Too small to show anything inside the border.
     }
     match modal {
         Modal::Confirm { .. } => {
@@ -459,5 +553,5 @@ pub fn draw_modal(
             frame.set_cursor_position((inner.x + 8 + filter.width() as u16, inner.y));
         }
     }
-    (area, TabHits(hits))
+    (area, TabHits(hits), TabHits::default())
 }
