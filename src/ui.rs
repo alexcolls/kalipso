@@ -1,4 +1,4 @@
-//! Small widgets shared by the panes: tab rows and button rows, with where each tab or button
+//! Small widgets shared by the panes: tab rows and action rows, with where each tab or button
 //! landed for mouse clicks.
 
 use ratatui::layout::{Position, Rect};
@@ -81,33 +81,48 @@ pub fn tab_line(titles: &[String], active: usize, area: Rect) -> (Line<'static>,
 
 const MORE: &str = "…";
 
-/// Buttons laid out from the top of `area`, wrapping onto as many rows as they need, and
-/// where each one is.
-pub fn button_rows<'a>(
-    titles: impl Iterator<Item = &'a str>,
-    area: Rect,
-) -> (Vec<Line<'static>>, TabHits) {
+/// A pane's actions on one row of `area`, each its key in the accent color and then its name,
+/// as many as fit. When some don't, a … ends the row and stands for them: its hit is
+/// `titles.len()`, and the hits before it are the first actions, in order.
+pub fn action_row(titles: &[&str], area: Rect) -> (Line<'static>, TabHits) {
+    const GAP: u16 = 2;
     let key_style = Style::new()
-        .fg(Color::Black)
-        .bg(Color::Gray)
+        .fg(crate::theme::accent())
         .add_modifier(Modifier::BOLD);
     let label_style = Style::new().fg(Color::Gray);
-    let (mut rows, mut hits) = (vec![Line::default()], Vec::new());
-    let mut x = 0;
-    for (index, title) in titles.enumerate() {
-        let width = title.width() as u16 + 2;
-        if x > 0 && x + width > area.width {
-            rows.push(Line::default());
-            x = 0;
+    let widths: Vec<u16> = titles.iter().map(|title| title.width() as u16).collect();
+    let all = widths.iter().sum::<u16>() + GAP * (widths.len() as u16).saturating_sub(1);
+    let room = if all <= area.width {
+        area.width
+    } else {
+        area.width.saturating_sub(GAP + MORE.width() as u16)
+    };
+    let (mut line, mut hits, mut end) = (Line::default(), Vec::new(), 0);
+    for (index, (title, width)) in titles.iter().zip(widths).enumerate() {
+        let x = if index == 0 { 0 } else { end + GAP };
+        if x + width > room {
+            break;
         }
-        let row = rows.len() as u16 - 1;
-        hits.push((index, Rect::new(area.x + x, area.y + row, width, 1)));
-        let line = rows.last_mut().expect("a row");
+        if index > 0 {
+            line.spans.push(Span::raw(" ".repeat(GAP as usize)));
+        }
+        hits.push((index, Rect::new(area.x + x, area.y, width, 1)));
         let (key, label) = title.split_once(' ').unwrap_or((title, ""));
-        line.spans.push(Span::styled(format!(" {key} "), key_style));
+        line.spans.push(Span::styled(key.to_owned(), key_style));
         line.spans
-            .push(Span::styled(format!(" {label} "), label_style));
-        x += width + 1;
+            .push(Span::styled(format!(" {label}"), label_style));
+        end = x + width;
     }
-    (rows, TabHits(hits))
+    if hits.len() < titles.len() {
+        let x = if hits.is_empty() { 0 } else { end + GAP };
+        line.spans.push(Span::raw(" ".repeat((x - end) as usize)));
+        line.spans.push(Span::styled(MORE, key_style));
+        // The space before it takes clicks too, so it isn't a one-cell target.
+        let left = x.saturating_sub(1).max(end);
+        hits.push((
+            titles.len(),
+            Rect::new(area.x + left, area.y, x + 1 - left, 1),
+        ));
+    }
+    (line, TabHits(hits))
 }

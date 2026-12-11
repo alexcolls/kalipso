@@ -1,10 +1,11 @@
-//! Market quotes for the footer: Yahoo Finance's last prices and today's change, all in one
-//! request every minute.
+//! Market quotes for the footer: Yahoo Finance's last prices and their change over the picked
+//! timeframe, all in one request every minute.
 
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::SyncSender;
-use std::thread;
+use std::thread::{self, Thread};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -35,8 +36,33 @@ pub const SYMBOLS: [(&str, &str, &str); 19] = [
 ];
 pub const EVERY: Duration = Duration::from_secs(60);
 
+const HOUR: u64 = 3600;
+const DAY: u64 = 24 * HOUR;
+
+/// The Markets popover's tabs: how many seconds back each one's change goes, and Yahoo's range
+/// and interval of the prices that reach that far. D1's, with none, is Yahoo's change since the
+/// last close.
+pub const TIMEFRAMES: [(&str, u64, &str); 11] = [
+    ("H1", HOUR, "range=2d&interval=5m"),
+    ("H4", 4 * HOUR, "range=2d&interval=5m"),
+    ("D1", 0, "range=1d&interval=5m"),
+    ("WK", 7 * DAY, "range=1mo&interval=1d"),
+    ("MN", 30 * DAY, "range=3mo&interval=1d"),
+    ("QT", 90 * DAY, "range=6mo&interval=1d"),
+    ("ST", 180 * DAY, "range=1y&interval=1d"),
+    ("YR", 365 * DAY, "range=2y&interval=1d"),
+    ("Y3", 3 * 365 * DAY, "range=4y&interval=1wk"),
+    ("Y5", 5 * 365 * DAY, "range=6y&interval=1wk"),
+    ("Y10", 10 * 365 * DAY, "range=11y&interval=1wk"),
+];
+pub const D1: usize = 2;
+
 /// Whether to fetch quotes, a setting in the Markets popover.
 pub static ENABLED: AtomicBool = AtomicBool::new(true);
+/// The timeframe of the changes to fetch, an index into [`TIMEFRAMES`].
+pub static TIMEFRAME: AtomicUsize = AtomicUsize::new(D1);
+/// The thread [`watch`] started, for [`refresh`] to wake.
+static WATCHER: OnceLock<Thread> = OnceLock::new();
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Quote {
@@ -46,16 +72,24 @@ pub struct Quote {
     /// The last price, as Yahoo shows it with `decimals`.
     pub price: f64,
     pub decimals: usize,
-    /// Today's change, in percent.
+    /// The change over the timeframe, in percent.
     pub change: f64,
     /// Whether its market is in its regular session.
     pub open: bool,
+    /// Its prices over the timeframe, as (unix time, price), from the one the change is from to
+    /// now's.
+    pub chart: Vec<(f64, f64)>,
 }
 
 impl Quote {
     /// The price with thousands separators: `48,111.61`.
     pub fn price_text(&self) -> String {
-        let text = format!("{:.*}", self.decimals, self.price.abs());
+        self.format(self.price)
+    }
+
+    /// A price of this one's as Yahoo shows them: with its decimals, and thousands separators.
+    pub fn format(&self, price: f64) -> String {
+        let text = format!("{:.*}", self.decimals, price.abs());
         let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
         let mut grouped = String::new();
         for (i, digit) in whole.chars().enumerate() {
@@ -64,14 +98,14 @@ impl Quote {
             }
             grouped.push(digit);
         }
-        let sign = if self.price < 0.0 { "-" } else { "" };
+        let sign = if price < 0.0 { "-" } else { "" };
         match fraction {
             "" => format!("{sign}{grouped}"),
             _ => format!("{sign}{grouped}.{fraction}"),
         }
     }
 
-    /// Today's change with an arrow, as a minus is easy to miss in thin fonts: `▲0.15%`.
+    /// The change with an arrow, as a minus is easy to miss in thin fonts: `▲0.15%`.
     /// Under half a hundredth of a percent is flat, with no arrow.
     pub fn change_text(&self) -> String {
         match self.direction() {
@@ -81,7 +115,7 @@ impl Quote {
         }
     }
 
-    /// 1 for up today, -1 for down, 0 for flat.
+    /// 1 for up, -1 for down, 0 for flat.
     pub fn direction(&self) -> i8 {
         if self.change >= 0.005 {
             1
@@ -99,37 +133,57 @@ impl Quote {
     }
 }
 
-/// Sends `Event::Quotes` now, then every minute while [`ENABLED`]: the quotes, or `None` when
-/// the request failed.
+/// Sends `Event::Quotes` now, then every minute while [`ENABLED`], or at once on a [`refresh`]:
+/// the [`TIMEFRAME`] and its quotes, or `None` when the request failed.
 pub fn watch(tx: SyncSender<Event>) {
-    thread::spawn(move || {
+    let watcher = thread::spawn(move || {
         loop {
             if ENABLED.load(Ordering::Relaxed) {
-                let quotes = fetch()
-                    .map(|json| parse(&json, now()))
+                let timeframe = TIMEFRAME.load(Ordering::Relaxed);
+                let quotes = fetch(timeframe)
+                    .map(|json| parse(&json, now(), timeframe))
                     .filter(|q| !q.is_empty());
-                if tx.send(Event::Quotes(quotes)).is_err() {
+                if tx.send(Event::Quotes(timeframe, quotes)).is_err() {
                     break;
                 }
             }
-            thread::sleep(EVERY);
+            thread::park_timeout(EVERY);
         }
     });
+    let _ = WATCHER.set(watcher.thread().clone());
+}
+
+/// Fetches now, as the timeframe changed, rather than at the next minute.
+pub fn refresh() {
+    if let Some(watcher) = WATCHER.get() {
+        watcher.unpark();
+    }
 }
 
 fn now() -> u64 {
     (SystemTime::now().duration_since(UNIX_EPOCH)).map_or(0, |time| time.as_secs())
 }
 
-fn fetch() -> Option<Value> {
+fn fetch(timeframe: usize) -> Option<Value> {
     let symbols: Vec<_> = SYMBOLS.iter().map(|(_, symbol, _)| *symbol).collect();
     let url = format!(
-        "https://query1.finance.yahoo.com/v7/finance/spark?range=1d&interval=1d&symbols={}",
+        "https://query1.finance.yahoo.com/v7/finance/spark?{}&symbols={}",
+        TIMEFRAMES[timeframe].2,
         symbols.join(",").replace('^', "%5E")
     );
-    // Yahoo answers 429 to curl's own user agent.
+    // Yahoo answers 429 to curl's own user agent, and now and then 500 to a request that works
+    // a second later: curl tries twice more.
     let out = Command::new("curl")
-        .args(["-fsS", "-m", "10", "-A", "Mozilla/5.0", &url])
+        .args([
+            "-fsS",
+            "-m",
+            "10",
+            "--retry",
+            "2",
+            "-A",
+            "Mozilla/5.0",
+            &url,
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -138,18 +192,40 @@ fn fetch() -> Option<Value> {
     serde_json::from_slice(&out.stdout).ok()
 }
 
-/// The quotes in Yahoo's answer, in [`SYMBOLS`]' order, open or not at unix time `now`. Those
-/// it lacks, or has no number for, are left out.
-fn parse(json: &Value, now: u64) -> Vec<Quote> {
+/// The quotes in Yahoo's answer, in [`SYMBOLS`]' order, open or not at unix time `now`, with
+/// their change over the `timeframe`. Those it lacks, or has no number for, are left out, as
+/// are those with no price that far back.
+fn parse(json: &Value, now: u64, timeframe: usize) -> Vec<Quote> {
     let results = json["spark"]["result"].as_array().map_or(&[][..], |r| r);
+    let back = TIMEFRAMES[timeframe].1;
     (SYMBOLS.iter())
         .filter_map(|&(label, symbol, name)| {
             let result = results.iter().find(|result| result["symbol"] == symbol)?;
-            let meta = &result["response"][0]["meta"];
+            let response = &result["response"][0];
+            let meta = &response["meta"];
             let price = meta["regularMarketPrice"]
                 .as_f64()
                 .filter(|p| p.is_finite())?;
-            let change = (meta["regularMarketChangePercent"].as_f64()).filter(|c| c.is_finite())?;
+            let times = response["timestamp"].as_array().map_or(&[][..], |t| t);
+            let closes =
+                (response["indicators"]["quote"][0]["close"].as_array()).map_or(&[][..], |c| c);
+            let bars: Vec<(u64, f64)> = (times.iter().zip(closes))
+                .filter_map(|(time, close)| Some((time.as_u64()?, close.as_f64()?)))
+                .collect();
+            let (change, start) = match back {
+                0 => (meta["regularMarketChangePercent"].as_f64(), 0),
+                // From the last close at or before then: then to within one bar.
+                _ => {
+                    let then = now.saturating_sub(back);
+                    let start = bars.iter().rposition(|&(time, _)| time <= then)?;
+                    (Some((price / bars[start].1 - 1.0) * 100.0), start)
+                }
+            };
+            let change = change.filter(|c| c.is_finite())?;
+            let chart = (bars[start..].iter())
+                .map(|&(time, close)| (time as f64, close))
+                .chain([(now as f64, price)])
+                .collect();
             let session = &meta["currentTradingPeriod"]["regular"];
             let open = match (session["start"].as_u64(), session["end"].as_u64()) {
                 (Some(start), Some(end)) => (start..end).contains(&now),
@@ -163,6 +239,7 @@ fn parse(json: &Value, now: u64) -> Vec<Quote> {
                 decimals: meta["priceHint"].as_u64().unwrap_or(2).min(6) as usize,
                 change,
                 open,
+                chart,
             })
         })
         .collect()
@@ -181,6 +258,7 @@ pub fn quote(label: &'static str, price: f64, change: f64) -> Quote {
         decimals: 2,
         change,
         open: true,
+        chart: Vec::new(),
     }
 }
 

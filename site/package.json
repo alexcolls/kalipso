@@ -5,7 +5,8 @@
   "scripts": {
     "build": "node --disable-warning=ExperimentalWarning build.ts",
     "dev": "node --watch --disable-warning=ExperimentalWarning build.ts --serve",
-    "check": "tsc"
+    "check": "tsc",
+    "deploy": "SITE_BASE=/ npm run build && wrangler deploy"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

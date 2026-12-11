@@ -1,0 +1,13 @@
+// kalipso.sh: the built site, served as static files by a Cloudflare Worker. `npm run deploy`.
+{
+  "name": "kalipso",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    { "pattern": "kalipso.sh", "custom_domain": true },
+    { "pattern": "www.kalipso.sh", "custom_domain": true }
+  ]
+}

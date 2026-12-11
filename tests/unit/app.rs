@@ -479,7 +479,7 @@ fn some_quotes() -> Vec<market::Quote> {
 #[test]
 fn footer_quotes_point_their_way_and_gray_out_when_closed_or_old() {
     let mut app = test_app();
-    app.handle(Event::Quotes(Some(some_quotes())));
+    app.handle(Event::Quotes(app.timeframe, Some(some_quotes())));
     let (footer, fall) = footer_cell(&mut app, 220, "▼2.99%");
     assert!(
         footer.contains(" BTC 48,111.61 ▼2.99%  EUR 1.0850 ▲0.10%  SP500 7,258.07 0.00% "),
@@ -507,7 +507,7 @@ fn footer_quotes_point_their_way_and_gray_out_when_closed_or_old() {
         "SP500's market is closed"
     );
 
-    app.handle(Event::Quotes(None));
+    app.handle(Event::Quotes(app.timeframe, None));
     assert_eq!(
         footer_cell(&mut app, 220, "▼2.99%").1.fg,
         Some(theme::FALL),
@@ -540,7 +540,7 @@ fn footer_quotes_point_their_way_and_gray_out_when_closed_or_old() {
             .contains("Keys ▴")
     );
     app.quotes_failed = false;
-    app.handle(Event::Quotes(Some(some_quotes())));
+    app.handle(Event::Quotes(app.timeframe, Some(some_quotes())));
     app.set_show_quotes(false);
     let footer = row_text(&render(&mut app, 220, 30), 29);
     assert!(!footer.contains("BTC"), "{footer}");
@@ -550,7 +550,7 @@ fn footer_quotes_point_their_way_and_gray_out_when_closed_or_old() {
 #[test]
 fn the_ticker_opens_markets_where_a_quote_opens_its_page_and_quotes_turn_off() {
     let mut app = test_app();
-    app.handle(Event::Quotes(Some(some_quotes())));
+    app.handle(Event::Quotes(app.timeframe, Some(some_quotes())));
     screen_text(&mut app);
     let ticker = find_on_screen(&mut app, "BTC 48,111.61");
     click(&mut app, ticker);
@@ -591,9 +591,9 @@ fn the_ticker_opens_markets_where_a_quote_opens_its_page_and_quotes_turn_off() {
     // News while it's open shows in it.
     let mut moved = some_quotes();
     moved[0].change = 1.5;
-    app.handle(Event::Quotes(Some(moved)));
+    app.handle(Event::Quotes(app.timeframe, Some(moved)));
     assert!(screen_text(&mut app).contains("▲1.50%  Bitcoin"));
-    app.handle(Event::Quotes(None));
+    app.handle(Event::Quotes(app.timeframe, None));
     assert!(screen_text(&mut app).contains("Markets · offline, from"));
 
     type_text(&mut app, "bitcoin");
@@ -619,6 +619,101 @@ fn the_ticker_opens_markets_where_a_quote_opens_its_page_and_quotes_turn_off() {
 }
 
 #[test]
+fn the_markets_tabs_pick_the_timeframe_of_the_changes() {
+    let mut app = test_app();
+    let label = |app: &App| market::TIMEFRAMES[app.timeframe].0;
+    app.handle(Event::Quotes(app.timeframe, Some(some_quotes())));
+    app.run_command(commands::popover_command(Popover::Markets));
+    let screen = screen_text(&mut app);
+    assert!(
+        screen.contains(" H1  H4  D1  WK  MN  QT  ST  YR  Y3  Y5  Y10 "),
+        "{screen}"
+    );
+    let week = find_on_screen(&mut app, "WK  MN");
+    click(&mut app, week);
+    assert_eq!(label(&app), "WK");
+    assert_eq!(app.servers.config["market_timeframe"], "WK");
+    assert!(
+        screen_text(&mut app).contains("Loading quotes..."),
+        "today's changes are gone"
+    );
+    app.handle(Event::Quotes(market::D1, Some(some_quotes())));
+    assert!(
+        screen_text(&mut app).contains("Loading quotes..."),
+        "today's came too late"
+    );
+    let mut quotes = some_quotes();
+    quotes[0].change = 12.5;
+    app.handle(Event::Quotes(app.timeframe, Some(quotes)));
+    assert!(screen_text(&mut app).contains("▲12.50%  Bitcoin"));
+
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(label(&app), "MN");
+    app.handle(Event::Quotes(app.timeframe, Some(some_quotes())));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    let footer = row_text(&render(&mut app, 220, 30), 29);
+    assert!(footer.contains(" MN BTC 48,111.61 ▼2.99% "), "{footer}");
+    for _ in 0..20 {
+        app.step_timeframe(false);
+    }
+    assert_eq!(label(&app), "MN", "only in the Markets popover");
+    app.run_command(commands::popover_command(Popover::Markets));
+    for _ in 0..20 {
+        press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    }
+    assert_eq!(label(&app), "H1", "it stops at the first");
+}
+
+#[test]
+fn the_quote_under_the_mouse_in_markets_shows_its_chart_beside_it() {
+    let mut app = test_app();
+    let mut quotes = some_quotes();
+    quotes[0].chart = vec![(0.0, 50_000.0), (1800.0, 47_000.0), (3600.0, 48_111.61)];
+    quotes[1].chart = vec![(0.0, 1.08), (3600.0, 1.085)];
+    app.handle(Event::Quotes(app.timeframe, Some(quotes)));
+    app.run_command(commands::popover_command(Popover::Markets));
+    let screen = screen_text(&mut app);
+    assert!(
+        screen.contains("Bitcoin in US dollars · D1 ▼2.99%"),
+        "{screen}"
+    );
+    for label in ["50,000.00", "47,000.00", "1 h ago", "now"] {
+        assert!(screen.contains(label), "{label}: {screen}");
+    }
+    assert!(
+        screen
+            .chars()
+            .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)),
+        "a line of braille dots"
+    );
+
+    let eur = find_on_screen(&mut app, "EUR      1.0850");
+    mouse(&mut app, MouseEventKind::Moved, eur);
+    let screen = screen_text(&mut app);
+    assert!(screen.contains("EUR/USD · D1 ▲0.10%"), "{screen}");
+    assert!(!screen.contains("Bitcoin in US dollars · D1"));
+    press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    let mut quotes = some_quotes();
+    quotes[1].chart = vec![(0.0, 1.0), (7.0 * 86400.0, 1.085)];
+    app.handle(Event::Quotes(app.timeframe, Some(quotes)));
+    let screen = screen_text(&mut app);
+    assert!(
+        screen.contains("EUR/USD · WK ▲0.10%") && screen.contains("7 d ago"),
+        "EUR stays picked through the switch: {screen}"
+    );
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert!(
+        !screen_text(&mut app).contains(" · WK "),
+        "SP500 has no prices to draw"
+    );
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    assert!(
+        !screen_text(&mut app).contains(" · WK "),
+        "nor does the setting"
+    );
+}
+
+#[test]
 fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
     let (mut app, dir) = app_in("footer-widths");
     app.branch = Some("feature/a-rather-long-branch-name-for-the-footer".into());
@@ -634,7 +729,7 @@ fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
             i as f64 - 5.5,
         ));
     }
-    app.handle(Event::Quotes(Some(quotes)));
+    app.handle(Event::Quotes(app.timeframe, Some(quotes)));
     let long = "a message far longer than any footer could ever hope to show ".repeat(6);
     for message in [None, Some("Saved."), Some(long.as_str())] {
         app.message = message.map(str::to_owned);
@@ -676,7 +771,7 @@ fn the_footer_fits_every_width_and_its_items_line_up_with_their_text() {
         footer.contains(" ⎇ feature/a-rather-long-b… ↑12 ↓3"),
         "{footer}"
     );
-    for width in [180, 200] {
+    for width in [185, 200] {
         let mut seen = BTreeSet::new();
         for tick in 0..(QUOTE_TURN * market::SYMBOLS.len() as u32) {
             app.ticks = tick;
@@ -970,6 +1065,34 @@ fn ctrl_b_hides_the_files_and_going_to_them_brings_them_back() {
 }
 
 #[test]
+fn layouts_show_hidden_panes_end_a_zoom_and_the_default_resets_everything() {
+    let mut app = test_app();
+    app.focus = Focus::Claude;
+    app.apply_setting(SHOW_TERMINAL);
+    assert!(app.hide_claude);
+    assert_eq!(app.focus, Focus::Editor, "focus leaves the hidden pane");
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+    app.zoom = true;
+    let (default, halves) = (LAYOUTS[0].0, LAYOUTS[3].0);
+    assert_eq!(app.is_set(default), Some(false));
+
+    app.apply_setting(halves);
+    assert!(app.hide_files && !app.hide_claude && !app.zoom);
+    assert_eq!(app.is_set(halves), Some(true));
+    assert_eq!(app.is_set(default), Some(false));
+
+    app.apply_setting(default);
+    assert!(!app.hide_files && !app.hide_claude && !app.zoom);
+    assert_eq!(
+        (app.files_width, app.claude_width),
+        saved_widths(&Value::Null)
+    );
+    assert_eq!(app.is_set(default), Some(true));
+    screen_text(&mut app);
+    assert!(!app.areas.files.is_empty() && !app.areas.claude.is_empty());
+}
+
+#[test]
 fn alt_numbers_pick_a_tab_in_the_focused_pane_and_alt_arrows_walk_on() {
     let mut app = test_app();
     app.handle(alt(KeyCode::Char('2')));
@@ -1227,6 +1350,49 @@ fn open_files_and_tabs_are_saved_as_they_change_and_reopened() {
 }
 
 #[test]
+fn actions_that_dont_fit_their_row_wait_behind_its_ellipsis() {
+    let (mut app, dir) = app_in("ellipsis");
+    let out = std::process::Command::new("git")
+        .current_dir(&dir)
+        .args(["init", "-q", "-b", "main"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    app.handle(Event::Git(git::snapshot(&dir, &[])));
+    app.set_focus(Focus::Files);
+    app.set_left(CHANGES);
+
+    // A narrow pane shows the first actions on one row, then a … for the rest.
+    let screen = screen_text(&mut app);
+    assert!(screen.contains("c Commit  P PR  …"), "{screen}");
+    assert!(!screen.contains("Compare"), "{screen}");
+    let (x, y) = find_on_screen(&mut app, "P PR  …");
+    let (x, y) = (x + "P PR  ".len() as u16, y);
+    click(&mut app, (x, y));
+    let Some(Modal::Pick { items, then, .. }) = &app.modal else {
+        panic!("the … opens a popover")
+    };
+    assert!(matches!(then, Then::Popover(Popover::Actions)));
+    let rest: Vec<&str> = items
+        .iter()
+        .map(|item| item.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(rest, ["Review", "Compare"]);
+
+    // Picking one runs it, as its key would, beside the ….
+    press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    let Some(Modal::Pick { items, .. }) = &app.modal else {
+        panic!("Compare asks for a branch")
+    };
+    assert_eq!(items, &[UNCOMMITTED], "no commits yet, so no branches");
+    screen_text(&mut app);
+    assert_eq!(app.modal_area.y, y + 1);
+    drop(app);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn buttons_open_their_popups_beside_them_and_keys_do_the_same() {
     let (mut app, dir) = app_in("beside");
     let out = std::process::Command::new("git")
@@ -1239,10 +1405,11 @@ fn buttons_open_their_popups_beside_them_and_keys_do_the_same() {
     app.handle(Event::Git(git::snapshot(&dir, &[])));
     app.set_focus(Focus::Files);
     app.set_left(CHANGES);
+    app.files_width = 0.3; // Room for every action, Compare last.
 
     // A button high in a pane opens its popup below it, and the panes don't fade.
-    let (x, y) = find_on_screen(&mut app, " b  Compare");
-    click(&mut app, (x + 1, y));
+    let (x, y) = find_on_screen(&mut app, "b Compare");
+    click(&mut app, (x, y));
     assert!(matches!(app.modal, Some(Modal::Pick { .. })));
     screen_text(&mut app);
     assert_eq!((app.modal_area.x, app.modal_area.y), (x, y + 1));
@@ -1341,6 +1508,7 @@ fn the_changes_tab_picks_files_compares_branches_and_runs_git_actions_once_confi
     app.handle(Event::Git(git::snapshot(&dir, &[])));
     app.branch = Some("main".into());
     app.set_left(CHANGES);
+    app.files_width = 0.3; // Room for every action, Compare last.
 
     press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
     assert_eq!(app.picked, BTreeSet::from(["a.txt".to_owned()]));
@@ -1356,7 +1524,7 @@ fn the_changes_tab_picks_files_compares_branches_and_runs_git_actions_once_confi
     press(&mut app, KeyCode::Char('p'), KeyModifiers::NONE);
     assert!(app.modal.is_none(), "nothing to cherry-pick here");
 
-    let button = find_on_screen(&mut app, "b  Compare");
+    let button = find_on_screen(&mut app, "b Compare");
     click(&mut app, button);
     let Some(Modal::Pick { items, .. }) = &app.modal else {
         panic!("expected the branches")
@@ -1377,7 +1545,7 @@ fn the_changes_tab_picks_files_compares_branches_and_runs_git_actions_once_confi
         "add b",
         "Files 1 ─",
         "b.txt",
-        "p  Cherry-pick",
+        "p Cherry-pick",
     ] {
         assert!(screen.contains(text), "{text}: {screen}");
     }

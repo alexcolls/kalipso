@@ -183,7 +183,7 @@ const caret = '<span class="caret"> </span>';
 let mode = 'Editor';
 let branch = '<b class="mg">⎇ main</b>';
 const foot = (hints = '') =>
-  (footEl.innerHTML = `<span class="mode">${mode}</span><b>Find</b><b>Search</b><b>Keys▴</b><b>Claude▴</b><b>Git▴</b><b>Theme▴</b><span style="flex:1">${hints}</span>${branch}<span>v${VERSION}</span>`);
+  (footEl.innerHTML = `<span class="mode">${mode}</span><b>Find</b><b>Search</b><b>Keys▴</b><b>Claude▴</b><b>Skills▴</b><b>Git▴</b><b>Theme▴</b><span style="flex:1">${hints}</span>${branch}<span>v${VERSION}</span>`);
 function focus(n: number) {
   panes.forEach((p, i) => p.classList.toggle('on', i === n - 1));
   mode = ['', 'Files', 'Editor', 'Terminal'][n];
@@ -402,7 +402,7 @@ const STEPS: Step[] = [
   },
   {
     chapter: 'agents',
-    caption: '<b>Alt+T</b> opens a tab and asks what to run: a shell, Claude Code, Codex and ten more agents.',
+    caption: '<b>Alt+T</b> opens a tab and asks what to run: a shell, Claude Code, Codex and ten more agents, in as many tabs as you like.',
     hold: 1300,
     async run() {
       await press('Alt+→');
@@ -415,7 +415,7 @@ const STEPS: Step[] = [
     },
   },
   {
-    caption: '<b>1</b> picks a terminal, next to Claude. <b>Shift+←/→</b> switch tabs.',
+    caption: '<b>1</b> picks a terminal for the tests, next to Claude. Any mix of agents works the same way. <b>Shift+←/→</b> switch tabs.',
     hold: 2600,
     async run() {
       await press('1');

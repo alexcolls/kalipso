@@ -56,7 +56,7 @@ It needs an OpenGL driver, which some virtual machines lack. The log in
 
 It only runs in WSL terminals (or Git Bash, which hands over to WSL), not in PowerShell or cmd.
 
-## The Claude pane says Claude Code isn't installed
+## A tab says Claude Code isn't installed
 
 kalipso-cli looks for `claude` on your `PATH`, then in `~/.local/bin`, then on your interactive
 shell's `PATH` (for nvm and similar). Click **Install**, or type `y`, to run Anthropic's installer
