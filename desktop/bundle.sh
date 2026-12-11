@@ -53,6 +53,7 @@ x86_64-linux)
     cargo build --release --locked -p kalipso --target x86_64-unknown-linux-musl
     launcher=target/x86_64-unknown-linux-musl/release/kalipso
     cp "$launcher" "$out/kalipso"
+    cp desktop/icons/kalipso.png "$out/kalipso.png"
 
     fetch "$wezterm_url/WezTerm-$wezterm-Ubuntu20.04.AppImage" 34010a07076d2272c4d4f94b5e0dae608a679599e8d729446323f88f956c60f0
     chmod +x "$file"
@@ -78,7 +79,7 @@ aarch64-macos)
     rm -rf "$out/unpacked"
     # Upstream's signature and notarization only hold while its app is unmodified.
     codesign --verify --deep "$contents/Resources/WezTerm.app"
-    cp "$contents/Resources/WezTerm.app/Contents/Resources/terminal.icns" "$contents/Resources/kalipso.icns"
+    cp desktop/icons/kalipso.icns "$contents/Resources/kalipso.icns"
     cat >"$contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -101,6 +102,7 @@ x86_64-windows)
     cargo build --release --locked -p kalipso
     launcher=target/release/kalipso.exe
     cp "$launcher" "$out/kalipso.exe"
+    cp desktop/icons/kalipso.ico "$out/kalipso.ico"
 
     fetch "$wezterm_url/WezTerm-windows-$wezterm.zip" 57e5d03b585303d81e8b8e96d1230362852eb39aca92b3b29c7a42cfb82f9ac4
     # 7z, which also packs the zip below: Git for Windows dropped unzip in 2.56.

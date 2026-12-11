@@ -3666,4 +3666,5 @@ fn with_name(block: Block<'static>, pane: Focus, width: u16, name: &str) -> Bloc
 }
 
 #[cfg(test)]
+#[path = "../tests/unit/app.rs"]
 mod tests;
