@@ -316,10 +316,18 @@ fn alt_t_opens_a_tab_that_asks_what_to_run_in_it_and_shift_arrows_switch_tabs() 
         "What should this tab run?",
         "1 Terminal",
         "3 Codex",
+        "4 Antigravity CLI",
+        "a Amp",
+        "d Droid",
     ] {
         assert!(screen.contains(text), "{text}");
     }
-    assert!(app.notice().unwrap().to_string().contains("Enter or 1-3"));
+    assert!(
+        app.notice()
+            .unwrap()
+            .to_string()
+            .contains("Enter, 1-9 or a-d")
+    );
     press(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
     assert!(
         matches!(app.claude.tabs[1], Tab::Run(_)),
@@ -351,6 +359,15 @@ fn alt_t_opens_a_tab_that_asks_what_to_run_in_it_and_shift_arrows_switch_tabs() 
     press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
     press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
     assert_eq!(app.claude.active, 0, "wraps around");
+
+    press(&mut app, KeyCode::Char('t'), KeyModifiers::ALT);
+    press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    let (tabs, active) = app.claude.saved();
+    assert_eq!(
+        tabs[active].0.name(),
+        "amp",
+        "a letter starts the tenth choice"
+    );
 }
 
 #[test]

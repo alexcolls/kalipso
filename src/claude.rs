@@ -49,12 +49,77 @@ const fn agent_row(
 }
 
 /// In the order of Alt+T's menu, after the terminal and Claude Code.
-pub static AGENTS: [Agent; 1] = [agent_row(
-    "Codex",
-    "codex",
-    "npm install -g @openai/codex",
-    &["resume", "--last"],
-)];
+pub static AGENTS: [Agent; 11] = [
+    agent_row(
+        "Codex",
+        "codex",
+        "npm install -g @openai/codex",
+        &["resume", "--last"],
+    ),
+    agent_row(
+        "Antigravity CLI",
+        "agy",
+        "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+        &["--continue"],
+    ),
+    agent_row(
+        "OpenCode",
+        "opencode",
+        "curl -fsSL https://opencode.ai/install | bash",
+        &["--continue"],
+    ),
+    agent_row(
+        "Copilot CLI",
+        "copilot",
+        "npm install -g @github/copilot",
+        &["--continue"],
+    ),
+    agent_row(
+        "Aider",
+        "aider",
+        "curl -LsSf https://aider.chat/install.sh | sh",
+        &["--restore-chat-history"],
+    ),
+    agent_row(
+        "Qwen Code",
+        "qwen",
+        "npm install -g @qwen-code/qwen-code@latest",
+        &["--continue"],
+    ),
+    // Its installer also makes `agent`, a name some other program may have.
+    agent_row(
+        "Cursor CLI",
+        "cursor-agent",
+        "curl https://cursor.com/install -fsS | bash",
+        &["resume"],
+    ),
+    // No flag picks up Amp's last thread, so a reopened tab starts a new one.
+    agent_row(
+        "Amp",
+        "amp",
+        "curl -fsSL https://ampcode.com/install.sh | bash",
+        &[],
+    ),
+    agent_row(
+        "Crush",
+        "crush",
+        "npm install -g @charmland/crush",
+        &["--continue"],
+    ),
+    Agent {
+        label: "Goose",
+        program: "goose",
+        install: "curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh | bash",
+        args: &["session"],
+        resume: &["session", "--resume"],
+    },
+    agent_row(
+        "Droid",
+        "droid",
+        "curl -fsSL https://app.factory.ai/cli | sh",
+        &["--resume"],
+    ),
+];
 
 /// Runs a program, or offers its installer first. $1 is the program, $2 its name, $3 the install
 /// command, and the rest are the program's arguments.
@@ -452,6 +517,9 @@ mod tests {
         let codex = &AGENTS[0];
         assert!(words(agent(codex, root, &[], true)).ends_with(" resume --last"));
         assert!(!words(agent(codex, root, &[], false)).contains("resume"));
+        let goose = AGENTS.iter().find(|a| a.program == "goose").unwrap();
+        assert!(words(agent(goose, root, &[], false)).ends_with(" session"));
+        assert!(words(agent(goose, root, &[], true)).ends_with(" session --resume"));
 
         let id = new_id();
         let parts: Vec<usize> = id.split('-').map(str::len).collect();

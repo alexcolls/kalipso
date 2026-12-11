@@ -17,7 +17,9 @@ use tui_term::widget::{Cursor, PseudoTerminal};
 use crate::app::Event;
 use crate::ui::{TabHits, tab_line};
 
-pub const MENU_HINTS: &str = "↑↓ choose  Enter or 1-3 start  Esc close  Shift+←→ tabs";
+pub const MENU_HINTS: &str = "↑↓ choose  Enter, 1-9 or a-d start  Esc close  Shift+←→ tabs";
+/// The keys that start each of Alt+T's choices, in order.
+const MENU_KEYS: &str = "123456789abcd";
 pub const SCROLL_HINTS: &str = "SCROLL MODE  ↑↓ PgUp/PgDn Home/End move  Esc leaves";
 
 const SCROLLBACK: usize = 10_000;
@@ -729,8 +731,11 @@ impl Terminals {
                             let choice = *selected;
                             return self.pick(choice);
                         }
-                        KeyCode::Char(c @ '1'..='9') => {
-                            return self.pick(c as usize - '1' as usize);
+                        // ASCII keys, so the byte index is the choice's.
+                        KeyCode::Char(c) => {
+                            if let Some(choice) = MENU_KEYS.find(c) {
+                                return self.pick(choice);
+                            }
                         }
                         KeyCode::Esc => self.close_tab(),
                         _ => {}
@@ -808,8 +813,10 @@ impl Terminals {
                 .map(|err| format!("Can't start Claude Code: {err}"));
         }
         if self.tabs.is_empty() {
-            let hint = Paragraph::new("No tab open. Alt+T opens a terminal, Claude Code or Codex.")
-                .style(Style::new().fg(Color::DarkGray));
+            let hint = Paragraph::new(
+                "No tab open. Alt+T opens a terminal, Claude Code, Codex or another coding agent.",
+            )
+            .style(Style::new().fg(Color::DarkGray));
             frame.render_widget(hint, area);
             return error;
         }
@@ -829,8 +836,8 @@ impl Terminals {
 /// The new tab's question, in the middle of where the program will run. Returns where each
 /// choice is, for clicks.
 fn draw_menu(frame: &mut Frame, area: Rect, selected: usize) -> TabHits {
-    let choices: Vec<String> = (Kind::all().enumerate())
-        .map(|(index, kind)| format!("  {} {}  ", index + 1, kind.label()))
+    let choices: Vec<String> = (MENU_KEYS.chars().zip(Kind::all()))
+        .map(|(key, kind)| format!("  {key} {}  ", kind.label()))
         .collect();
     let width = (choices.iter().map(String::len).max().unwrap_or(0) as u16 + 8).min(area.width);
     let height = choices.len() as u16 + 2;
@@ -938,7 +945,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn every_kind_has_its_own_saved_name() {
+    fn every_kind_has_a_menu_key_and_its_own_saved_name() {
+        assert!(Kind::all().count() <= MENU_KEYS.len());
         let mut names: Vec<&str> = Kind::all().map(Kind::name).collect();
         names.sort();
         names.dedup();
