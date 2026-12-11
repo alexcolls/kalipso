@@ -128,7 +128,8 @@ As in VS Code, a **right-click** opens a menu with these commands, and the butto
 the tab make files and folders, rename and delete. A click opens a file or folds a folder. Ctrl+click
 picks rows, and commands then act on every picked row. Most terminals keep Shift+click for their own
 text selection, so Shift+↑/↓ is the dependable way to pick a range. **Drag** rows onto a folder to
-move them there; Kalipso asks first.
+move them there; Kalipso asks first. Moving the mouse along the tree's top or bottom edge while
+dragging scrolls it.
 
 New files, folders and pastes go into the selected folder, or the selected file's folder. To put
 them in the project root, click below the last row first, so nothing is selected. A copy pasted

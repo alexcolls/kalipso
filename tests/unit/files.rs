@@ -338,3 +338,44 @@ fn paste_copies_beside_or_into_folders_and_moves_without_replacing_anything() {
     );
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn dragging_at_or_past_the_edge_scrolls_the_rows() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    fn mouse(tree: &mut FileTree, kind: MouseEventKind, row: u16) -> FilesCmd {
+        let modifiers = KeyModifiers::NONE;
+        let column = 3;
+        tree.on_mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers,
+        })
+    }
+    let dir = temp_dir("edge");
+    fs::create_dir(dir.join("sub")).unwrap();
+    for i in 0..20 {
+        fs::write(dir.join(format!("f{i:02}")), "").unwrap();
+    }
+    let mut tree = FileTree::new(dir.clone());
+    tree.area = Rect::new(0, 2, 20, 5);
+    mouse(&mut tree, Down(Left), 3);
+    mouse(&mut tree, Drag(Left), 4);
+    assert_eq!(tree.top, 0, "the middle doesn't scroll");
+    mouse(&mut tree, Drag(Left), 6);
+    mouse(&mut tree, Drag(Left), 7);
+    assert_eq!(tree.top, 2, "the bottom row and below it scroll down");
+    mouse(&mut tree, Drag(Left), 1);
+    assert_eq!(tree.top, 1, "above the rows scrolls up");
+    mouse(&mut tree, Drag(Left), 2);
+    assert_eq!(tree.top, 0);
+    let FilesCmd::Move(paths, to) = mouse(&mut tree, Up(Left), 2) else {
+        panic!("scrolled back to the top, the drop lands on sub");
+    };
+    assert_eq!(
+        (names_of(&paths), to),
+        (vec!["f00".to_owned()], dir.join("sub"))
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}

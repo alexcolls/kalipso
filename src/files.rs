@@ -639,6 +639,14 @@ impl FileTree {
         }
     }
 
+    /// The row at screen row `y`, if there's one, and whether `y` is in the pane below them all.
+    fn row_at(&self, y: u16) -> (Option<usize>, bool) {
+        let inside = y >= self.area.y && y < self.area.bottom();
+        let index = inside.then(|| self.top + (y - self.area.y) as usize);
+        let row = index.filter(|&index| index < self.rows.len());
+        (row, index.is_some() && row.is_none())
+    }
+
     /// The folder a drag would drop into over `row`: the row if it's a folder, else its
     /// folder, or the project root below the rows.
     fn drop_dir(&self, row: Option<usize>) -> PathBuf {
@@ -863,11 +871,7 @@ impl FileTree {
     /// on another one moves the selection into its folder. A right-click asks for the menu.
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> FilesCmd {
         let bottom = self.rows.len().saturating_sub(self.area.height as usize);
-        // The row under the mouse, if it's on one, and whether it's below them all.
-        let index =
-            (mouse.row >= self.area.y).then(|| self.top + (mouse.row - self.area.y) as usize);
-        let row = index.filter(|&index| index < self.rows.len());
-        let below = index.is_some() && row.is_none();
+        let (row, below) = self.row_at(mouse.row);
         let ctrl = mouse.modifiers.contains(KeyModifiers::CONTROL);
         let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
         match mouse.kind {
@@ -914,10 +918,20 @@ impl FileTree {
                 self.selected = index;
             }
             MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(pressed) = self.pressed
-                    && (row != Some(pressed) || self.drop.is_some())
-                    && (row.is_some() || below)
-                {
+                let Some(pressed) = self.pressed else {
+                    return FilesCmd::None;
+                };
+                // On the top or bottom row, or past it, each move scrolls a row.
+                // ponytail: no timer, so a resting mouse doesn't scroll; the wheel does.
+                if mouse.row <= self.area.y {
+                    self.top = self.top.saturating_sub(1);
+                    self.follow = false;
+                } else if mouse.row + 1 >= self.area.bottom() {
+                    self.top = (self.top + 1).min(bottom);
+                    self.follow = false;
+                }
+                let (row, below) = self.row_at(mouse.row);
+                if (row != Some(pressed) || self.drop.is_some()) && (row.is_some() || below) {
                     self.drop = Some(self.drop_dir(row));
                 }
             }
