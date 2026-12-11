@@ -395,6 +395,8 @@ pub struct App {
     resized: bool,
     pub areas: Areas,
     pub needs_draw: bool,
+    /// Whether the last frame had a popup over a picture, see [`App::repaint_all`].
+    covered_picture: bool,
     pub should_quit: bool,
     /// Once an update is installed, to open it after quitting: whether Claude had a
     /// conversation to continue.
@@ -556,6 +558,7 @@ impl App {
             resized: false,
             areas: Areas::default(),
             needs_draw: true,
+            covered_picture: false,
             should_quit: false,
             reopen: None,
             welcome: false,
@@ -633,10 +636,7 @@ impl App {
             .position(|(label, ..)| config["market_timeframe"] == *label)
             .unwrap_or(market::D1);
         let theme = config["theme"].as_str().map(str::to_owned);
-        // Not under 10%, where the window would all but vanish.
-        let opacity = config["opacity"]
-            .as_u64()
-            .map(|percent| percent.clamp(10, 100) as u8);
+        let opacity = theme::saved_opacity(config);
         self.set_auto_update(auto_update);
         self.set_show_quotes(show_quotes);
         self.timeframe = timeframe;
@@ -657,12 +657,9 @@ impl App {
         }
     }
 
-    /// Asks the Kalipso window for `percent` opacity, through a user variable its `kalipso.lua`
-    /// watches. Other terminals ignore it.
     fn set_opacity(&mut self, percent: u8) {
         self.opacity = percent;
-        let value = ide::base64(percent.to_string().as_bytes());
-        self.to_terminal += &format!("\x1b]1337;SetUserVar=KALIPSO_OPACITY={value}\x07");
+        self.to_terminal += &theme::opacity(percent);
     }
 
     fn set_show_quotes(&mut self, on: bool) {
@@ -4021,6 +4018,15 @@ impl App {
             self.message = Some(format!("Copied {} characters.", text.chars().count()));
             self.copy(text);
         }
+    }
+
+    /// Whether the next frame must repaint every cell. A picture drawn with real pixels is sent
+    /// once, from its first cell, so the part a closed popup covered only comes back this way.
+    pub fn repaint_all(&mut self) -> bool {
+        let covered = self.modal.is_some() || self.ask.is_some();
+        let repaint = self.covered_picture && !covered;
+        self.covered_picture = covered && self.editor.shows_picture();
+        repaint
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {

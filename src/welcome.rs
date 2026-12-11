@@ -9,10 +9,13 @@ use std::ops::ControlFlow::{self, Break, Continue};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::Ordering;
 
 use crossterm::event::{
     self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
+use crossterm::execute;
+use crossterm::style::Print;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -120,6 +123,21 @@ pub fn run(terminal: &mut DefaultTerminal, config: &Path) -> io::Result<Option<P
     if let Some(accent) = settings["accent"].as_str() {
         theme::set_accent(accent);
     }
+    // The saved theme and window opacity, as the IDE has them. `main` puts the terminal's own
+    // colors back on the way out.
+    let mut look = String::new();
+    if let Some(name) = settings["theme"]
+        .as_str()
+        .filter(|name| *name != theme::OWN)
+        && let Some(colors) = theme::sequence(name)
+    {
+        look += &colors;
+        theme::THEMED.store(true, Ordering::Relaxed);
+    }
+    if let Some(percent) = theme::saved_opacity(&settings) {
+        look += &theme::opacity(percent);
+    }
+    execute!(io::stdout(), Print(look))?;
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let home = home.canonicalize().unwrap_or(home);
     let mut projects: Vec<_> = (session::recent(config).into_iter())

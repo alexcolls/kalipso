@@ -4,9 +4,10 @@
 //! (OSC 4, 10, 11 and 12), so everything on screen follows it, Claude Code and shells included.
 //! They are the ten themes of the Kalipso window (Alt+1 to 0 there, from wezterm-config).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use ratatui::style::Color;
+use serde_json::Value;
 
 /// Each theme's name, background, foreground and cursor.
 pub const THEMES: [(&str, &str, &str, &str); 10] = [
@@ -33,6 +34,9 @@ pub const OWN: &str = "Terminal's own";
 
 /// Puts back the terminal's own palette, foreground, background and cursor.
 pub const RESET: &str = "\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07";
+
+/// Whether a theme's colors are on the terminal, for `main` to put its own back on the way out.
+pub static THEMED: AtomicBool = AtomicBool::new(false);
 
 /// The accents, in the terminal's own colors so they suit any theme. The first is the default.
 /// Magenta and red are the light ones, which read on every theme's background.
@@ -93,6 +97,19 @@ pub fn sequence(name: &str) -> Option<String> {
         out += &format!("\x1b]{code};{}\x07", rgb(color));
     }
     Some(out)
+}
+
+/// The window opacity saved in `config`, in percent. Not under 10%, where the window would all
+/// but vanish.
+pub fn saved_opacity(config: &Value) -> Option<u8> {
+    (config["opacity"].as_u64()).map(|percent| percent.clamp(10, 100) as u8)
+}
+
+/// Asks the Kalipso window for `percent` opacity, through a user variable its `kalipso.lua`
+/// watches. Other terminals ignore it.
+pub fn opacity(percent: u8) -> String {
+    let value = crate::ide::base64(percent.to_string().as_bytes());
+    format!("\x1b]1337;SetUserVar=KALIPSO_OPACITY={value}\x07")
 }
 
 #[cfg(test)]

@@ -21,8 +21,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::git::{Mark, line_marks};
 use crate::lsp::Diagnostic;
-use crate::theme;
 use crate::ui::{TabHits, tab_line};
+use crate::{markdown, media, theme};
 
 const TAB_WIDTH: usize = 4;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -42,6 +42,11 @@ pub const PROPOSAL_HINTS: &str =
     "Proposed by Claude, editable.  Ctrl+S accept  Alt+W reject  Ctrl+Z/Y undo  Ctrl+F find";
 
 pub const GHOST_HINTS: &str = "Claude suggests.  Tab accept  Esc dismiss";
+
+pub const PREVIEW_HINTS: &str = "Preview.  Alt+V code  ↑↓ PgUp/PgDn scroll  Ctrl+K ask Claude";
+
+/// The editor's top-right switcher, as GitHub labels it.
+const SWITCH: [&str; 2] = [" Preview ", " Code "];
 
 /// A position in a buffer. `col` is a byte offset, always on a char boundary.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
@@ -908,7 +913,8 @@ pub fn syntax() -> &'static Syntax {
     SYNTAX.get_or_init(|| {
         let mut themes = ThemeSet::load_defaults();
         Syntax {
-            set: SyntaxSet::load_defaults_newlines(),
+            // bat's grammars: about 180 languages and file formats, against syntect's 50.
+            set: two_face::syntax::extra_newlines(),
             theme: themes
                 .themes
                 .remove("base16-ocean.dark")
@@ -937,9 +943,10 @@ fn ansi(color: syntect::highlighting::Color) -> Color {
 /// The syntax for a language name or file extension, or plain text.
 pub fn syntax_for_token(token: &str) -> &'static SyntaxReference {
     let set = &syntax().set;
-    // ponytail: syntect's bundled grammars lack TypeScript and TOML. Add two-face if that matters.
+    // Names Markdown code fences use that no grammar lists.
     let token = match token {
-        "ts" | "tsx" | "mts" | "cts" | "jsx" | "typescript" => "js",
+        "jsonc" | "json5" => "json",
+        "shell" | "console" | "shellsession" => "bash",
         other => other,
     };
     set.find_syntax_by_token(token)
@@ -948,13 +955,14 @@ pub fn syntax_for_token(token: &str) -> &'static SyntaxReference {
 
 fn syntax_for(path: Option<&Path>, first_line: &str) -> &'static SyntaxReference {
     let set = &syntax().set;
-    let by_path = path
-        .and_then(|p| p.extension())
-        .and_then(|e| e.to_str())
-        .map(syntax_for_token);
-    match by_path {
-        Some(found) if found.name != "Plain Text" => found,
-        _ => set
+    // The whole name first, for files such as Dockerfile, Makefile, Cargo.lock and .gitignore.
+    let found = |part: Option<&std::ffi::OsStr>| {
+        let found = syntax_for_token(part?.to_str()?);
+        (found.name != "Plain Text").then_some(found)
+    };
+    match path.and_then(|p| found(p.file_name()).or_else(|| found(p.extension()))) {
+        Some(found) => found,
+        None => set
             .find_syntax_by_first_line(first_line)
             .unwrap_or_else(|| set.find_syntax_plain_text()),
     }
@@ -1124,6 +1132,49 @@ pub struct Doc {
     pub saves: u32,
     /// Set when this tab shows a change Claude proposes, for Ctrl+S to accept.
     pub proposal: Option<Proposal>,
+    /// Set for a file that can be shown as something other than its text.
+    kind: Option<Kind>,
+    /// Whether a Markdown or SVG file shows its preview or its text.
+    pub look: Look,
+    preview: Option<Preview>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Markdown,
+    Svg,
+    /// A picture with no text: it is never saved.
+    Image,
+}
+
+fn kind_of(path: &Path) -> Option<Kind> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "md" | "markdown" | "mdown" | "mkd" => Some(Kind::Markdown),
+        "svg" => Some(Kind::Svg),
+        _ if media::is_image(path) => Some(Kind::Image),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    Preview,
+    Code,
+}
+
+/// What a preview drew, kept until what it was drawn for changes: the text's revision, the room
+/// for it, and for a picture the size of a cell in pixels.
+struct Preview {
+    key: (u64, u16, u16, (u16, u16)),
+    drawn: Drawn,
+    top: usize,
+}
+
+enum Drawn {
+    Lines(Vec<Line<'static>>),
+    Picture(Box<media::Shown>),
+    Failed(String),
 }
 
 /// A change Claude asked to show with openDiff, and the call waiting for the answer.
@@ -1154,6 +1205,98 @@ impl Doc {
             view: None,
             saves: 0,
             proposal: None,
+            kind: None,
+            look: Look::Code,
+            preview: None,
+        }
+    }
+
+    /// An image file's tab: the picture, with no text.
+    fn image(path: &Path) -> Result<Doc, String> {
+        let shown = media::load(path, MAX_FILE_BYTES)?;
+        let mut doc = Doc::new(Some(path.to_path_buf()), "", false);
+        doc.kind = Some(Kind::Image);
+        doc.preview = Some(Preview {
+            key: (0, 0, 0, media::cell_size()),
+            drawn: Drawn::Picture(Box::new(shown)),
+            top: 0,
+        });
+        Ok(doc)
+    }
+
+    /// Whether this shows a preview or a picture rather than its text.
+    pub fn previewing(&self) -> bool {
+        match self.kind {
+            Some(Kind::Image) => true,
+            Some(_) => self.look == Look::Preview,
+            None => false,
+        }
+    }
+
+    /// Whether the top-right switcher shows, for a file with both a preview and text.
+    pub fn switches(&self) -> bool {
+        matches!(self.kind, Some(Kind::Markdown | Kind::Svg))
+    }
+
+    pub fn is_image(&self) -> bool {
+        self.kind == Some(Kind::Image)
+    }
+
+    /// Draws the preview, again only when the text or the room for it has changed.
+    fn draw_preview(&mut self, frame: &mut Frame, area: Rect) {
+        // A column of margin on each side, as a page has.
+        let page = area.inner(ratatui::layout::Margin::new(1, 0));
+        let key = match self.kind {
+            Some(Kind::Markdown) => (self.buf.revision(), page.width, 0, (0, 0)),
+            // ponytail: drawn again on every resize (~0.1–0.2 s in release), so dragging a border
+            // over an SVG stutters; keep the raster and only scale it down if that matters.
+            Some(Kind::Svg) => (
+                self.buf.revision(),
+                area.width,
+                area.height,
+                media::cell_size(),
+            ),
+            _ => (0, 0, 0, media::cell_size()),
+        };
+        if self.preview.as_ref().is_none_or(|p| p.key != key) {
+            let picture = |shown| Drawn::Picture(Box::new(shown));
+            let drawn = match (self.kind, &self.path) {
+                (Some(Kind::Markdown), _) => {
+                    Drawn::Lines(markdown::render(&self.buf.text(), page.width))
+                }
+                (Some(Kind::Image), Some(path)) => {
+                    media::load(path, MAX_FILE_BYTES).map_or_else(Drawn::Failed, picture)
+                }
+                _ => (media::svg(&self.buf.text(), area.as_size()))
+                    .map_or_else(Drawn::Failed, picture),
+            };
+            let top = self.preview.as_ref().map_or(0, |p| p.top);
+            self.preview = Some(Preview { key, drawn, top });
+        }
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        match &mut preview.drawn {
+            Drawn::Lines(lines) => {
+                let height = area.height as usize;
+                preview.top = preview.top.min(lines.len().saturating_sub(height));
+                let end = (preview.top + height).min(lines.len());
+                frame.render_widget(Paragraph::new(lines[preview.top..end].to_vec()), page);
+            }
+            Drawn::Picture(shown) => media::draw(frame, area, shown),
+            Drawn::Failed(err) => {
+                let text = Paragraph::new(format!("Can't draw this: {err}"))
+                    .style(Style::new().fg(theme::MUTED))
+                    .centered();
+                frame.render_widget(text, area);
+            }
+        }
+    }
+
+    fn scroll_preview(&mut self, delta: isize) {
+        if let Some(preview) = &mut self.preview {
+            // Past the end is pulled back when it's drawn.
+            preview.top = preview.top.saturating_add_signed(delta);
         }
     }
 
@@ -1209,8 +1352,13 @@ impl Doc {
     }
 
     pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
+        // Its buffer is empty: saving would wipe the picture.
+        if self.is_image() {
+            return Err(io::Error::other("an image isn't saved from the editor"));
+        }
         write_atomic(path, self.contents().as_bytes())?;
         if self.path.as_deref() != Some(path) {
+            self.kind = kind_of(path).filter(|kind| *kind != Kind::Image);
             self.highlight = Highlight::new(syntax_for(
                 Some(path),
                 self.buf.lines().first().map_or("", String::as_str),
@@ -1229,6 +1377,10 @@ impl Doc {
         let Some(path) = self.path.clone() else {
             return Ok(());
         };
+        if self.is_image() {
+            *self = Doc::image(&path)?;
+            return Ok(());
+        }
         let (text, crlf) = load_text(&path)?;
         if text != self.buf.text() {
             self.buf.replace_all(&text);
@@ -1304,6 +1456,8 @@ pub struct Editor {
     pub ghost: Option<Ghost>,
     /// The line the last draw showed a suggestion's extra rows under, and how many.
     ghost_rows: Option<(usize, usize)>,
+    /// Where the last draw put the Preview and Code buttons.
+    switch: Option<[Rect; 2]>,
 }
 
 /// A completion Claude suggested. It only shows while its tab, text and cursor are as they
@@ -1334,9 +1488,17 @@ impl Editor {
             self.active = i;
             return Ok(());
         }
-        let (text, crlf) = load_text(path)?;
-        self.docs
-            .push(Doc::new(Some(path.to_path_buf()), &text, crlf));
+        let doc = match kind_of(path) {
+            Some(Kind::Image) => Doc::image(path)?,
+            kind => {
+                let (text, crlf) = load_text(path)?;
+                let mut doc = Doc::new(Some(path.to_path_buf()), &text, crlf);
+                doc.kind = kind;
+                doc.look = Look::Preview;
+                doc
+            }
+        };
+        self.docs.push(doc);
         self.active = self.docs.len() - 1;
         Ok(())
     }
@@ -1376,6 +1538,10 @@ impl Editor {
         if self.ghost_here().is_some() {
             return Some(GHOST_HINTS);
         }
+        let doc = self.docs.get(self.active);
+        if doc.is_some_and(|doc| doc.previewing() && doc.switches()) {
+            return Some(PREVIEW_HINTS);
+        }
         (self.docs.get(self.active))
             .is_some_and(Doc::is_proposal)
             .then_some(PROPOSAL_HINTS)
@@ -1392,11 +1558,27 @@ impl Editor {
         fits.then_some(ghost.text.as_str())
     }
 
-    /// Whether the active tab is a view, which can be read but not changed.
+    /// Whether the active tab is a view or a picture, which can be looked at but not changed.
     pub fn read_only(&self) -> bool {
         self.docs
             .get(self.active)
-            .is_some_and(|doc| doc.view.is_some())
+            .is_some_and(|doc| doc.view.is_some() || doc.is_image())
+    }
+
+    /// Whether the active tab shows an image file or an SVG's preview.
+    pub fn shows_picture(&self) -> bool {
+        (self.docs.get(self.active))
+            .is_some_and(|doc| doc.previewing() && doc.kind != Some(Kind::Markdown))
+    }
+
+    /// Alt+V: a Markdown or SVG file's preview, or its text.
+    pub fn toggle_look(&mut self) {
+        if let Some(doc) = self.doc().filter(|doc| doc.switches()) {
+            doc.look = match doc.look {
+                Look::Preview => Look::Code,
+                Look::Code => Look::Preview,
+            };
+        }
     }
 
     /// Shows text such as a diff in a read-only tab. There is one: it replaces what it showed.
@@ -1667,8 +1849,36 @@ impl Editor {
                 _ => {}
             }
         }
+        if key.modifiers == KeyModifiers::ALT && key.code == KeyCode::Char('v') {
+            self.toggle_look();
+            return EditorCmd::None;
+        }
         if ctrl && key.code == KeyCode::Char('k') {
+            if self.docs.get(self.active).is_some_and(Doc::is_image) {
+                return EditorCmd::None; // No text to ask about.
+            }
             return EditorCmd::Ask; // In views too: a diff is worth asking about.
+        }
+        if let Some(doc) = self
+            .docs
+            .get_mut(self.active)
+            .filter(|doc| doc.previewing())
+        {
+            let delta = match key.code {
+                KeyCode::Up => -1,
+                KeyCode::Down => 1,
+                KeyCode::PageUp => -(page as isize),
+                KeyCode::PageDown => page as isize,
+                KeyCode::Home => isize::MIN,
+                KeyCode::End => isize::MAX,
+                // Edits made in Code can still be saved, and the file reloaded, below.
+                KeyCode::Char('s' | 'r') if ctrl => 0,
+                _ => return EditorCmd::None,
+            };
+            if delta != 0 {
+                doc.scroll_preview(delta);
+                return EditorCmd::None;
+            }
         }
         if self.read_only() {
             let moves = matches!(
@@ -1726,6 +1936,26 @@ impl Editor {
             self.active = index;
             return;
         }
+        let hit = |rect: &Rect| rect.contains((mouse.column, mouse.row).into());
+        if let MouseEventKind::Down(MouseButton::Left) = mouse.kind
+            && let Some(at) = self.switch.and_then(|rects| rects.iter().position(hit))
+            && let Some(doc) = self.doc()
+        {
+            doc.look = [Look::Preview, Look::Code][at];
+            return;
+        }
+        if let Some(doc) = self
+            .docs
+            .get_mut(self.active)
+            .filter(|doc| doc.previewing())
+        {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => doc.scroll_preview(-3),
+                MouseEventKind::ScrollDown => doc.scroll_preview(3),
+                _ => {}
+            }
+            return;
+        }
         let (view, gutter, extra) = (self.view, self.gutter, self.ghost_rows);
         let Some(doc) = self.docs.get_mut(self.active) else {
             return;
@@ -1781,9 +2011,39 @@ impl Editor {
             return;
         }
         let titles: Vec<String> = self.docs.iter().map(Doc::title).collect();
-        let (tabs, hits) = tab_line(&titles, self.active, area);
+        let row = Rect { height: 1, ..area };
+        let wide: u16 = SWITCH.iter().map(|label| label.width() as u16).sum();
+        self.switch = None;
+        let switches = self.docs[self.active].switches() && area.width >= wide * 3;
+        let tabs_room = if switches {
+            Rect {
+                width: area.width - wide - 1,
+                ..row
+            }
+        } else {
+            row
+        };
+        let (tabs, hits) = tab_line(&titles, self.active, tabs_room);
         self.tabs = hits;
-        frame.render_widget(Paragraph::new(tabs), Rect { height: 1, ..area });
+        frame.render_widget(Paragraph::new(tabs), tabs_room);
+        if switches {
+            let look = self.docs[self.active].look;
+            let mut x = area.right() - wide;
+            let mut rects = [Rect::default(); 2];
+            for (index, (label, which)) in
+                SWITCH.iter().zip([Look::Preview, Look::Code]).enumerate()
+            {
+                let style = if look == which {
+                    Style::new().fg(Color::Black).bg(theme::accent())
+                } else {
+                    Style::new().fg(Color::Gray)
+                };
+                rects[index] = Rect::new(x, area.y, label.width() as u16, 1);
+                frame.render_widget(Paragraph::new(Span::styled(*label, style)), rects[index]);
+                x += label.width() as u16;
+            }
+            self.switch = Some(rects);
+        }
         let mut body = Rect {
             y: area.y + 1,
             height: area.height.saturating_sub(1),
@@ -1813,6 +2073,12 @@ impl Editor {
             body.height = body.height.saturating_sub(1);
         }
         if body.is_empty() {
+            return;
+        }
+        if doc.previewing() {
+            self.view = body;
+            self.gutter = 0;
+            doc.draw_preview(frame, body);
             return;
         }
         let count = doc.buf.lines().len();
