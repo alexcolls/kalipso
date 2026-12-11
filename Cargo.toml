@@ -1,6 +1,6 @@
 [package]
 name = "kalipso-cli"
-version = "0.17.1"
+version = "0.18.0"
 edition = "2024"
 rust-version = "1.89" # What Cargo.lock's dependencies need. install-cli.sh checks it too.
 
