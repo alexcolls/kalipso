@@ -24,7 +24,16 @@ pub enum Then {
     NewFile(PathBuf),
     NewDir(PathBuf),
     Rename(PathBuf),
-    Delete(PathBuf),
+    /// To the Trash, or for good.
+    Delete {
+        paths: Vec<PathBuf>,
+        trash: bool,
+    },
+    /// Dragged onto the folder `dir`.
+    Move {
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+    },
     SaveAs,
     Overwrite,
     CloseDoc(usize),

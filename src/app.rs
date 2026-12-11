@@ -65,6 +65,25 @@ const RESET_PANES: &str = "Reset the pane sizes";
 const SHOW_QUOTES: &str = "Show market quotes in the footer";
 /// Followed by a release's tag.
 const UPDATE_TO: &str = "Update and reopen: ";
+/// The Files tab's right-click menu, in VS Code's order. The first four, paste and collapse
+/// also work with nothing selected, on the project root.
+const FILE_MENU: [&str; 15] = [
+    "Files: new file",
+    "Files: new folder",
+    "Files: open the folder in the file manager",
+    "Files: open a terminal in the folder",
+    "Files: mention in Claude's prompt",
+    "Files: cut",
+    "Files: copy",
+    "Files: paste",
+    "Files: duplicate",
+    "Files: copy the path",
+    "Files: copy the relative path",
+    "Files: rename",
+    "Files: move to the Trash",
+    "Files: delete for good",
+    "Files: collapse all folders",
+];
 /// Seconds before the footer's quotes move on by one, when they don't all fit.
 const QUOTE_TURN: u32 = 3;
 /// Seconds a status message shows, unless a key clears it first.
@@ -652,6 +671,23 @@ impl App {
                     title.to_owned(),
                     self.skills.rebuild(&self.claude.programs()),
                 )
+            }
+            Popover::Files => {
+                let targets = self.files.targets();
+                let title = match targets.as_slice() {
+                    [] => format!("{}/", self.project_name()),
+                    [path] => self.display_path(path),
+                    paths => format!("{} selected", paths.len()),
+                };
+                let items = (FILE_MENU.iter().enumerate())
+                    .filter(|&(index, name)| {
+                        let anywhere = ["Files: paste", "Files: collapse all folders"];
+                        !targets.is_empty() || index < 4 || anywhere.contains(name)
+                    })
+                    .filter_map(|(_, name)| commands::named(name))
+                    .map(Command::item)
+                    .collect();
+                (title, items)
             }
             Popover::Kalipso => {
                 let mut items = vec![AUTO_UPDATE.to_owned()];
@@ -1295,13 +1331,34 @@ impl App {
             return;
         };
         let mention = mention(&self.display_path(path), doc.buf.selection());
+        self.type_in_claude(&mention);
+    }
+
+    /// Types @-mentions of the Files tab's selection into Claude's prompt. Folders end in /.
+    fn mention_files(&mut self) {
+        let mentions: Vec<String> = (self.files.targets().iter())
+            .map(|path| {
+                let mut shown = self.display_path(path);
+                if path.is_dir() {
+                    shown.push('/');
+                }
+                mention(&shown, None)
+            })
+            .collect();
+        if !mentions.is_empty() {
+            self.type_in_claude(&mentions.join(" "));
+        }
+    }
+
+    /// Goes to the Claude pane, starting Claude Code if no tab is open, and types `text`.
+    fn type_in_claude(&mut self, text: &str) {
         self.set_focus(Focus::Claude);
         if self.claude.tabs.is_empty()
             && let Err(err) = self.claude.new_tab(Kind::Claude, None)
         {
             self.message = Some(format!("Can't start Claude Code: {err}"));
         }
-        self.claude.paste(&format!("{mention} "));
+        self.claude.paste(&format!("{text} "));
     }
 
     /// The running server for the active file. If there isn't one, this explains why or asks
@@ -2086,10 +2143,18 @@ impl App {
         files::spread(left, files::counts(total), width)
     }
 
-    /// The Changes or History tab's buttons, each with the key it presses.
+    /// The Files pane's tab's buttons, each with the key it presses.
     fn left_actions(&self) -> &'static [(&'static str, KeyCode)] {
         use KeyCode::Char;
-        if self.left == HISTORY {
+        if self.left == 0 {
+            &[
+                // Short, so they take two rows in a narrow pane. The menu has the rest.
+                ("n File", Char('n')),
+                ("N Folder", Char('N')),
+                ("F2 Rename", KeyCode::F(2)),
+                ("Del Delete", KeyCode::Delete),
+            ]
+        } else if self.left == HISTORY {
             &[
                 ("c Checkout", Char('c')),
                 ("b Branch", Char('b')),
@@ -2127,7 +2192,6 @@ impl App {
             return self.set_left(tab);
         }
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-            && matches!(self.left, CHANGES | HISTORY)
             && let Some(index) = self.actions.at(mouse.column, mouse.row)
         {
             self.anchor = self.actions.rect(index);
@@ -2164,7 +2228,7 @@ impl App {
             ..area
         };
         self.actions = TabHits::default();
-        if matches!(self.left, CHANGES | HISTORY) && self.repo {
+        if self.left == 0 || self.repo {
             let mut rows = Vec::new();
             if self.left == CHANGES {
                 rows.push(self.changes_summary(body.width as usize));
@@ -2573,6 +2637,9 @@ impl App {
             KeyCode::Char('t') => self.new_tab(),
             KeyCode::Char('w') => self.close_tab(),
             KeyCode::Char('k') if self.focus == Focus::Editor => self.mention_in_claude(),
+            KeyCode::Char('k') if self.focus == Focus::Files && self.left == 0 => {
+                self.mention_files()
+            }
             KeyCode::PageUp => self.cycle_tab(-1),
             KeyCode::PageDown => self.cycle_tab(1),
             _ => return false,
@@ -2640,6 +2707,14 @@ impl App {
         let modal = match cmd {
             FilesCmd::None => return,
             FilesCmd::Open(path) => return self.open_file(&path),
+            FilesCmd::Message(text) => {
+                self.message = Some(text);
+                return;
+            }
+            FilesCmd::Menu(column, row) => {
+                self.anchor = Some(Rect::new(column, row, 1, 1));
+                return self.open_popover(Popover::Files);
+            }
             FilesCmd::NewFile(dir) => Modal::input(
                 format!("New file in {}/", self.display_path(&dir)),
                 "",
@@ -2656,24 +2731,106 @@ impl App {
                     .map_or(String::new(), |n| n.to_string_lossy().into_owned());
                 Modal::input(format!("Rename {name} to"), &name, Then::Rename(path))
             }
-            FilesCmd::Delete(path) => {
-                let name = self.display_path(&path);
-                let is_dir = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
-                let title = if is_dir {
-                    format!(
-                        "Delete folder {name} and the {} items inside?",
-                        files::count_inside(&path)
-                    )
-                } else {
-                    format!("Delete {name}?")
-                };
-                Modal::Confirm {
-                    title,
-                    then: Then::Delete(path),
+            FilesCmd::Delete { paths, .. } if paths.is_empty() => return,
+            FilesCmd::Delete { paths, trash } => Modal::Confirm {
+                title: self.delete_question(&paths, trash),
+                then: Then::Delete { paths, trash },
+            },
+            FilesCmd::Move(paths, dir) => Modal::Confirm {
+                title: format!(
+                    "Move {} into {}/?",
+                    self.describe(&paths),
+                    self.display_path(&dir)
+                ),
+                then: Then::Move { paths, dir },
+            },
+            FilesCmd::Paste { sources, cut, dir } => {
+                if let Err(err) = self.paste_files(&sources, &dir, cut) {
+                    self.message = Some(err);
                 }
+                return;
+            }
+            FilesCmd::Duplicate(paths) => {
+                for path in &paths {
+                    let Some(dir) = path.parent() else { continue };
+                    if let Err(err) = self.paste_files(std::slice::from_ref(path), dir, false) {
+                        self.message = Some(err);
+                        break;
+                    }
+                }
+                return;
+            }
+            FilesCmd::CopyPath { paths, absolute } => {
+                let shown = |path: &PathBuf| match absolute {
+                    true => path.display().to_string(),
+                    false => self.display_path(path),
+                };
+                let text = paths.iter().map(shown).collect::<Vec<_>>().join("\n");
+                if !text.is_empty() {
+                    self.message = Some(format!("Copied {}", text.replace('\n', " ")));
+                    self.copy(text);
+                }
+                return;
+            }
+            FilesCmd::Reveal(dir) => {
+                if let Err(err) = term::open_url(&dir.to_string_lossy()) {
+                    self.message = Some(format!("Can't open the file manager: {err}"));
+                }
+                return;
+            }
+            FilesCmd::Terminal(dir) => {
+                self.set_focus(Focus::Claude);
+                if let Err(err) = self.claude.new_shell_in(&dir) {
+                    self.message = Some(format!("Can't open a terminal: {err}"));
+                }
+                return;
             }
         };
+        // Beside the row it's about, as VS Code edits names in place, unless a button opened it.
+        self.anchor = self.anchor.or(self.files.selected_rect());
         self.modal = Some(modal);
+    }
+
+    /// One path relative to the project, or how many there are.
+    fn describe(&self, paths: &[PathBuf]) -> String {
+        match paths {
+            [path] => self.display_path(path),
+            paths => format!("{} items", paths.len()),
+        }
+    }
+
+    fn delete_question(&self, paths: &[PathBuf], trash: bool) -> String {
+        let what = match paths {
+            [path] if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()) => format!(
+                "folder {} and the {} items inside",
+                self.display_path(path),
+                files::count_inside(path)
+            ),
+            paths => self.describe(paths),
+        };
+        match trash {
+            true => format!("Move {what} to the Trash?"),
+            false => format!("Delete {what} for good? It can't be undone."),
+        }
+    }
+
+    /// Copies or moves files into `dir`. Open files follow a move, the tree shows the last
+    /// one, and what was cut leaves the clipboard.
+    fn paste_files(&mut self, sources: &[PathBuf], dir: &Path, cut: bool) -> Result<(), String> {
+        let mut done = Vec::new();
+        let result = files::paste(sources, dir, cut, &mut done);
+        if cut {
+            for (old, new) in &done {
+                self.editor.path_renamed(old, new);
+            }
+            let clip = &mut self.files.clip;
+            clip.retain(|path| !done.iter().any(|(old, _)| old == path));
+        }
+        match done.last() {
+            Some((_, last)) => self.files.reveal(last),
+            None => self.files.refresh(),
+        }
+        result
     }
 
     fn run_editor_cmd(&mut self, cmd: EditorCmd) {
@@ -2851,6 +3008,11 @@ impl App {
                 if let Some(row) = row {
                     *selected = row;
                 }
+            }
+            // A right-click outside a menu opens the one there instead.
+            MouseEventKind::Down(MouseButton::Right) if open.is_some() && !inside => {
+                self.close_modal();
+                return self.on_mouse(mouse);
             }
             MouseEventKind::ScrollUp if inside => *selected = selected.saturating_sub(1),
             MouseEventKind::ScrollDown if inside => *selected = (*selected + 1).min(last),
@@ -3111,11 +3273,31 @@ impl App {
                 self.editor.path_renamed(&old, &new);
                 self.files.reveal(&new);
             }
-            Then::Delete(path) => {
-                files::delete(&path).map_err(text)?;
+            Then::Delete { paths, trash } => {
+                let result = match trash {
+                    true => files::to_trash(&paths),
+                    false => (paths.iter().try_for_each(|path| files::delete(path))).map_err(text),
+                };
                 self.files.refresh();
                 self.editor.check_disk();
+                if let (Err(err), true) = (&result, trash) {
+                    let left: Vec<PathBuf> = (paths.into_iter())
+                        .filter(|path| fs::symlink_metadata(path).is_ok())
+                        .collect();
+                    if !left.is_empty() {
+                        self.modal = Some(Modal::Confirm {
+                            title: format!("Can't move to the Trash: {err}. Delete for good?"),
+                            then: Then::Delete {
+                                paths: left,
+                                trash: false,
+                            },
+                        });
+                        return Ok(());
+                    }
+                }
+                result?;
             }
+            Then::Move { paths, dir } => self.paste_files(&paths, &dir, true)?,
         }
         Ok(())
     }
@@ -3138,6 +3320,11 @@ impl App {
             Some(Modal::Confirm { .. } | Modal::Wait(_)) => {}
             None if self.focus == Focus::Editor => self.editor.paste(text),
             None if self.focus == Focus::Claude => self.claude.paste(text),
+            // Terminals that turn Ctrl+V into a paste still paste files here.
+            None if self.focus == Focus::Files && self.left == 0 && !self.files.clip.is_empty() => {
+                let cmd = self.files.paste_here();
+                self.run_files_cmd(cmd);
+            }
             None => {}
         }
     }
@@ -3165,7 +3352,7 @@ impl App {
         let under = self.areas.pane_at(mouse.column, mouse.row);
         self.track_selection(mouse, under);
         let target = match mouse.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
+            MouseEventKind::Down(_) => {
                 if let Some(pane) = under {
                     self.set_focus(pane);
                 }
