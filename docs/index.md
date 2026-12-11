@@ -1,7 +1,7 @@
 # Kalipso documentation
 
 **>_ Kalipso** is an agentic open-source IDE for the terminal, built with WezTerm and Ratatui: an
-alternative to Cursor and VS Code, with Claude Code, Codex and Gravity CLI.
+alternative to Cursor and VS Code, with Claude Code, Codex and Antigravity CLI.
 
 It is two separate programs that work well together.
 
