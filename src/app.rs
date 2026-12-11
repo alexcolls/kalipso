@@ -36,7 +36,7 @@ use crate::skills;
 use crate::stats;
 use crate::term::{self, Kind, Terminals};
 use crate::theme;
-use crate::ui::{TabHits, button_rows, tab_line};
+use crate::ui::{TabHits, action_row, tab_line};
 use crate::update;
 
 const MAX_SEARCH_HITS: usize = 1000;
@@ -717,6 +717,16 @@ impl App {
                     .map(file_menu_row)
                     .collect();
                 (title, items)
+            }
+            Popover::Actions => {
+                let hidden = &self.left_actions()[self.actions_shown()..];
+                let items = (hidden.iter())
+                    .map(|(title, _)| {
+                        let (key, label) = title.split_once(' ').unwrap_or((title, ""));
+                        format!("{label:<16}{key}")
+                    })
+                    .collect();
+                (format!("More in {}", LEFT_TABS[self.left]), items)
             }
             Popover::Kalipso => {
                 let mut items = vec![AUTO_UPDATE.to_owned()];
@@ -2422,7 +2432,6 @@ impl App {
         use KeyCode::Char;
         if self.left == 0 {
             &[
-                // Short, so they take two rows in a narrow pane. The menu has the rest.
                 ("n File", Char('n')),
                 ("N Folder", Char('N')),
                 ("F2 Rename", KeyCode::F(2)),
@@ -2459,6 +2468,14 @@ impl App {
         }
     }
 
+    /// How many of the Files pane's tab's actions its row shows, before the … for the rest.
+    fn actions_shown(&self) -> usize {
+        let all = self.left_actions().len();
+        (self.actions.0.iter())
+            .filter(|&&(index, _)| index < all)
+            .count()
+    }
+
     fn on_left_mouse(&mut self, mouse: MouseEvent) {
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
             && let Some(tab) = self.left_tabs.at(mouse.column, mouse.row)
@@ -2469,7 +2486,9 @@ impl App {
             && let Some(index) = self.actions.at(mouse.column, mouse.row)
         {
             self.anchor = self.actions.rect(index);
-            let code = self.left_actions()[index].1;
+            let Some(&(_, code)) = self.left_actions().get(index) else {
+                return self.open_popover(Popover::Actions);
+            };
             return self.on_left_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
         match self.left {
@@ -2507,14 +2526,18 @@ impl App {
             if self.left == CHANGES {
                 rows.push(self.changes_summary(body.width as usize));
             }
-            let titles = self.left_actions().iter().map(|(title, _)| *title);
+            let titles: Vec<&str> = self
+                .left_actions()
+                .iter()
+                .map(|(title, _)| *title)
+                .collect();
             let below = Rect {
                 y: body.y + rows.len() as u16,
                 ..body
             };
-            let (buttons, hits) = button_rows(titles, below);
+            let (buttons, hits) = action_row(&titles, below);
             self.actions = hits;
-            rows.extend(buttons);
+            rows.push(buttons);
             if self.left == HISTORY && !self.history_all {
                 let branch = self.branch.as_deref().unwrap_or("HEAD");
                 let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
@@ -3278,6 +3301,17 @@ impl App {
         else {
             return;
         };
+        // The actions that didn't fit the Files pane's row, after those that did.
+        if matches!(then, Then::Popover(Popover::Actions)) {
+            let picked = shown.get(*selected).map(|&row| self.actions_shown() + row);
+            if let Some(Modal::Pick { anchor, .. }) = self.modal.take() {
+                self.anchor = self.anchor.or(anchor);
+            }
+            if let Some(&(_, code)) = picked.and_then(|index| self.left_actions().get(index)) {
+                self.on_left_key(KeyEvent::new(code, KeyModifiers::NONE));
+            }
+            return;
+        }
         // Its rows are told apart by where they are, not by their text.
         if matches!(then, Then::Popover(Popover::Skills)) {
             if let Some(index) = shown.get(*selected).copied() {

@@ -196,7 +196,8 @@ Diffs and commits open in one read-only editor tab, which each new one replaces.
 | History | `r` | Have Claude review the commit |
 | History | `R` | Reload |
 
-The Changes and History tabs' buttons do the same as these keys.
+The Changes and History tabs' buttons do the same as these keys. Each tab's buttons take one row:
+those that don't fit the pane's width wait behind the **…** at its end, which lists them.
 
 ### Commits and pull requests
 

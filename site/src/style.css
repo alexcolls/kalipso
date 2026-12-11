@@ -23,7 +23,7 @@
   accent-color: var(--accent);
 }
 
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--accent) transparent; }
 html {
   background: var(--bg);
   color: var(--fg);
@@ -186,7 +186,7 @@ kbd {
   box-shadow: 0 24px 70px rgb(0 0 0 / .55);
 }
 .pop .ptitle, .pbox .ptitle, .menu .ptitle { color: var(--accent); }
-.pop .scroll { max-height: calc(100dvh - var(--top) - var(--foot) - 50px); overflow: auto; scrollbar-width: thin; }
+.pop .scroll { max-height: calc(100dvh - var(--top) - var(--foot) - 50px); overflow: auto; }
 .pop .row { display: flex; align-items: center; gap: 1.2ch; width: 100%; padding: .22rem .8ch; text-align: left; }
 .pop button.row:hover, .pop button.row:focus-visible { background: var(--sel); outline: 0; }
 .pop .row i { margin-left: auto; font-style: normal; color: var(--accent); visibility: hidden; }
@@ -247,7 +247,6 @@ mark { background: none; color: var(--accent); }
   border: 1px solid var(--line);
   overflow: auto;
   font: 13.5px/1.6 var(--mono);
-  scrollbar-width: thin;
 }
 .code[data-lang]:not([data-lang=''])::after, .code .copy {
   position: absolute;
@@ -291,7 +290,7 @@ body.docs { height: 100dvh; overflow: hidden; padding-bottom: 0; }
 .pane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--line); }
 .pane.on { border-color: var(--accent); }
 .pane.on > .ptitle { color: var(--accent); }
-.pbody { flex: 1; min-height: 0; overflow: auto; outline: 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.pbody { flex: 1; min-height: 0; overflow: auto; outline: 0; }
 .ptabs { display: flex; flex: none; gap: 1px; padding: .55rem .7ch .45rem; overflow-x: auto; font-size: 12.5px; scrollbar-width: none; }
 .ptabs > button, .etab { padding: 0 1ch; color: var(--muted); white-space: nowrap; }
 .ptabs > .on, .etab.on { background: var(--raise); color: var(--fg); }
@@ -348,7 +347,7 @@ body.docs { height: 100dvh; overflow: hidden; padding-bottom: 0; }
 .doc blockquote::after { content: '>'; position: absolute; left: 0; top: 0; color: var(--accent); }
 .doc hr { border: 0; border-top: 1px dashed var(--line); margin: 2.5em 0; }
 .table { margin: 1.5em 0; }
-.doc table { display: block; overflow-x: auto; border-collapse: collapse; font-size: 13.5px; scrollbar-width: thin; }
+.doc table { display: block; overflow-x: auto; border-collapse: collapse; font-size: 13.5px; }
 .doc th, .doc td { padding: .45rem 1.5ch; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
 .doc th { color: var(--muted); font-weight: 500; font-size: 11.5px; text-transform: uppercase; letter-spacing: .08em; border-bottom-color: var(--accent); }
 .doc tr:hover td { background: var(--soft); }
@@ -469,11 +468,11 @@ body.docs { height: 100dvh; overflow: hidden; padding-bottom: 0; }
 .head h2 { margin: 0; font: italic 400 clamp(2.7rem, 5.6vw, 4.8rem)/.95 var(--serif); letter-spacing: -.015em; }
 .head p { margin: 0; color: var(--muted); font-size: 14.5px; }
 
-/* The replay of kalipso-cli: 120 columns by 24 rows, whatever the width. */
+/* The replay of kalipso-cli: 122 columns by 24 rows, whatever the width. */
 .demo { container-type: inline-size; }
 .screen {
-  /* 120 columns, but never smaller than readable: phones scroll it sideways. */
-  --cell: max(8.5px, calc(min(100cqw, 1120px) / 120 / .6));
+  /* 122 columns that fill the frame, but never smaller than readable: phones scroll it sideways. */
+  --cell: max(8.5px, calc(min(100cqw, 1120px) / 122 / .6));
   width: max(100%, calc(var(--cell) * .6 * 122));
   position: relative;
   display: grid;
@@ -532,7 +531,7 @@ body.docs { height: 100dvh; overflow: hidden; padding-bottom: 0; }
 :is(.screen, .feature, .agent) .mg { color: var(--magenta); }
 .screen .add { background: color-mix(in oklab, var(--green) 14%, transparent); }
 .screen .del { background: color-mix(in oklab, var(--red) 14%, transparent); }
-.demo { overflow-x: auto; scrollbar-width: thin; }
+.demo { overflow-x: auto; }
 .dctl { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.5rem; margin-top: 1.3rem; }
 .play { width: 2.6rem; height: 2.2rem; border: 1px solid var(--line); font-size: 12px; }
 .play:hover { border-color: var(--accent); color: var(--accent); }

@@ -38,6 +38,8 @@ pub enum Popover {
     Kalipso,
     /// The Files tab's right-click menu.
     Files,
+    /// The actions of the Files pane's tab that don't fit its row, behind its ….
+    Actions,
 }
 
 pub struct Command {
