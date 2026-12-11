@@ -36,6 +36,8 @@ pub enum Popover {
     /// The footer's market quotes.
     Markets,
     Kalipso,
+    /// The Files tab's right-click menu.
+    Files,
 }
 
 pub struct Command {
@@ -249,8 +251,66 @@ pub const COMMANDS: &[Command] = &[
     ),
     keys("Files: new file", "n", Left(0), &[(Char('n'), NONE)]),
     keys("Files: new folder", "N", Left(0), &[(Char('N'), NONE)]),
-    keys("Files: rename", "r", Left(0), &[(Char('r'), NONE)]),
-    keys("Files: delete", "d", Left(0), &[(Char('d'), NONE)]),
+    keys(
+        "Files: open the folder in the file manager",
+        "O",
+        Left(0),
+        &[(Char('O'), NONE)],
+    ),
+    keys(
+        "Files: open a terminal in the folder",
+        "t",
+        Left(0),
+        &[(Char('t'), NONE)],
+    ),
+    keys(
+        "Files: mention in Claude's prompt",
+        "Alt+K",
+        Left(0),
+        &[(Char('k'), ALT)],
+    ),
+    keys("Files: cut", "Ctrl+X", Left(0), &[(Char('x'), CTRL)]),
+    keys("Files: copy", "Ctrl+C", Left(0), &[(Char('c'), CTRL)]),
+    keys("Files: paste", "Ctrl+V", Left(0), &[(Char('v'), CTRL)]),
+    keys("Files: duplicate", "D", Left(0), &[(Char('D'), NONE)]),
+    keys("Files: copy the path", "Y", Left(0), &[(Char('Y'), NONE)]),
+    keys(
+        "Files: copy the relative path",
+        "y",
+        Left(0),
+        &[(Char('y'), NONE)],
+    ),
+    keys("Files: rename", "F2", Left(0), &[(F(2), NONE)]),
+    keys(
+        "Files: move to the Trash",
+        "Delete",
+        Left(0),
+        &[(KeyCode::Delete, NONE)],
+    ),
+    keys(
+        "Files: delete for good",
+        "Shift+Delete",
+        Left(0),
+        &[(KeyCode::Delete, SHIFT)],
+    ),
+    keys(
+        "Files: pick or unpick the row",
+        "Space",
+        Left(0),
+        &[(Char(' '), NONE)],
+    ),
+    keys(
+        "Files: pick every row",
+        "Ctrl+A",
+        Left(0),
+        &[(Char('a'), CTRL)],
+    ),
+    keys(
+        "Files: collapse all folders",
+        "C",
+        Left(0),
+        &[(Char('C'), NONE)],
+    ),
     keys(
         "Files: show or hide dotfiles and ignored files",
         ".",

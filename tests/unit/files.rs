@@ -168,3 +168,214 @@ fn deleting_a_symlink_keeps_its_target() {
     assert!(!target.exists());
     fs::remove_dir_all(&dir).unwrap();
 }
+
+fn names_of(paths: &[PathBuf]) -> Vec<String> {
+    let name = |path: &PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+    paths.iter().map(name).collect()
+}
+
+#[test]
+fn space_shift_and_ctrl_a_pick_the_rows_commands_act_on() {
+    let dir = temp_dir("pick");
+    for name in ["a", "b", "c", "d"] {
+        fs::write(dir.join(name), "").unwrap();
+    }
+    let mut tree = FileTree::new(dir.clone());
+    assert_eq!(
+        names_of(&tree.targets()),
+        ["a"],
+        "the cursor's row by default"
+    );
+    press(&mut tree, KeyCode::Char(' '));
+    assert_eq!(tree.selected, 1, "Space moves on");
+    press(&mut tree, KeyCode::Char(' '));
+    press(&mut tree, KeyCode::Up);
+    assert_eq!(
+        names_of(&tree.targets()),
+        ["a", "b"],
+        "moving keeps the picks"
+    );
+    tree.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    tree.on_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+    assert_eq!(names_of(&tree.targets()), ["a", "b", "c", "d"]);
+    press(&mut tree, KeyCode::Esc);
+    assert_eq!(names_of(&tree.targets()), ["d"]);
+    tree.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    assert!(matches!(
+        tree.on_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT)),
+        FilesCmd::Delete { paths, trash: false } if paths.len() == 4
+    ));
+    assert!(matches!(
+        press(&mut tree, KeyCode::Char('d')),
+        FilesCmd::Delete { trash: true, .. }
+    ));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_click_opens_on_release_a_drag_moves_onto_a_folder_and_a_right_click_asks_for_the_menu() {
+    use MouseButton::{Left, Right};
+    use MouseEventKind::{Down, Drag, Up};
+    let dir = temp_dir("drag");
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/inner.txt"), "").unwrap();
+    fs::write(dir.join("a.txt"), "").unwrap();
+    fs::write(dir.join("b.txt"), "").unwrap();
+    let mut tree = FileTree::new(dir.clone());
+    tree.area = Rect::new(0, 0, 20, 10);
+    let mouse = |tree: &mut FileTree, kind, row, modifiers| {
+        tree.on_mouse(MouseEvent {
+            kind,
+            column: 3,
+            row,
+            modifiers,
+        })
+    };
+    let plain = KeyModifiers::NONE;
+    assert!(matches!(
+        mouse(&mut tree, Down(Left), 1, plain),
+        FilesCmd::None
+    ));
+    assert!(
+        matches!(mouse(&mut tree, Up(Left), 1, plain), FilesCmd::Open(p) if p.ends_with("a.txt"))
+    );
+
+    mouse(&mut tree, Down(Left), 1, plain);
+    mouse(&mut tree, Drag(Left), 0, plain);
+    assert_eq!(tree.drop.as_deref(), Some(dir.join("sub").as_path()));
+    let FilesCmd::Move(paths, to) = mouse(&mut tree, Up(Left), 0, plain) else {
+        panic!("a drop onto a folder moves into it");
+    };
+    assert_eq!(
+        (names_of(&paths), to),
+        (vec!["a.txt".to_owned()], dir.join("sub"))
+    );
+
+    mouse(&mut tree, Down(Left), 1, plain);
+    mouse(&mut tree, Drag(Left), 2, plain);
+    assert!(
+        matches!(mouse(&mut tree, Up(Left), 2, plain), FilesCmd::None),
+        "dropped where it already is"
+    );
+
+    mouse(&mut tree, Down(Left), 0, plain);
+    mouse(&mut tree, Drag(Left), 1, plain);
+    assert!(
+        matches!(mouse(&mut tree, Up(Left), 0, plain), FilesCmd::None),
+        "not into itself"
+    );
+
+    mouse(&mut tree, Down(Left), 1, plain);
+    mouse(&mut tree, Up(Left), 1, plain);
+    mouse(&mut tree, Down(Left), 2, KeyModifiers::CONTROL);
+    assert_eq!(names_of(&tree.targets()), ["a.txt", "b.txt"]);
+    mouse(&mut tree, Down(Left), 1, plain);
+    mouse(&mut tree, Drag(Left), 0, plain);
+    let FilesCmd::Move(paths, _) = mouse(&mut tree, Up(Left), 0, plain) else {
+        panic!("dragging a picked row takes them all");
+    };
+    assert_eq!(names_of(&paths), ["a.txt", "b.txt"]);
+
+    assert!(matches!(
+        mouse(&mut tree, Down(Right), 6, plain),
+        FilesCmd::Menu(3, 6)
+    ));
+    assert!(
+        tree.targets().is_empty(),
+        "below the rows, nothing is selected"
+    );
+    assert_eq!(tree.target_dir(), dir, "so new files go to the root");
+
+    press(&mut tree, KeyCode::Home);
+    press(&mut tree, KeyCode::Right);
+    press(&mut tree, KeyCode::Down);
+    assert_eq!(names(&tree), ["sub", "inner.txt", "a.txt", "b.txt"]);
+    press(&mut tree, KeyCode::Char('C'));
+    assert_eq!(names(&tree), ["sub", "a.txt", "b.txt"]);
+    assert_eq!(tree.selected, 0, "the cursor goes to the folder it was in");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn paste_copies_beside_or_into_folders_and_moves_without_replacing_anything() {
+    let dir = temp_dir("paste");
+    fs::create_dir_all(dir.join("src/deep")).unwrap();
+    fs::write(dir.join("src/deep/x.rs"), "x").unwrap();
+    fs::write(dir.join("a.txt"), "a").unwrap();
+    let mut done = Vec::new();
+    paste(&[dir.join("a.txt")], &dir, false, &mut done).unwrap();
+    paste(&[dir.join("a.txt")], &dir, false, &mut done).unwrap();
+    let made: Vec<PathBuf> = done.iter().map(|(_, new)| new.clone()).collect();
+    assert_eq!(made, [dir.join("a copy.txt"), dir.join("a copy 2.txt")]);
+
+    paste(&[dir.join("src")], &dir.join("src"), false, &mut done).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("src copy/deep/x.rs")).unwrap(),
+        "x",
+        "onto itself, a folder is copied beside it, with everything inside"
+    );
+    let inside = paste(&[dir.join("src")], &dir.join("src/deep"), false, &mut done);
+    assert!(inside.unwrap_err().contains("inside itself"));
+
+    done.clear();
+    paste(&[dir.join("a.txt")], &dir.join("src"), true, &mut done).unwrap();
+    assert_eq!(done, [(dir.join("a.txt"), dir.join("src/a.txt"))]);
+    fs::write(dir.join("a.txt"), "new").unwrap();
+    let taken = paste(&[dir.join("a.txt")], &dir.join("src"), true, &mut done);
+    assert!(taken.unwrap_err().contains("already there"));
+    assert_eq!(fs::read_to_string(dir.join("src/a.txt")).unwrap(), "a");
+    assert!(dir.join("a.txt").exists());
+
+    fs::create_dir(dir.join("v1.2")).unwrap();
+    fs::write(dir.join(".env"), "").unwrap();
+    assert_eq!(
+        free_name(&dir, OsStr::new("v1.2"), true),
+        dir.join("v1.2 copy")
+    );
+    assert_eq!(
+        free_name(&dir, OsStr::new(".env"), false),
+        dir.join(".env copy")
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn dragging_at_or_past_the_edge_scrolls_the_rows() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    fn mouse(tree: &mut FileTree, kind: MouseEventKind, row: u16) -> FilesCmd {
+        let modifiers = KeyModifiers::NONE;
+        let column = 3;
+        tree.on_mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers,
+        })
+    }
+    let dir = temp_dir("edge");
+    fs::create_dir(dir.join("sub")).unwrap();
+    for i in 0..20 {
+        fs::write(dir.join(format!("f{i:02}")), "").unwrap();
+    }
+    let mut tree = FileTree::new(dir.clone());
+    tree.area = Rect::new(0, 2, 20, 5);
+    mouse(&mut tree, Down(Left), 3);
+    mouse(&mut tree, Drag(Left), 4);
+    assert_eq!(tree.top, 0, "the middle doesn't scroll");
+    mouse(&mut tree, Drag(Left), 6);
+    mouse(&mut tree, Drag(Left), 7);
+    assert_eq!(tree.top, 2, "the bottom row and below it scroll down");
+    mouse(&mut tree, Drag(Left), 1);
+    assert_eq!(tree.top, 1, "above the rows scrolls up");
+    mouse(&mut tree, Drag(Left), 2);
+    assert_eq!(tree.top, 0);
+    let FilesCmd::Move(paths, to) = mouse(&mut tree, Up(Left), 2) else {
+        panic!("scrolled back to the top, the drop lands on sub");
+    };
+    assert_eq!(
+        (names_of(&paths), to),
+        (vec!["f00".to_owned()], dir.join("sub"))
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}

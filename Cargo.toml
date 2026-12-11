@@ -1,6 +1,6 @@
 [package]
 name = "kalipso-cli"
-version = "0.17.0"
+version = "0.17.1"
 edition = "2024"
 rust-version = "1.89" # What Cargo.lock's dependencies need. install-cli.sh checks it too.
 
@@ -16,6 +16,7 @@ ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 regex = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+trash = "5"
 tui-term = "0.3"
 unicode-segmentation = "1"
 unicode-width = "0.2"
