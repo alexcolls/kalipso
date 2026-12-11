@@ -29,14 +29,14 @@ use crate::graph;
 use crate::ide::{self, Ide};
 use crate::lsp::{self, LspEvent, SERVERS, Servers};
 use crate::market;
-use crate::modal::{Modal, Then, draw_modal, rank};
+use crate::modal::{Modal, Then, draw_chart, draw_modal, rank};
 use crate::search;
 use crate::session;
 use crate::skills;
 use crate::stats;
 use crate::term::{self, Kind, Terminals};
 use crate::theme;
-use crate::ui::{TabHits, button_rows, tab_line};
+use crate::ui::{TabHits, action_row, tab_line};
 use crate::update;
 
 const MAX_SEARCH_HITS: usize = 1000;
@@ -62,7 +62,18 @@ const MODEL: &str = "Model: ";
 const EFFORT: &str = "Effort: ";
 const SHOW_HIDDEN: &str = "Show dotfiles and ignored files";
 const AUTO_UPDATE: &str = "Check for updates every hour";
-const RESET_PANES: &str = "Reset the pane sizes";
+/// The command whose row has a ✓ while zoomed.
+const ZOOM: &str = "Zoom the focused pane";
+const SHOW_FILES: &str = "Show the Files pane";
+const SHOW_TERMINAL: &str = "Show the Terminal pane";
+/// The Layout popover's arrangements: the Files and Terminal panes' shares of the width, 0 for
+/// hidden. Each also shows the Terminal pane and ends a zoom. The first is the default.
+const LAYOUTS: [(&str, f32, f32); 4] = [
+    ("Layout: default", 0.18, 0.4),
+    ("Layout: wide editor", 0.15, 0.25),
+    ("Layout: wide terminal", 0.15, 0.6),
+    ("Layout: editor and terminal, half each", 0.0, 0.5),
+];
 const SHOW_QUOTES: &str = "Show market quotes in the footer";
 const AI_COMPLETE: &str = "Suggest code as you type (uses Claude quota)";
 /// Followed by a release's tag.
@@ -157,8 +168,9 @@ pub enum Event {
         head: String,
         comparison: Option<git::Comparison>,
     },
-    /// The footer's market quotes from `market::watch`, or `None` when the request failed.
-    Quotes(Option<Vec<market::Quote>>),
+    /// The footer's market quotes from `market::watch` and the timeframe of their changes, or
+    /// `None` when the request failed.
+    Quotes(usize, Option<Vec<market::Quote>>),
     /// What Claude wrote for the editor's request with this id.
     Assist(u64, assist::Reply),
 }
@@ -368,6 +380,7 @@ pub struct App {
     pub focus: Focus,
     pub zoom: bool,
     pub hide_files: bool,
+    pub hide_claude: bool,
     /// The Files and Claude panes' shares of the width. The editor gets the rest.
     files_width: f32,
     claude_width: f32,
@@ -456,6 +469,8 @@ pub struct App {
     /// Where the open popup is and its rows (positions in `shown`), from the last draw.
     modal_area: Rect,
     modal_hits: TabHits,
+    /// Where the open popover's tabs are, from the last draw.
+    modal_tabs: TabHits,
     /// The button the open popup came from, clicked or pressed by its key, for the popup to
     /// open by it, as do any it leads to. `None` centers it.
     anchor: Option<Rect>,
@@ -476,6 +491,11 @@ pub struct App {
     quotes_failed: bool,
     /// Whether the footer shows the quotes, and they are fetched.
     show_quotes: bool,
+    /// The quotes' timeframe, an index into `market::TIMEFRAMES`: the Markets popover's tabs.
+    timeframe: usize,
+    /// The quote picked in the Markets popover when the timeframe changed, to pick again when
+    /// the new quotes come.
+    repick: Option<&'static str>,
     /// Where the mouse is over a footer item, to light it up.
     hover: Option<(u16, u16)>,
     /// Ctrl+K's popover, and where it was last drawn.
@@ -518,6 +538,7 @@ impl App {
             focus: Focus::Files,
             zoom: false,
             hide_files: false,
+            hide_claude: false,
             files_width,
             claude_width,
             resizing: None,
@@ -551,6 +572,7 @@ impl App {
             footer: Vec::new(),
             modal_area: Rect::default(),
             modal_hits: TabHits::default(),
+            modal_tabs: TabHits::default(),
             anchor: None,
             previewing: false,
             session: Value::Null,
@@ -561,6 +583,8 @@ impl App {
             quotes_at: None,
             quotes_failed: false,
             show_quotes: true,
+            timeframe: market::D1,
+            repick: None,
             hover: None,
             ask: None,
             ask_area: Rect::default(),
@@ -591,9 +615,14 @@ impl App {
         self.ai_complete = config["ai_complete"].as_bool().unwrap_or(false);
         let auto_update = config["auto_update"].as_bool().unwrap_or(true);
         let show_quotes = config["market_quotes"].as_bool().unwrap_or(true);
+        let timeframe = (market::TIMEFRAMES.iter())
+            .position(|(label, ..)| config["market_timeframe"] == *label)
+            .unwrap_or(market::D1);
         let theme = config["theme"].as_str().map(str::to_owned);
         self.set_auto_update(auto_update);
         self.set_show_quotes(show_quotes);
+        self.timeframe = timeframe;
+        market::TIMEFRAME.store(timeframe, std::sync::atomic::Ordering::Relaxed);
         if let Some(name) = theme {
             self.set_theme(&name);
         }
@@ -610,6 +639,24 @@ impl App {
     fn set_show_quotes(&mut self, on: bool) {
         self.show_quotes = on;
         market::ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The Markets popover's tab `timeframe`: fetches its quotes now, and saves it. The quotes
+    /// shown until they come are gone, as their changes are for the last one.
+    fn change_timeframe(&mut self, timeframe: usize) {
+        if timeframe == self.timeframe || timeframe >= market::TIMEFRAMES.len() {
+            return;
+        }
+        self.timeframe = timeframe;
+        market::TIMEFRAME.store(timeframe, std::sync::atomic::Ordering::Relaxed);
+        market::refresh();
+        self.repick = self.picked_quote().map(|quote| quote.label).or(self.repick);
+        self.quotes.clear();
+        self.quotes_at = None;
+        self.quotes_failed = false;
+        self.refresh_markets();
+        let label = market::TIMEFRAMES[timeframe].0;
+        self.save_setting("market_timeframe", json!(label));
     }
 
     fn set_auto_update(&mut self, on: bool) {
@@ -672,14 +719,17 @@ impl App {
                 let panes = [
                     "Next tab, on into the next pane",
                     "Previous tab, back into the previous pane",
-                    "Zoom the focused pane",
-                    "Hide or show the Files pane",
+                    ZOOM,
                 ];
                 let mut items: Vec<String> = (panes.into_iter())
                     .filter_map(commands::named)
                     .map(Command::item)
                     .collect();
-                items.extend([RESET_PANES, SHOW_HIDDEN, SHOW_QUOTES].map(str::to_owned));
+                // A setting rather than Ctrl+B's command, which would move the focus first.
+                items.push(format!("{SHOW_FILES:<46}Ctrl+B"));
+                items.push(SHOW_TERMINAL.to_owned());
+                items.extend(LAYOUTS.map(|(name, ..)| name.to_owned()));
+                items.extend([SHOW_HIDDEN, SHOW_QUOTES].map(str::to_owned));
                 ("Layout".to_owned(), items)
             }
             Popover::Theme => {
@@ -717,6 +767,16 @@ impl App {
                     .map(file_menu_row)
                     .collect();
                 (title, items)
+            }
+            Popover::Actions => {
+                let hidden = &self.left_actions()[self.actions_shown()..];
+                let items = (hidden.iter())
+                    .map(|(title, _)| {
+                        let (key, label) = title.split_once(' ').unwrap_or((title, ""));
+                        format!("{label:<16}{key}")
+                    })
+                    .collect();
+                (format!("More in {}", LEFT_TABS[self.left]), items)
             }
             Popover::Kalipso => {
                 let mut items = vec![AUTO_UPDATE.to_owned()];
@@ -949,6 +1009,16 @@ impl App {
             Some(self.show_quotes)
         } else if item == AI_COMPLETE {
             Some(self.ai_complete)
+        } else if item.starts_with(ZOOM) {
+            Some(self.zoom)
+        } else if item.starts_with(SHOW_FILES) {
+            Some(!self.hide_files)
+        } else if item == SHOW_TERMINAL {
+            Some(!self.hide_claude)
+        } else if let Some(&(_, files, claude)) = LAYOUTS.iter().find(|layout| layout.0 == item) {
+            let near = |a: f32, b: f32| (a - b).abs() < 0.005;
+            let (shown_files, shown_claude) = self.shown_widths();
+            Some(!self.zoom && near(shown_files, files) && near(shown_claude, claude))
         } else {
             None
         }
@@ -986,8 +1056,17 @@ impl App {
             let url = quote.url();
             self.modal = None;
             return self.open_url(url);
-        } else if item == RESET_PANES {
-            (self.files_width, self.claude_width) = saved_widths(&Value::Null);
+        } else if item.starts_with(SHOW_FILES) {
+            return self.show_panes(self.hide_files, !self.hide_claude);
+        } else if item == SHOW_TERMINAL {
+            return self.show_panes(!self.hide_files, self.hide_claude);
+        } else if let Some(&(_, files, claude)) = LAYOUTS.iter().find(|layout| layout.0 == item) {
+            self.zoom = false;
+            self.show_panes(files > 0.0, true);
+            if files > 0.0 {
+                self.files_width = files;
+            }
+            self.claude_width = claude;
             self.resized = true; // Saved on the next tick.
             return;
         } else if let Some(tag) = item.strip_prefix(UPDATE_TO) {
@@ -2422,7 +2501,6 @@ impl App {
         use KeyCode::Char;
         if self.left == 0 {
             &[
-                // Short, so they take two rows in a narrow pane. The menu has the rest.
                 ("n File", Char('n')),
                 ("N Folder", Char('N')),
                 ("F2 Rename", KeyCode::F(2)),
@@ -2459,6 +2537,14 @@ impl App {
         }
     }
 
+    /// How many of the Files pane's tab's actions its row shows, before the … for the rest.
+    fn actions_shown(&self) -> usize {
+        let all = self.left_actions().len();
+        (self.actions.0.iter())
+            .filter(|&&(index, _)| index < all)
+            .count()
+    }
+
     fn on_left_mouse(&mut self, mouse: MouseEvent) {
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
             && let Some(tab) = self.left_tabs.at(mouse.column, mouse.row)
@@ -2469,7 +2555,9 @@ impl App {
             && let Some(index) = self.actions.at(mouse.column, mouse.row)
         {
             self.anchor = self.actions.rect(index);
-            let code = self.left_actions()[index].1;
+            let Some(&(_, code)) = self.left_actions().get(index) else {
+                return self.open_popover(Popover::Actions);
+            };
             return self.on_left_key(KeyEvent::new(code, KeyModifiers::NONE));
         }
         match self.left {
@@ -2507,14 +2595,18 @@ impl App {
             if self.left == CHANGES {
                 rows.push(self.changes_summary(body.width as usize));
             }
-            let titles = self.left_actions().iter().map(|(title, _)| *title);
+            let titles: Vec<&str> = self
+                .left_actions()
+                .iter()
+                .map(|(title, _)| *title)
+                .collect();
             let below = Rect {
                 y: body.y + rows.len() as u16,
                 ..body
             };
-            let (buttons, hits) = button_rows(titles, below);
+            let (buttons, hits) = action_row(&titles, below);
             self.actions = hits;
-            rows.extend(buttons);
+            rows.push(buttons);
             if self.left == HISTORY && !self.history_all {
                 let branch = self.branch.as_deref().unwrap_or("HEAD");
                 let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
@@ -2654,30 +2746,16 @@ impl App {
                 // The popover counts the seconds Claude takes.
                 self.needs_draw |= self.ask.as_ref().is_some_and(|ask| ask.busy.is_some());
             }
-            Event::Quotes(quotes) => {
+            // Those of a timeframe left before they came are dropped.
+            Event::Quotes(timeframe, quotes) if timeframe == self.timeframe => {
                 self.quotes_failed = quotes.is_none();
                 if let Some(quotes) = quotes {
                     self.quotes = quotes;
                     self.quotes_at = Some(Instant::now());
                 }
-                let (title, rows) = (self.markets_title(), self.markets_rows());
-                if let Some(Modal::Pick {
-                    then: Then::Popover(Popover::Markets),
-                    title: open_title,
-                    items,
-                    filter,
-                    shown,
-                    selected,
-                    ..
-                }) = &mut self.modal
-                {
-                    *open_title = title;
-                    *shown = rank(&rows, filter);
-                    *items = rows;
-                    *selected = (*selected).min(shown.len().saturating_sub(1));
-                }
-                self.needs_draw = true;
+                self.refresh_markets();
             }
+            Event::Quotes(..) => {}
             Event::Git(snapshot) => self.on_git(snapshot),
             Event::Branch(branch, upstream) => {
                 self.needs_draw |= branch != self.branch || upstream != self.upstream;
@@ -2801,8 +2879,26 @@ impl App {
 
     fn set_focus(&mut self, pane: Focus) {
         self.focus = pane;
-        // Going to the files brings them back.
+        // Going to a hidden pane brings it back.
         self.hide_files &= pane != Focus::Files;
+        self.hide_claude &= pane != Focus::Claude;
+    }
+
+    /// The Files and Claude panes' shares of the width, 0 when hidden.
+    fn shown_widths(&self) -> (f32, f32) {
+        let shown = |hidden, width| if hidden { 0.0 } else { width };
+        (
+            shown(self.hide_files, self.files_width),
+            shown(self.hide_claude, self.claude_width),
+        )
+    }
+
+    /// Shows or hides the Files and Terminal panes, moving the focus off one that hides.
+    fn show_panes(&mut self, files: bool, claude: bool) {
+        (self.hide_files, self.hide_claude) = (!files, !claude);
+        if (self.focus == Focus::Files && !files) || (self.focus == Focus::Claude && !claude) {
+            self.focus = Focus::Editor;
+        }
     }
 
     fn on_key(&mut self, key: KeyEvent) {
@@ -2861,10 +2957,7 @@ impl App {
             && key.code == KeyCode::Char('b')
             && self.focus != Focus::Claude
         {
-            self.hide_files = !self.hide_files;
-            if self.hide_files && self.focus == Focus::Files {
-                self.focus = Focus::Editor;
-            }
+            self.show_panes(self.hide_files, !self.hide_claude);
             return true;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q') {
@@ -3241,6 +3334,9 @@ impl App {
                     KeyCode::Esc => return self.close_modal(),
                     KeyCode::Enter => return self.choose(),
                     KeyCode::Tab => return self.toggle_skill(),
+                    KeyCode::Left | KeyCode::Right => {
+                        return self.step_timeframe(key.code == KeyCode::Right);
+                    }
                     KeyCode::Up => *selected = selected.saturating_sub(1),
                     KeyCode::Down => *selected = (*selected + 1).min(last),
                     KeyCode::PageUp => *selected = selected.saturating_sub(10),
@@ -3266,6 +3362,23 @@ impl App {
         }
     }
 
+    /// ← or → in the Markets popover: the timeframe before or after, if there is one.
+    fn step_timeframe(&mut self, later: bool) {
+        if let Some(Modal::Pick {
+            then: Then::Popover(Popover::Markets),
+            ..
+        }) = self.modal
+        {
+            let timeframe = match later {
+                true => Some(self.timeframe + 1),
+                false => self.timeframe.checked_sub(1),
+            };
+            if let Some(timeframe) = timeframe {
+                self.change_timeframe(timeframe);
+            }
+        }
+    }
+
     /// Enter, or a click, on a list's row: runs it, or changes a popover's setting and stays.
     fn choose(&mut self) {
         let Some(Modal::Pick {
@@ -3278,6 +3391,17 @@ impl App {
         else {
             return;
         };
+        // The actions that didn't fit the Files pane's row, after those that did.
+        if matches!(then, Then::Popover(Popover::Actions)) {
+            let picked = shown.get(*selected).map(|&row| self.actions_shown() + row);
+            if let Some(Modal::Pick { anchor, .. }) = self.modal.take() {
+                self.anchor = self.anchor.or(anchor);
+            }
+            if let Some(&(_, code)) = picked.and_then(|index| self.left_actions().get(index)) {
+                self.on_left_key(KeyEvent::new(code, KeyModifiers::NONE));
+            }
+            return;
+        }
         // Its rows are told apart by where they are, not by their text.
         if matches!(then, Then::Popover(Popover::Skills)) {
             if let Some(index) = shown.get(*selected).copied() {
@@ -3312,6 +3436,7 @@ impl App {
     fn on_modal_mouse(&mut self, mouse: MouseEvent) {
         let anchored = self.anchor;
         let row = self.modal_hits.at(mouse.column, mouse.row);
+        let tab = self.modal_tabs.at(mouse.column, mouse.row);
         let inside = (self.modal_area).contains(Position::new(mouse.column, mouse.row));
         // The ✓ column, inside the border.
         let on_check = mouse.column <= self.modal_area.x + 2;
@@ -3344,6 +3469,9 @@ impl App {
             MouseEventKind::ScrollDown if inside => *selected = (*selected + 1).min(last),
             MouseEventKind::Down(MouseButton::Left) => {
                 self.needs_draw = true;
+                if let Some(tab) = tab {
+                    return self.change_timeframe(tab);
+                }
                 if let Some(row) = row {
                     *selected = row;
                     if open == Some(Popover::Skills) && on_check {
@@ -3851,17 +3979,8 @@ impl App {
     pub fn draw(&mut self, frame: &mut Frame) {
         let active = (self.editor.docs.get(self.editor.active)).and_then(|doc| doc.path.as_deref());
         self.files.set_active(active);
-        let files = if self.hide_files {
-            0.0
-        } else {
-            self.files_width
-        };
-        self.areas = Areas::compute(
-            frame.area(),
-            self.zoom.then_some(self.focus),
-            files,
-            self.claude_width,
-        );
+        let (files, claude) = self.shown_widths();
+        self.areas = Areas::compute(frame.area(), self.zoom.then_some(self.focus), files, claude);
         for pane in Focus::ALL {
             let area = self.areas.get(pane);
             if area.is_empty() {
@@ -3893,14 +4012,31 @@ impl App {
         self.draw_selection(frame);
         self.draw_footer(frame, self.areas.status);
         if let Some(modal) = &self.modal {
-            (self.modal_area, self.modal_hits) =
-                draw_modal(frame, modal, self.anchor, &|index, item| match modal {
-                    Modal::Pick {
-                        then: Then::Popover(Popover::Skills),
-                        ..
-                    } => self.skills.mark(index),
-                    _ => self.is_set(item),
-                });
+            let timeframes = market::TIMEFRAMES.map(|(label, ..)| label.to_owned());
+            let tabs = match modal {
+                Modal::Pick {
+                    then: Then::Popover(Popover::Markets),
+                    ..
+                } => Some((&timeframes[..], self.timeframe)),
+                _ => None,
+            };
+            let is_set = |index, item: &str| match modal {
+                Modal::Pick {
+                    then: Then::Popover(Popover::Skills),
+                    ..
+                } => self.skills.mark(index),
+                _ => self.is_set(item),
+            };
+            (self.modal_area, self.modal_hits, self.modal_tabs) =
+                draw_modal(frame, modal, self.anchor, &is_set, tabs);
+        }
+        // The chart of the quote under the mouse, or picked by the keys.
+        if let Some(quote) = self.picked_quote()
+            && let Some(Modal::Pick { selected, .. }) = &self.modal
+            && let Some(row) = self.modal_hits.rect(*selected)
+        {
+            let timeframe = market::TIMEFRAMES[self.timeframe].0;
+            draw_chart(frame, quote, timeframe, self.modal_area, row);
         }
     }
 
@@ -4084,6 +4220,8 @@ impl App {
             };
         }
         let stale = (self.quotes_at).is_some_and(|at| at.elapsed() > QUOTES_STALE);
+        let timeframe = Span::styled(format!(" {}", market::TIMEFRAMES[self.timeframe].0), muted);
+        let width = width.saturating_sub(timeframe.width());
         let quotes: Vec<[Span<'static>; 3]> = (self.quotes.iter())
             .map(|quote| {
                 let price = if stale || !quote.open {
@@ -4120,7 +4258,56 @@ impl App {
             }
             line.extend(quote);
         }
+        if !line.is_empty() {
+            line.insert(0, timeframe);
+        }
         Line::from(line)
+    }
+
+    /// Rebuilds the open Markets popover's title and rows, keeping what was typed.
+    fn refresh_markets(&mut self) {
+        let (title, rows) = (self.markets_title(), self.markets_rows());
+        let repick = match self.quotes.is_empty() {
+            true => None,
+            false => self.repick.take(),
+        };
+        if let Some(Modal::Pick {
+            then: Then::Popover(Popover::Markets),
+            title: open_title,
+            items,
+            filter,
+            shown,
+            selected,
+            ..
+        }) = &mut self.modal
+        {
+            *open_title = title;
+            *shown = rank(&rows, filter);
+            *items = rows;
+            let label = |&index: &usize| items[index].split(' ').next();
+            if let Some(row) =
+                repick.and_then(|pick| shown.iter().position(|i| label(i) == Some(pick)))
+            {
+                *selected = row;
+            }
+            *selected = (*selected).min(shown.len().saturating_sub(1));
+        }
+        self.needs_draw = true;
+    }
+
+    /// The quote picked in the open Markets popover: under the mouse, or by the keys.
+    fn picked_quote(&self) -> Option<&market::Quote> {
+        let Some(Modal::Pick {
+            then: Then::Popover(Popover::Markets),
+            items,
+            shown,
+            selected,
+            ..
+        }) = &self.modal
+        else {
+            return None;
+        };
+        (shown.get(*selected)).and_then(|&index| self.quote_in(&items[index]))
     }
 
     /// The Markets popover's title: how old the quotes are.
@@ -4148,10 +4335,14 @@ impl App {
             .map(|quote| quote.label.len() + 1)
             .max()
             .unwrap_or(0);
+        let change_width = (self.quotes.iter())
+            .map(|quote| quote.change_text().chars().count() + 1)
+            .max()
+            .unwrap_or(0);
         let mut rows: Vec<String> = (self.quotes.iter())
             .map(|quote| {
                 format!(
-                    "{:<label_width$}{:>price_width$}  {:<7} {}{}",
+                    "{:<label_width$}{:>price_width$}  {:<change_width$} {}{}",
                     quote.label,
                     quote.price_text(),
                     quote.change_text(),
@@ -4186,7 +4377,8 @@ fn saved_widths(config: &Value) -> (f32, f32) {
             .filter(|share| (0.0..0.9).contains(share))
             .unwrap_or(default)
     };
-    (share("files", 0.18), share("claude", 0.4))
+    let (_, files, claude) = LAYOUTS[0];
+    (share("files", files), share("claude", claude))
 }
 
 /// Where a file's `git status --short` letters put it in the Changes tab, as VS Code does:

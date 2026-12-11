@@ -42,7 +42,7 @@ items. Cargo doesn't build them as test targets of their own.
 
 All of these run in CI, with `cargo fmt --check` and `cargo clippy`.
 
-Unit tests run `sh` in the Claude pane, and the integration and e2e tests a fake `claude`, so none
+Unit tests run `sh` in the Terminal pane, and the integration and e2e tests a fake `claude`, so none
 starts a real Claude session.
 
 ## Releasing
@@ -61,10 +61,12 @@ tag like `v1.0.0-rc1` isn't offered.
 
 ## Website
 
-[alexcolls.github.io/kalipso](https://alexcolls.github.io/kalipso/) is built from `docs/` by
-`site/build.ts`, which also reads the themes from `src/theme.rs`, the coding agents from
-`src/claude.rs` and the version from `Cargo.toml`, and stops if it can't. Pushes to `main` that
-change any of them publish it to GitHub Pages; pull requests only build it.
+[kalipso.sh](https://kalipso.sh/) is built from `docs/` by `site/build.ts`, which also reads the
+themes from `src/theme.rs`, the coding agents from `src/claude.rs` and the version from `Cargo.toml`,
+and stops if it can't. Pushes to `main` that change any of them publish it to GitHub Pages, at
+[alexcolls.github.io/kalipso](https://alexcolls.github.io/kalipso/); pull requests only build it.
+kalipso.sh is a Cloudflare Worker serving the same files, deployed by hand with `npm run deploy`
+(wrangler, logged in to the account that holds the domain; see `site/wrangler.jsonc`).
 
 ```sh
 cd site
@@ -72,6 +74,7 @@ npm install
 npm run dev     # http://localhost:8000, rebuilt on every page load
 npm run check   # type-check
 npm run build   # into site/dist
+npm run deploy  # build for kalipso.sh and upload it to Cloudflare
 ```
 
 It needs Node 24, and no framework. A new `docs/*.md` shows up on the site by itself. Tutorials go in

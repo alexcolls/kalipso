@@ -1,7 +1,7 @@
 # A team of agents
 
-Run Claude Code, Codex and other coding agents side by side, each in its own tab, and bring their work
-together. About ten minutes.
+Kalipso is multi-agent: run Claude Code, Codex and other coding agents side by side, each session in
+its own tab with its own model and skills, then bring their work together. About ten minutes.
 
 ## Open a tab for another agent
 
@@ -28,6 +28,34 @@ Alt+S  Scroll mode, to read back. Esc or q leaves it
 
 Every other key goes to the tab's program, so each agent works as it does on its own. A plain
 terminal tab is handy for tests next to them: Alt+T, then 1.
+
+## Give each session its own model
+
+Two tabs of the same agent can run different models. Click **Claude ▴** in the footer and pick a
+model and effort: new Claude Code tabs start with them, and the tabs already open keep theirs.
+
+```keys
+Alt+T  Open a tab
+2  Claude Code, on the model and effort the Claude popover shows
+```
+
+So pick Opus 5.5 at xhigh and open a tab for a refactor, then pick Haiku 5.5 at low and open another
+for quick questions. Inside a session, `/model` and `/effort` change just that one. Codex, OpenCode, Aider and the other
+agents keep their own model settings and providers: choose in each the way you always do.
+
+## Use their skills
+
+Agents read skills, folders with a `SKILL.md`, from their own config and from the project. Click
+**Skills ▴** in the footer to see every agent's, with a ✓ on those that are on.
+
+```keys
+↑, ↓  Move to a skill
+Enter  Type its call into that agent's tab: /name in Claude Code, $name in Codex, @name in OpenCode…
+Tab  Turn it on or off in the agent's own settings, for its new sessions
+```
+
+The tabs running an agent are listed first; pick one to send skills there. If no tab runs that agent
+yet, Enter opens one.
 
 ## Give each agent its own branch
 

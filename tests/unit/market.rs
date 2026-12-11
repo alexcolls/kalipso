@@ -20,7 +20,7 @@ fn quotes_come_in_the_footers_order_with_yahoos_decimals_and_sessions() {
         { "symbol": "ETH-USD", "response": [{ "meta": { "regularMarketPrice": "1" } }] },
         { "symbol": "NOPE", "response": meta(1.0, 1.0, 2) },
     ]}});
-    let quotes = parse(&json, 150);
+    let quotes = parse(&json, 150, D1);
     let got: Vec<_> = (quotes.iter())
         .map(|q| (q.label, q.price_text(), q.change_text(), q.open))
         .collect();
@@ -33,16 +33,19 @@ fn quotes_come_in_the_footers_order_with_yahoos_decimals_and_sessions() {
         "BTC and ETH have no price, and NOPE isn't in the footer"
     );
     assert!(
-        parse(&json, 200).iter().all(|q| !q.open),
+        parse(&json, 200, D1).iter().all(|q| !q.open),
         "the session is over"
     );
-    assert!(parse(&json, 99).iter().all(|q| !q.open), "not started yet");
+    assert!(
+        parse(&json, 99, D1).iter().all(|q| !q.open),
+        "not started yet"
+    );
     for garbage in [
         serde_json::json!({ "finance": { "error": {} } }),
         serde_json::json!(null),
         serde_json::json!({ "spark": { "result": "no" } }),
     ] {
-        assert!(parse(&garbage, 0).is_empty());
+        assert!(parse(&garbage, 0, D1).is_empty());
     }
 }
 
@@ -76,5 +79,57 @@ fn prices_group_thousands_and_changes_point_their_way() {
     assert_eq!(
         quote("JPY", 1.0, 0.0).url(),
         "https://finance.yahoo.com/quote/JPY%3DX"
+    );
+}
+
+#[test]
+fn changes_reach_back_to_the_last_close_before_their_timeframe() {
+    let h1 = (TIMEFRAMES.iter()).position(|t| t.0 == "H1").unwrap();
+    let series = |times: &[u64], closes: Value| {
+        serde_json::json!([{
+            "meta": { "regularMarketPrice": 110.0, "regularMarketChangePercent": 1.5 },
+            "timestamp": times,
+            "indicators": { "quote": [{ "close": closes }] },
+        }])
+    };
+    // An hour before 10000 is 6400: 6300 has no close, so 6000's counts.
+    let btc = series(
+        &[5000, 6000, 6300, 6500, 9900],
+        serde_json::json!([90.0, 100.0, null, 120.0, 110.0]),
+    );
+    let sol = series(&[7000, 9900], serde_json::json!([100.0, 110.0]));
+    let json = serde_json::json!({ "spark": { "result": [
+        { "symbol": "BTC-USD", "response": btc },
+        { "symbol": "SOL-USD", "response": sol },
+    ]}});
+    let changes = |timeframe| {
+        (parse(&json, 10_000, timeframe).iter())
+            .map(|q| (q.label, q.change_text()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        changes(h1),
+        [("BTC", "▲10.00%".to_owned())],
+        "SOL has no price an hour back"
+    );
+    assert_eq!(
+        changes(D1),
+        [("BTC", "▲1.50%".to_owned()), ("SOL", "▲1.50%".to_owned())],
+        "D1's is Yahoo's change since the last close"
+    );
+    assert_eq!(
+        parse(&json, 10_000, h1)[0].chart,
+        [
+            (6000.0, 100.0),
+            (6500.0, 120.0),
+            (9900.0, 110.0),
+            (10_000.0, 110.0)
+        ],
+        "from the close the change is from, to now's price"
+    );
+    assert_eq!(
+        parse(&json, 10_000, D1)[1].chart,
+        [(7000.0, 100.0), (9900.0, 110.0), (10_000.0, 110.0)],
+        "all of D1's"
     );
 }

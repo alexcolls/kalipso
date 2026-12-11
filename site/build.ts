@@ -19,8 +19,10 @@ const read = (path: string) => readFileSync(join(REPO, path), 'utf8');
 
 /** Docs in the order the Files pane lists them; other docs/*.md follow alphabetically. */
 const DOC_ORDER = ['index', 'installation', 'desktop', 'cli', 'language-servers', 'troubleshooting', 'development'];
+/** Where the site is served from: GitHub Pages' /kalipso/ by default, / on kalipso.sh. Only 404.html needs it. */
+const BASE = process.env.SITE_BASE ?? '/kalipso/';
 const TAGLINE =
-  'Agentic open-source IDE for the terminal, built with WezTerm and Ratatui. Alternative to Cursor and VS Code, with Claude Code, Codex and eleven more coding agents.';
+  'Multi-agent open-source IDE for the terminal: Claude Code, Codex, Antigravity CLI, OpenCode, Copilot CLI and seven more coding agents side by side, each session with its own model and skills.';
 
 /** WCAG contrast ratio of two #rrggbb colors. */
 function contrast(a: string, b: string) {
@@ -248,7 +250,7 @@ function build() {
   const shell = (url: string, o: Omit<Parameters<typeof layout>[0], 'f' | 'root'>) =>
     write(url, layout({ f, root: '../'.repeat(url.split('/').length - 1), ...o }));
 
-  shell('', { title: 'Kalipso: the agentic IDE that lives in your terminal', desc: TAGLINE, tab: 'home', mode: 'Home', bodyClass: 'home', body: home(f, ''), scripts: ['home.js'] });
+  shell('', { title: 'Kalipso: the multi-agent IDE that lives in your terminal', desc: TAGLINE, tab: 'home', mode: 'Home', bodyClass: 'home', body: home(f, ''), scripts: ['home.js'] });
   shell('install/', { title: 'Install · Kalipso', desc: 'Install Kalipso and kalipso-cli on Linux, macOS and Windows.', tab: 'install', mode: 'Install', bodyClass: 'deck', body: install(f, '../') });
   for (const p of all) {
     const root = '../'.repeat(p.url.split('/').length - 1);
@@ -257,12 +259,12 @@ function build() {
   // A 404 that GitHub Pages serves from any depth, so it links absolutely.
   writeFileSync(
     join(OUT, '404.html'),
-    layout({ f, root: '/kalipso/', title: 'Not found · Kalipso', desc: TAGLINE, tab: 'home', mode: '404', bodyClass: 'deck', body: `<main id="main" class="lost"><pre aria-hidden="true">  ~  ~   ~ ~    ~\n ~   ~ ~    ~  ~</pre><h1 class="big">Lost at sea.</h1><p class="lede">bash: no such page. Try <a href="/kalipso/docs/">the docs</a>, or press <kbd>Ctrl</kbd><kbd>P</kbd>.</p></main>` }),
+    layout({ f, root: BASE, title: 'Not found · Kalipso', desc: TAGLINE, tab: 'home', mode: '404', bodyClass: 'deck', body: `<main id="main" class="lost"><pre aria-hidden="true">  ~  ~   ~ ~    ~\n ~   ~ ~    ~  ~</pre><h1 class="big">Lost at sea.</h1><p class="lede">bash: no such page. Try <a href="${BASE}docs/">the docs</a>, or press <kbd>Ctrl</kbd><kbd>P</kbd>.</p></main>` }),
   );
 
   writeFileSync(join(OUT, 'search.json'), JSON.stringify(searchIndex(all)));
   writeFileSync(join(OUT, 'agents.json'), JSON.stringify(f.agents));
-  cpSync(join(DOCS, 'logo.svg'), join(OUT, 'logo.svg'));
+  for (const f of ['logo.svg', 'ratatui.svg', 'wezterm.svg']) cpSync(join(DOCS, f), join(OUT, f));
   cpSync(join(HERE, 'src', 'style.css'), join(OUT, 'style.css'));
   for (const name of ['main', 'home'])
     writeFileSync(join(OUT, `${name}.js`), stripTypeScriptTypes(readFileSync(join(HERE, 'src', `${name}.ts`), 'utf8')));
