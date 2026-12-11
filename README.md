@@ -90,6 +90,7 @@ updates and uninstalling.
 | F1 | Every command, with its keys |
 | Alt+T / Alt+W | New tab / close it. In the Claude pane, the new tab asks what to run |
 | Alt+K | Mention the open file and its selected lines in Claude's prompt |
+| Ctrl+K | In the editor, ask Claude about the selection, or have it edit it or fix the line |
 | Alt+Z | Zoom the focused pane |
 | Ctrl+B | Hide or show the Files pane |
 | `!` in Claude | Run a shell command |
