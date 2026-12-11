@@ -1,0 +1,135 @@
+//! Unit tests for `src/welcome.rs`. Compiled as its `tests` module through the `#[path]` there, so
+//! they reach private items.
+
+use super::*;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("kalipso-welcome-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir.canonicalize().unwrap()
+}
+
+#[test]
+fn links_follow_the_site_pages() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let urls: Vec<&str> = LINKS.iter().map(|(.., url)| *url).collect();
+    for entry in fs::read_dir(docs.join("tutorials")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let slug = name
+            .trim_end_matches(".md")
+            .trim_start_matches(|c: char| c.is_ascii_digit());
+        let url = format!(
+            "https://kalipso.sh/tutorials/{}/",
+            slug.trim_start_matches('-')
+        );
+        assert!(urls.contains(&url.as_str()), "{name} has no link: {url}");
+    }
+    for url in urls {
+        if let Some(page) = url.strip_prefix("https://kalipso.sh/docs/") {
+            let name = page.trim_end_matches('/');
+            let name = if name.is_empty() { "index" } else { name };
+            assert!(
+                docs.join(format!("{name}.md")).exists(),
+                "{url} has no page"
+            );
+        }
+    }
+}
+
+#[test]
+fn it_finds_repositories_but_not_hidden_nested_or_deep_ones() {
+    let home = temp_dir("repos");
+    for repo in [
+        "code/app",
+        "code/app/vendor/lib",
+        ".hidden/x",
+        "a/b/c",
+        "a/b/c2/d",
+        "notes",
+    ] {
+        fs::create_dir_all(home.join(repo)).unwrap();
+    }
+    for repo in [
+        "code/app",
+        "code/app/vendor/lib",
+        ".hidden/x",
+        "a/b/c",
+        "a/b/c2/d",
+    ] {
+        fs::create_dir_all(home.join(repo).join(".git")).unwrap();
+    }
+    let mut found = Vec::new();
+    find_repos(&home, DEPTH, &mut found);
+    found.sort();
+    assert_eq!(found, [home.join("a/b/c"), home.join("code/app")]);
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn typing_filters_projects_or_completes_a_path() {
+    let home = temp_dir("candidates");
+    for dir in ["code/app", "code/apple", "code/.hidden", "notes"] {
+        fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    fs::write(home.join("code/apricot.txt"), "").unwrap();
+    let app = home.join("code/app");
+    let projects = vec![(app.clone(), "recent"), (home.join("notes"), "git")];
+    let folders = |text: &str| -> Vec<(PathBuf, &str)> { candidates(text, &projects, &home) };
+
+    assert_eq!(folders(""), projects);
+    assert_eq!(folders("pp"), [(app.clone(), "recent")]);
+    assert_eq!(folders("code app"), [(app.clone(), "recent")]);
+    assert_eq!(
+        folders("~/code/"),
+        [
+            (home.join("code"), ""),
+            (app.clone(), "recent"),
+            (home.join("code/apple"), ""),
+        ]
+    );
+    assert_eq!(
+        folders("~/code/ap"),
+        [(app.clone(), "recent"), (home.join("code/apple"), "")]
+    );
+    assert_eq!(folders("~/code/."), [(home.join("code/.hidden"), "")]);
+    let absolute = format!("{}/no", home.display());
+    assert_eq!(folders(&absolute), [(home.join("notes"), "git")]);
+    assert!(folders("~/nothing/").is_empty());
+    fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
+fn keys_move_past_headings_and_tab_completes_the_folder() {
+    let home = temp_dir("keys");
+    let mut welcome = Welcome::new(home.clone(), Vec::new());
+    assert_eq!(welcome.rows[0], Row::Nothing);
+    welcome.step(1);
+    assert_eq!(welcome.rows[welcome.list.selected().unwrap()], Row::Link(0));
+    welcome.step(-1);
+    assert_eq!(welcome.list.selected(), Some(0));
+    welcome.step(100);
+    assert_eq!(welcome.list.selected(), Some(welcome.rows.len() - 1));
+
+    // Past the folders that fit, a row says how many more there are, and is passed over.
+    let many: Vec<_> = (0..12).map(|n| (home.join(n.to_string()), "git")).collect();
+    let mut welcome = Welcome::new(home.clone(), many);
+    assert_eq!(welcome.rows[FOLDER_ROWS], Row::More(2));
+    welcome.step(FOLDER_ROWS as isize - 1);
+    welcome.step(1);
+    assert_eq!(welcome.rows[welcome.list.selected().unwrap()], Row::Link(0));
+
+    fs::create_dir_all(home.join("code/app")).unwrap();
+    let mut welcome = Welcome::new(home.clone(), vec![(home.join("code"), "git")]);
+    welcome.complete();
+    assert_eq!(welcome.input.text(), "~/code/");
+    welcome.step(1);
+    welcome.complete();
+    assert_eq!(welcome.input.text(), "~/code/app/");
+    assert_eq!(
+        welcome.open(),
+        Break(Some(home.join("code/app"))),
+        "Enter opens the folder itself"
+    );
+    fs::remove_dir_all(&home).unwrap();
+}

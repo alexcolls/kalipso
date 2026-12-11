@@ -91,9 +91,17 @@ impl Sandbox {
 
     /// Starts kalipso-cli on the project, with `env` on top of a clean environment.
     pub fn start(&self, env: &[(&str, &str)]) -> Kalipso {
+        self.start_in(&self.project, Some(&self.project), env)
+    }
+
+    /// Starts kalipso-cli in `cwd`, given `folder` if there is one, with `env` on top of a clean
+    /// environment.
+    pub fn start_in(&self, cwd: &Path, folder: Option<&Path>, env: &[(&str, &str)]) -> Kalipso {
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_kalipso-cli"));
-        command.arg(&self.project);
-        command.cwd(&self.project);
+        if let Some(folder) = folder {
+            command.arg(folder);
+        }
+        command.cwd(cwd);
         command.env_clear();
         let path = format!(
             "{}:/usr/local/bin:/usr/bin:/bin",

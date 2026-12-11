@@ -459,7 +459,7 @@ pub struct Servers {
     pub config: Value,
 }
 
-fn default_config_path() -> PathBuf {
+pub fn default_config_path() -> PathBuf {
     if cfg!(test) {
         // Each test gets settings of its own, never the user's.
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

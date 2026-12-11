@@ -157,6 +157,12 @@ pub const COMMANDS: &[Command] = &[
         Here,
         &[(KeyCode::PageDown, ALT)],
     ),
+    keys(
+        "Open another folder: the welcome",
+        "Alt+O",
+        Here,
+        &[(Char('o'), ALT)],
+    ),
     keys("Quit", "Ctrl+Q", Here, &[(Char('q'), CTRL)]),
     keys(
         "New terminal tab",

@@ -75,6 +75,11 @@ const LAYOUTS: [(&str, f32, f32); 4] = [
     ("Layout: editor and terminal, half each", 0.0, 0.5),
 ];
 const SHOW_QUOTES: &str = "Show market quotes in the footer";
+/// Followed by a percent. Only in the Kalipso window, whose `kalipso.lua` reads it.
+const OPACITY: &str = "Window opacity: ";
+const OPACITIES: [u8; 5] = [40, 55, 70, 85, 100];
+/// The window's own, from the `window_background_opacity` of its `base.lua`.
+const DEFAULT_OPACITY: u8 = 70;
 const AI_COMPLETE: &str = "Suggest code as you type (uses Claude quota)";
 /// Followed by a release's tag.
 const UPDATE_TO: &str = "Update and reopen: ";
@@ -394,6 +399,8 @@ pub struct App {
     /// Once an update is installed, to open it after quitting: whether Claude had a
     /// conversation to continue.
     pub reopen: Option<bool>,
+    /// Set by Alt+O: quit to the welcome, to open another folder.
+    pub welcome: bool,
     pub files: FileTree,
     /// Which of [`LEFT_TABS`] the Files pane shows.
     pub left: usize,
@@ -504,6 +511,10 @@ pub struct App {
     /// Whether Claude suggests code while typing, and the suggestion asked for last: its id,
     /// and where it goes.
     ai_complete: bool,
+    /// The window's opacity in percent, and whether this runs in the Kalipso window, which can
+    /// change it.
+    opacity: u8,
+    in_window: bool,
     asked_ghost: Option<(u64, editor::Ghost)>,
 }
 
@@ -547,6 +558,7 @@ impl App {
             needs_draw: true,
             should_quit: false,
             reopen: None,
+            welcome: false,
             modal: None,
             message: None,
             message_seen: (None, 0),
@@ -589,6 +601,8 @@ impl App {
             ask: None,
             ask_area: Rect::default(),
             ai_complete: false,
+            opacity: DEFAULT_OPACITY,
+            in_window: std::env::var_os("KALIPSO_APP").is_some(),
             asked_ghost: None,
         }
         .with_saved_settings()
@@ -619,12 +633,19 @@ impl App {
             .position(|(label, ..)| config["market_timeframe"] == *label)
             .unwrap_or(market::D1);
         let theme = config["theme"].as_str().map(str::to_owned);
+        // Not under 10%, where the window would all but vanish.
+        let opacity = config["opacity"]
+            .as_u64()
+            .map(|percent| percent.clamp(10, 100) as u8);
         self.set_auto_update(auto_update);
         self.set_show_quotes(show_quotes);
         self.timeframe = timeframe;
         market::TIMEFRAME.store(timeframe, std::sync::atomic::Ordering::Relaxed);
         if let Some(name) = theme {
             self.set_theme(&name);
+        }
+        if let Some(percent) = opacity {
+            self.set_opacity(percent);
         }
         self
     }
@@ -634,6 +655,14 @@ impl App {
             self.to_terminal += &sequence;
             self.themed = name != theme::OWN;
         }
+    }
+
+    /// Asks the Kalipso window for `percent` opacity, through a user variable its `kalipso.lua`
+    /// watches. Other terminals ignore it.
+    fn set_opacity(&mut self, percent: u8) {
+        self.opacity = percent;
+        let value = ide::base64(percent.to_string().as_bytes());
+        self.to_terminal += &format!("\x1b]1337;SetUserVar=KALIPSO_OPACITY={value}\x07");
     }
 
     fn set_show_quotes(&mut self, on: bool) {
@@ -729,6 +758,12 @@ impl App {
                 items.push(format!("{SHOW_FILES:<46}Ctrl+B"));
                 items.push(SHOW_TERMINAL.to_owned());
                 items.extend(LAYOUTS.map(|(name, ..)| name.to_owned()));
+                if self.in_window {
+                    items.extend(OPACITIES.map(|percent| match percent {
+                        DEFAULT_OPACITY => format!("{OPACITY}{percent}% (default)"),
+                        _ => format!("{OPACITY}{percent}%"),
+                    }));
+                }
                 items.extend([SHOW_HIDDEN, SHOW_QUOTES].map(str::to_owned));
                 ("Layout".to_owned(), items)
             }
@@ -1009,6 +1044,8 @@ impl App {
             Some(self.show_quotes)
         } else if item == AI_COMPLETE {
             Some(self.ai_complete)
+        } else if let Some(percent) = opacity_in(item) {
+            Some(percent == self.opacity)
         } else if item.starts_with(ZOOM) {
             Some(self.zoom)
         } else if item.starts_with(SHOW_FILES) {
@@ -1056,6 +1093,9 @@ impl App {
             let url = quote.url();
             self.modal = None;
             return self.open_url(url);
+        } else if let Some(percent) = opacity_in(item) {
+            self.set_opacity(percent);
+            ("opacity", json!(percent))
         } else if item.starts_with(SHOW_FILES) {
             return self.show_panes(self.hide_files, !self.hide_claude);
         } else if item == SHOW_TERMINAL {
@@ -2961,22 +3001,7 @@ impl App {
             return true;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('q') {
-            // Kalipso can't tell whether a tab is mid-task, so an open one always asks.
-            let worry = match (self.editor.has_unsaved(), !self.claude.tabs.is_empty()) {
-                (true, true) => Some("Terminal will be closed, unsaved files will be lost. Quit?"),
-                (true, false) => Some("Unsaved files will be lost. Quit?"),
-                (false, true) => Some("Terminal will be closed. Quit?"),
-                (false, false) => None,
-            };
-            match worry {
-                Some(title) => {
-                    self.modal = Some(Modal::Confirm {
-                        title: title.into(),
-                        then: Then::Quit,
-                    })
-                }
-                None => self.should_quit = true,
-            }
+            self.leave(Then::Quit);
             return true;
         }
         // Alt+Shift+←/→ moves the focused pane's border, or the editor's on that side.
@@ -3010,6 +3035,7 @@ impl App {
             KeyCode::Char('f') if self.focus != Focus::Claude => self.search_prompt(),
             KeyCode::Char('t') => self.new_tab(),
             KeyCode::Char('w') => self.close_tab(),
+            KeyCode::Char('o') => self.leave(Then::Welcome),
             KeyCode::Char('k') if self.focus == Focus::Editor => self.mention_in_claude(),
             KeyCode::Char('k') if self.focus == Focus::Files && self.left == 0 => {
                 self.mention_files()
@@ -3019,6 +3045,23 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// Quits, for good or to the welcome, asking first when that would lose unsaved files or tabs.
+    /// Kalipso can't tell whether a tab is mid-task, so an open one always asks.
+    fn leave(&mut self, then: Then) {
+        let worry = match (self.editor.has_unsaved(), !self.claude.tabs.is_empty()) {
+            (true, true) => "Terminal will be closed, unsaved files will be lost.",
+            (true, false) => "Unsaved files will be lost.",
+            (false, true) => "Terminal will be closed.",
+            (false, false) => return self.finish(then, String::new()),
+        };
+        let what = match then {
+            Then::Welcome => "Open another folder?",
+            _ => "Quit?",
+        };
+        let title = format!("{worry} {what}");
+        self.modal = Some(Modal::Confirm { title, then });
     }
 
     fn new_tab(&mut self) {
@@ -3536,6 +3579,10 @@ impl App {
         let text = |err: std::io::Error| err.to_string();
         match then {
             Then::Quit => self.should_quit = true,
+            Then::Welcome => {
+                self.welcome = true;
+                self.should_quit = true;
+            }
             Then::Update(tag) => {
                 let title = format!("Updating Kalipso to {tag}. It reopens when done.");
                 self.modal = Some(Modal::Wait(title));
@@ -4367,6 +4414,12 @@ impl App {
         let label = row.split(' ').next()?;
         self.quotes.iter().find(|quote| quote.label == label)
     }
+}
+
+/// The percent a Layout popover's opacity row is for.
+fn opacity_in(item: &str) -> Option<u8> {
+    let percent = item.strip_prefix(OPACITY)?.split('%').next()?;
+    percent.parse().ok()
 }
 
 /// The Files and Claude panes' shares of the width from the settings, or the defaults.
