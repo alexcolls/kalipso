@@ -135,7 +135,8 @@ them in the project root, click below the last row first, so nothing is selected
 where its name is taken is named `name copy.ext`. A move never replaces a file. Open files follow
 a rename or a move.
 
-Delete moves files to the system's Trash, so they can be restored from there. If the Trash can't
+Delete moves files to the system's Trash, so they can be restored from there. On macOS, Finder's
+"Put Back" doesn't work for them; drag them out of the Trash instead. If the Trash can't
 take them (on some network drives and in WSL, for example), Kalipso asks before deleting them for
 good.
 

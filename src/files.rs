@@ -436,7 +436,17 @@ pub fn to_trash(paths: &[PathBuf]) -> Result<(), String> {
     if cfg!(test) {
         return (paths.iter().try_for_each(|path| delete(path))).map_err(|err| err.to_string());
     }
-    ::trash::delete_all(paths).map_err(|err| err.to_string())
+    let trash = ::trash::TrashContext::default();
+    // On macOS the default asks Finder, which needs permission to be controlled, and fails over
+    // SSH. This way needs none, but Finder can't "Put Back"; the files can be dragged back out.
+    #[cfg(target_os = "macos")]
+    let trash = {
+        use ::trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut trash = trash;
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+        trash
+    };
+    trash.delete_all(paths).map_err(|err| err.to_string())
 }
 
 /// Where a copy of `name` can go in `dir`: the name itself if it's free, else "a copy.txt",
