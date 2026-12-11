@@ -3421,10 +3421,14 @@ impl App {
             .map(|quote| quote.price_text().len())
             .max()
             .unwrap_or(0);
+        let label_width = (self.quotes.iter())
+            .map(|quote| quote.label.len() + 1)
+            .max()
+            .unwrap_or(0);
         let mut rows: Vec<String> = (self.quotes.iter())
             .map(|quote| {
                 format!(
-                    "{:<7}{:>price_width$}  {:<7} {}{}",
+                    "{:<label_width$}{:>price_width$}  {:<7} {}{}",
                     quote.label,
                     quote.price_text(),
                     quote.change_text(),

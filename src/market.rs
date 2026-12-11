@@ -12,12 +12,19 @@ use serde_json::Value;
 use crate::app::Event;
 
 /// The footer's labels, Yahoo's symbols and what they are, in the footer's order.
-pub const SYMBOLS: [(&str, &str, &str); 12] = [
+pub const SYMBOLS: [(&str, &str, &str); 19] = [
     ("VIX", "^VIX", "CBOE volatility index"),
     ("SP500", "^GSPC", "S&P 500"),
     ("NASDAQ", "^IXIC", "Nasdaq Composite"),
+    ("DAX", "^GDAXI", "DAX"),
+    ("STOXX50", "^STOXX50E", "Euro Stoxx 50"),
+    ("NIKKEI", "^N225", "Nikkei 225"),
+    ("US10Y", "^TNX", "US 10-year Treasury yield"),
+    ("DXY", "DX-Y.NYB", "US dollar index"),
     ("GOLD", "GC=F", "Gold futures"),
+    ("SILVER", "SI=F", "Silver futures"),
     ("OIL", "CL=F", "WTI crude oil futures"),
+    ("BRENT", "BZ=F", "Brent crude oil futures"),
     ("BTC", "BTC-USD", "Bitcoin in US dollars"),
     ("ETH", "ETH-USD", "Ether in US dollars"),
     ("SOL", "SOL-USD", "Solana in US dollars"),
