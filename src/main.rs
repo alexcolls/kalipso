@@ -12,6 +12,7 @@ mod market;
 mod modal;
 mod search;
 mod session;
+mod skills;
 mod stats;
 mod term;
 mod theme;
