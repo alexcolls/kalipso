@@ -834,6 +834,27 @@ fn the_stats_popover_fills_in_when_counted() {
 }
 
 #[test]
+fn a_message_clears_by_itself_after_a_few_seconds() {
+    let mut app = test_app();
+    app.open_url("https://example.com".into());
+    assert_eq!(app.message.as_deref(), Some("Opening https://example.com"));
+    for _ in 0..MESSAGE_SECONDS {
+        app.handle(Event::Tick);
+    }
+    assert!(
+        app.message.is_some(),
+        "it shows for {MESSAGE_SECONDS} seconds"
+    );
+    app.message = Some("Something else".into());
+    app.handle(Event::Tick);
+    assert!(app.message.is_some(), "a new message starts over");
+    for _ in 0..MESSAGE_SECONDS {
+        app.handle(Event::Tick);
+    }
+    assert_eq!(app.message, None, "then it goes, without a key press");
+}
+
+#[test]
 fn tab_line_keeps_the_active_tab_visible_when_crowded() {
     let titles: Vec<String> = (0..10).map(|i| format!("tab-number-{i}")).collect();
     let area = Rect::new(5, 2, 40, 1);
