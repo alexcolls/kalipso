@@ -2437,7 +2437,8 @@ fn a_right_click_opens_the_files_menu_whose_rows_act_on_that_row() {
     let by_click = Some(Rect::new(at.0, at.1, 1, 1));
     assert!(matches!(&app.modal, Some(Modal::Pick { anchor, .. }) if *anchor == by_click));
     let menu = screen_text(&mut app);
-    assert!(menu.contains("Files: move to the Trash") && menu.contains("old.txt"));
+    let row = |name| file_menu_row(commands::named(name).unwrap());
+    assert!(menu.contains(&row("Files: move to the Trash")) && menu.contains("old.txt"));
     type_text(&mut app, "rename");
     press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert!(matches!(&app.modal, Some(Modal::Input { title, .. }) if title == "Rename old.txt to"));
@@ -2452,13 +2453,13 @@ fn a_right_click_opens_the_files_menu_whose_rows_act_on_that_row() {
     );
     let menu = screen_text(&mut app);
     assert!(
-        menu.contains("Files: new file") && !menu.contains("Files: rename"),
+        menu.contains(&row("Files: new file")) && !menu.contains(&row("Files: rename")),
         "below the rows, the menu is for the project root"
     );
     let file = find_on_screen(&mut app, "new.txt");
     mouse(&mut app, MouseEventKind::Down(MouseButton::Right), file);
     assert!(
-        screen_text(&mut app).contains("Files: rename"),
+        screen_text(&mut app).contains(&row("Files: rename")),
         "a right-click outside the menu opens one there"
     );
     press(&mut app, KeyCode::Esc, KeyModifiers::NONE);

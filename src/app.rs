@@ -271,6 +271,18 @@ impl Areas {
     }
 }
 
+/// A row of the Files tab's menu: its command's name without "Files: ", then its keys.
+fn file_menu_row(command: &Command) -> String {
+    let name = command.name.trim_start_matches("Files: ");
+    let mut letters = name.chars();
+    let first = letters.next().map(|c| c.to_uppercase().collect::<String>());
+    format!(
+        "{:<38}{}",
+        first.unwrap_or_default() + letters.as_str(),
+        command.keys
+    )
+}
+
 /// How Claude Code refers to a file, and to lines in it when some are selected.
 fn mention(path: &str, selection: Option<(editor::Pos, editor::Pos)>) -> String {
     let Some((start, end)) = selection else {
@@ -685,7 +697,7 @@ impl App {
                         !targets.is_empty() || index < 4 || anywhere.contains(name)
                     })
                     .filter_map(|(_, name)| commands::named(name))
-                    .map(Command::item)
+                    .map(file_menu_row)
                     .collect();
                 (title, items)
             }
@@ -2965,9 +2977,15 @@ impl App {
             }
             return;
         }
-        let Some(choice) = shown.get(*selected).map(|&index| items[index].clone()) else {
+        let Some(mut choice) = shown.get(*selected).map(|&index| items[index].clone()) else {
             return;
         };
+        // The Files menu's rows are shorter than the commands they run.
+        if matches!(then, Then::Popover(Popover::Files))
+            && let Some(command) = (commands::COMMANDS.iter()).find(|c| file_menu_row(c) == choice)
+        {
+            choice = command.item();
+        }
         if matches!(then, Then::Popover(_))
             && !(commands::COMMANDS.iter()).any(|command| command.item() == choice)
         {
