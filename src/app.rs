@@ -3177,7 +3177,7 @@ impl App {
         self.draw_footer(frame, self.areas.status);
         if let Some(modal) = &self.modal {
             (self.modal_area, self.modal_hits) =
-                draw_modal(frame, modal, self.anchor, &|item| self.is_set(item));
+                draw_modal(frame, modal, self.anchor, &|_, item| self.is_set(item));
         }
     }
 
