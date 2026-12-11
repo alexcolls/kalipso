@@ -3,7 +3,7 @@
 //! terminal running `claude` or `codex`, as if it had been typed in a shell.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use portable_pty::CommandBuilder;
 
@@ -54,45 +54,84 @@ printf "\n%s didn't install. Press Enter to close this tab.\n" "$name"
 read -r _"#;
 
 /// The command for a Claude tab in `root`, with `env` added to what it inherits, running
-/// `model` at `effort`. With `resume`, it continues the last conversation there. A `prompt` is
+/// `model` at `effort`. The conversation is `id`'s: resumed if `resume`, as it has been saved,
+/// or else started under that id, so the tab can resume it when Kalipso reopens. A `prompt` is
 /// sent as the first message.
 pub fn launch(
     root: &Path,
     env: &[(String, String)],
     (model, effort): (&str, &str),
-    resume: bool,
+    (id, resume): (&str, bool),
     prompt: Option<&str>,
 ) -> CommandBuilder {
     let mut command = command("claude", "Claude Code", INSTALL, root, env);
     command.args(["--model", model, "--effort", effort]);
-    if resume {
-        command.arg("--continue");
-    }
+    command.args([if resume { "--resume" } else { "--session-id" }, id]);
     if let Some(prompt) = prompt {
         command.arg(prompt);
     }
     command
 }
 
-/// The command for a Codex tab in `root`, with `env` added to what it inherits.
-pub fn codex(root: &Path, env: &[(String, String)]) -> CommandBuilder {
-    command("codex", "Codex", CODEX_INSTALL, root, env)
+/// The command for a Codex tab in `root`, with `env` added to what it inherits. With `resume`,
+/// it picks up the last session there. Codex can't be told an id to start one under, so that's
+/// as close as a reopened tab gets to its own.
+pub fn codex(root: &Path, env: &[(String, String)], resume: bool) -> CommandBuilder {
+    let mut command = command("codex", "Codex", CODEX_INSTALL, root, env);
+    if resume {
+        command.args(["resume", "--last"]);
+    }
+    command
 }
 
-/// Whether Claude Code, with its folder at `claude_dir`, saved a conversation in `root`. Without
-/// one, `--continue` only says so and exits. It saves them as .jsonl files, in a folder named
-/// after `root` with every character but ASCII letters and digits made a `-`.
-pub fn has_conversation(claude_dir: &Path, root: &Path) -> bool {
-    let name: String = root
-        .to_string_lossy()
-        .chars()
+/// `root` as Claude Code names its folder of conversations: every character but ASCII letters
+/// and digits made a `-`.
+pub fn folder_name(root: &Path) -> String {
+    (root.to_string_lossy().chars())
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    fs::read_dir(claude_dir.join("projects").join(name)).is_ok_and(|mut entries| {
-        entries.any(|entry| {
-            entry.is_ok_and(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
-        })
-    })
+        .collect()
+}
+
+/// Where Claude Code, with its folder at `claude_dir`, saves the conversation `id` had in `root`.
+pub fn conversation(claude_dir: &Path, root: &Path, id: &str) -> PathBuf {
+    let folder = claude_dir.join("projects").join(folder_name(root));
+    folder.join(format!("{id}.jsonl"))
+}
+
+/// The id of the conversation last written in `root`, the one `claude --continue` would pick.
+pub fn latest_conversation(claude_dir: &Path, root: &Path) -> Option<String> {
+    let folder = claude_dir.join("projects").join(folder_name(root));
+    (fs::read_dir(folder).ok()?.flatten())
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+        .max_by_key(|entry| entry.metadata().and_then(|meta| meta.modified()).ok())
+        .and_then(|entry| Some(entry.path().file_stem()?.to_str()?.to_owned()))
+}
+
+/// Whether `id` looks like a conversation's id. One read from a file mustn't pass as an option.
+pub fn is_id(id: &str) -> bool {
+    !id.is_empty() && !id.starts_with('-') && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+/// A new random (version 4) UUID, for a conversation's id.
+pub fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    // ponytail: std's randomly keyed hasher as the randomness, rather than a crate for it. Each
+    // RandomState gets new keys, so ids don't repeat; they aren't secrets.
+    let random = || {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        hasher.write_u128(now.map_or(0, |since| since.as_nanos()));
+        hasher.finish()
+    };
+    let (a, b) = (random(), random());
+    format!(
+        "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+        a >> 32,
+        (a >> 16) & 0xffff,
+        a & 0xfff,
+        (b >> 48) & 0x3fff | 0x8000,
+        b & 0xffff_ffff_ffff
+    )
 }
 
 /// `program` in `root`, or its installer. `env` is added to what the tab inherits.
@@ -170,7 +209,8 @@ mod tests {
     }
 
     fn run_claude(home: &Path, shell: &str, path: &str) -> (Term, mpsc::Receiver<Event>) {
-        start(launch(home, &env(home, shell, path), DEFAULT, false, None))
+        let new = ("4f1c", false);
+        start(launch(home, &env(home, shell, path), DEFAULT, new, None))
     }
 
     /// Types `text` and presses Enter.
@@ -325,37 +365,70 @@ mod tests {
     }
 
     #[test]
-    fn only_a_folder_with_a_saved_conversation_is_continued() {
+    fn a_tab_starts_its_conversation_under_its_id_and_resumes_a_saved_one() {
         let claude = dir("continue");
         let root = Path::new("/home/me/my.project_x");
-        assert!(!has_conversation(&claude, root), "Claude never ran there");
+        assert_eq!(
+            latest_conversation(&claude, root),
+            None,
+            "Claude never ran there"
+        );
         let saved = claude.join("projects/-home-me-my-project-x");
         fs::create_dir_all(&saved).unwrap();
-        assert!(!has_conversation(&claude, root), "an empty folder has none");
+        assert_eq!(
+            latest_conversation(&claude, root),
+            None,
+            "an empty folder has none"
+        );
+        let old = fs::File::create(saved.join("0ld.jsonl")).unwrap();
+        old.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(9))
+            .unwrap();
         fs::write(saved.join("4f1c.jsonl"), "{}\n").unwrap();
-        assert!(has_conversation(&claude, root));
+        assert_eq!(latest_conversation(&claude, root).as_deref(), Some("4f1c"));
+        assert_eq!(
+            conversation(&claude, root, "4f1c"),
+            saved.join("4f1c.jsonl")
+        );
 
-        let argv = |resume| launch(root, &[], DEFAULT, resume, None).get_argv().clone();
-        assert_eq!(argv(true).last().unwrap(), "--continue");
-        assert!(!argv(false).iter().any(|arg| arg == "--continue"));
-        let asked = launch(root, &[], DEFAULT, false, Some("Review it"))
-            .get_argv()
-            .clone();
         let words = |command: CommandBuilder| -> String {
             let argv = command.get_argv().iter().map(|arg| arg.to_string_lossy());
             argv.collect::<Vec<_>>().join(" ")
         };
+        let resumed = words(launch(root, &[], DEFAULT, ("4f1c", true), None));
         assert!(
-            words(launch(root, &[], DEFAULT, false, None))
-                .contains("--model claude-opus-5-5 --effort xhigh")
+            resumed.ends_with("--effort xhigh --resume 4f1c"),
+            "{resumed}"
         );
-        let picked = launch(root, &[], ("claude-sonnet-5-5", "high"), false, None);
+        let new = words(launch(root, &[], DEFAULT, ("9a2b", false), None));
+        assert!(new.ends_with("--session-id 9a2b"), "{new}");
+        assert!(new.contains("--model claude-opus-5-5 --effort xhigh"));
+        let picked = launch(
+            root,
+            &[],
+            ("claude-sonnet-5-5", "high"),
+            ("9a2b", false),
+            None,
+        );
         assert!(words(picked).contains("--model claude-sonnet-5-5 --effort high"));
+        let asked = launch(root, &[], DEFAULT, ("9a2b", false), Some("Review it"));
         assert_eq!(
-            asked.last().unwrap(),
+            asked.get_argv().last().unwrap(),
             "Review it",
             "the prompt is the first message"
         );
+
+        assert!(words(codex(root, &[], true)).ends_with(" resume --last"));
+        assert!(!words(codex(root, &[], false)).contains("resume"));
+
+        let id = new_id();
+        let parts: Vec<usize> = id.split('-').map(str::len).collect();
+        assert_eq!(parts, [8, 4, 4, 4, 12], "{id}");
+        assert!(
+            id[14..].starts_with('4') && "89ab".contains(&id[19..20]),
+            "{id}"
+        );
+        assert_ne!(id, new_id());
+        assert!(is_id(&id) && !is_id("--dangerously-skip-permissions") && !is_id(""));
         fs::remove_dir_all(&claude).unwrap();
     }
 }

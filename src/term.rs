@@ -43,8 +43,8 @@ impl Kind {
         }
     }
 
-    /// The tab's title until the program sets one.
-    fn name(self) -> &'static str {
+    /// The tab's title until the program sets one, and its name in a saved session.
+    pub fn name(self) -> &'static str {
         match self {
             Kind::Shell => "terminal",
             Kind::Claude => "claude",
@@ -104,6 +104,8 @@ pub struct Term {
     size: (u16, u16),
     /// The screen's top-left cell on the last draw, to place mouse reports.
     origin: (u16, u16),
+    /// A Claude tab's conversation id, to resume it when Kalipso reopens.
+    session: Option<String>,
 }
 
 impl Drop for Term {
@@ -356,12 +358,14 @@ impl Term {
 }
 
 /// What a new `kind` of tab runs in `root`. Tests run `sh`, so they never start a real program.
+/// `conversation` is a Claude tab's, `resume_codex` whether Codex picks up its last session.
 fn program(
     kind: Kind,
     root: &Path,
     env: &[(String, String)],
     claude: (&str, &str),
-    resume: bool,
+    conversation: (&str, bool),
+    resume_codex: bool,
     prompt: Option<&str>,
 ) -> CommandBuilder {
     match kind {
@@ -379,8 +383,8 @@ fn program(
             }
             command
         }
-        Kind::Claude => crate::claude::launch(root, env, claude, resume, prompt),
-        Kind::Codex => crate::claude::codex(root, env),
+        Kind::Claude => crate::claude::launch(root, env, claude, conversation, prompt),
+        Kind::Codex => crate::claude::codex(root, env, resume_codex),
     }
 }
 
@@ -458,6 +462,7 @@ pub fn spawn(
         child,
         size,
         origin: (0, 0),
+        session: None,
     })
 }
 
@@ -518,8 +523,10 @@ pub struct Terminals {
     choices: TabHits,
     /// Added to each new tab's environment.
     pub env: Vec<(String, String)>,
-    /// Whether the next Claude tab continues the last conversation, as after an update.
-    pub resume: bool,
+    /// The conversation the next Claude tab continues, as after an update.
+    pub resume: Option<String>,
+    /// Whether the next Codex tab picks up its last session, while reopening saved tabs.
+    resume_codex: bool,
     /// The model and effort new Claude tabs start with.
     pub model: String,
     pub effort: String,
@@ -539,7 +546,8 @@ impl Terminals {
             hits: TabHits::default(),
             choices: TabHits::default(),
             env: Vec::new(),
-            resume: false,
+            resume: None,
+            resume_codex: false,
             model: crate::claude::DEFAULT.0.to_owned(),
             effort: crate::claude::DEFAULT.1.to_owned(),
         }
@@ -547,7 +555,7 @@ impl Terminals {
 
     /// Opens a tab running `kind`. A Claude tab gets `prompt` as its first message.
     pub fn new_tab(&mut self, kind: Kind, prompt: Option<&str>) -> Result<(), String> {
-        let term = self.start(kind, self.next_number, prompt)?;
+        let term = self.start(kind, self.next_number, prompt, None)?;
         self.next_number += 1;
         self.tabs.push(Tab::Run(Box::new(term)));
         self.active = self.tabs.len() - 1;
@@ -566,11 +574,79 @@ impl Terminals {
         self.scroll_mode = false;
     }
 
-    fn start(&mut self, kind: Kind, number: u64, prompt: Option<&str>) -> Result<Term, String> {
-        let resume = kind == Kind::Claude && prompt.is_none() && std::mem::take(&mut self.resume);
+    /// Starts `kind` in tab `number`. A Claude tab gets `saved`'s conversation, or else one of
+    /// its own.
+    fn start(
+        &mut self,
+        kind: Kind,
+        number: u64,
+        prompt: Option<&str>,
+        saved: Option<String>,
+    ) -> Result<Term, String> {
+        let session = (kind == Kind::Claude).then(|| {
+            let continued = prompt.is_none().then(|| self.resume.take()).flatten();
+            (saved.or(continued))
+                .filter(|id| crate::claude::is_id(id))
+                .unwrap_or_else(crate::claude::new_id)
+        });
+        let id = session.as_deref().unwrap_or_default();
+        let claude_dir = crate::ide::claude_dir();
+        let resume =
+            session.is_some() && crate::claude::conversation(&claude_dir, &self.root, id).is_file();
+        let resume_codex = kind == Kind::Codex && std::mem::take(&mut self.resume_codex);
         let claude = (self.model.as_str(), self.effort.as_str());
-        let command = program(kind, &self.root, &self.env, claude, resume, prompt);
-        spawn(command, kind, number, self.last_size, self.tx.clone())
+        let command = program(
+            kind,
+            &self.root,
+            &self.env,
+            claude,
+            (id, resume),
+            resume_codex,
+            prompt,
+        );
+        let mut term = spawn(command, kind, number, self.last_size, self.tx.clone())?;
+        term.session = session;
+        Ok(term)
+    }
+
+    /// The programs open in tabs, with each Claude tab's conversation, and which is active.
+    pub fn saved(&self) -> (Vec<(Kind, Option<String>)>, usize) {
+        let mut active = 0;
+        let mut tabs = Vec::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if let Tab::Run(term) = tab {
+                if index == self.active {
+                    active = tabs.len();
+                }
+                tabs.push((term.kind, term.session.clone()));
+            }
+        }
+        (tabs, active)
+    }
+
+    /// Reopens tabs as `saved` gave them. Claude tabs resume their conversations, the first Codex
+    /// tab its last session, and terminals start afresh. Returns why one couldn't start.
+    pub fn restore(&mut self, tabs: Vec<(Kind, Option<String>)>, active: usize) -> Option<String> {
+        let mut error = None;
+        self.resume_codex = true;
+        for (kind, session) in tabs {
+            match self.start(kind, self.next_number, None, session) {
+                Ok(term) => {
+                    self.tabs.push(Tab::Run(Box::new(term)));
+                    self.next_number += 1;
+                }
+                Err(err) => {
+                    error.get_or_insert(format!("Can't start {}: {err}", kind.label()));
+                }
+            }
+        }
+        self.resume_codex = false;
+        if !self.tabs.is_empty() {
+            self.started = true;
+            self.resume = None;
+            self.active = active.min(self.tabs.len() - 1);
+        }
+        error
     }
 
     /// Runs the `choice`th kind in the active menu tab.
@@ -580,7 +656,7 @@ impl Terminals {
         else {
             return Ok(());
         };
-        let term = (self.start(kind, *number, None))
+        let term = (self.start(kind, *number, None, None))
             .map_err(|err| format!("Can't start {}: {err}", kind.label()))?;
         self.tabs[self.active] = Tab::Run(Box::new(term));
         Ok(())
@@ -1000,6 +1076,7 @@ mod tests {
             child,
             size: (24, 80),
             origin: (0, 0),
+            session: None,
         }
     }
 

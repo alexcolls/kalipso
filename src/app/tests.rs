@@ -841,12 +841,22 @@ fn tab_line_keeps_the_active_tab_visible_when_crowded() {
     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
     assert!(text.contains("tab-number-9"));
     assert!(!text.contains("tab-number-0"));
+    assert!(text.starts_with('…') && !text.ends_with('…'), "{text}");
+    assert_eq!(hits.at(5, 2), Some(7), "the … goes to the tab just before");
     assert_eq!(
-        hits.at(5, 2),
+        hits.at(6, 2),
         Some(8),
-        "14-column tabs: only 8 and 9 fit in 40 columns"
+        "14-column tabs: only 8 and 9 fit in 40 columns, after the …"
     );
     assert_eq!(hits.at(5, 3), None);
+
+    let (line, hits) = tab_line(&titles, 0, area);
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(
+        text, " tab-number-0  tab-number-1 …",
+        "the rest are cut off"
+    );
+    assert_eq!(hits.at(5 + 28, 2), Some(2));
 }
 
 fn alt(code: KeyCode) -> Event {
@@ -1039,6 +1049,111 @@ fn git_state_reaches_the_tree_and_the_gutter() {
         "marks clear if the repository goes away"
     );
     drop(app);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn open_files_and_tabs_are_saved_as_they_change_and_reopened() {
+    let (mut app, dir) = app_in("session");
+    fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    fs::write(dir.join("b.txt"), "b\n").unwrap();
+    app.editor.open(&dir.join("a.txt")).unwrap();
+    app.editor.go_to(2, |_| 3);
+    app.editor.open_view("a diff".into(), "+x\n");
+    app.editor.open(&dir.join("b.txt")).unwrap();
+    for kind in [Kind::Claude, Kind::Shell, Kind::Codex] {
+        app.claude.new_tab(kind, None).unwrap();
+    }
+    app.claude.cycle(-1);
+    app.handle(Event::Tick);
+
+    let path = session::file(&app.servers.config_path, &app.root);
+    let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    let saved = read();
+    let id = saved["tabs"][0]["session"].as_str().unwrap().to_owned();
+    assert!(claude::is_id(&id), "{saved}");
+    assert_eq!(
+        saved["tabs"][1],
+        json!({"kind": "terminal", "session": null})
+    );
+    assert_eq!(saved["tabs"][2]["kind"], "codex");
+    assert_eq!(saved["tab"], 1);
+    let a = json!({"path": dir.join("a.txt").to_string_lossy(), "line": 2, "column": 3});
+    assert_eq!(saved["files"][0], a);
+    assert_eq!(
+        saved["files"].as_array().unwrap().len(),
+        2,
+        "not the diff: {saved}"
+    );
+    assert_eq!(saved["file"], 1);
+
+    // Another app opened on the same folder, with the same settings, gets it all back.
+    let (tx, _rx) = mpsc::sync_channel(8);
+    let mut again = App::new(dir.clone(), tx.clone());
+    again.servers = Servers::with_config(dir.clone(), tx, app.servers.config_path.clone());
+    fs::remove_file(dir.join("b.txt")).unwrap();
+    again.restore_session();
+    let (files, active) = again.editor.saved();
+    assert_eq!(
+        files,
+        [(dir.join("a.txt"), editor::Pos { line: 2, col: 3 })]
+    );
+    assert_eq!(active, 0, "b.txt is gone, so a.txt is the one left");
+    let (tabs, active) = again.claude.saved();
+    let kinds: Vec<Kind> = tabs.iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(kinds, [Kind::Claude, Kind::Shell, Kind::Codex]);
+    assert_eq!(
+        tabs[0].1.as_deref(),
+        Some(id.as_str()),
+        "Claude's own conversation"
+    );
+    assert_eq!(active, 1);
+
+    // Closing a tab is saved on the next tick.
+    again.claude.close_tab();
+    again.handle(Event::Tick);
+    assert_eq!(read()["tabs"].as_array().unwrap().len(), 2);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn buttons_open_their_popups_beside_them_and_keys_do_the_same() {
+    let (mut app, dir) = app_in("beside");
+    let out = std::process::Command::new("git")
+        .current_dir(&dir)
+        .args(["init", "-q", "-b", "main"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    fs::write(dir.join("a.txt"), "").unwrap();
+    app.handle(Event::Git(git::snapshot(&dir, &[])));
+    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    app.set_left(CHANGES);
+
+    // A button high in a pane opens its popup below it, and the panes don't fade.
+    let (x, y) = find_on_screen(&mut app, " b  Compare");
+    click(&mut app, (x + 1, y));
+    assert!(matches!(app.modal, Some(Modal::Pick { .. })));
+    screen_text(&mut app);
+    assert_eq!((app.modal_area.x, app.modal_area.y), (x, y + 1));
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let corner = terminal.backend().buffer()[(0, 0)].modifier;
+    assert!(!corner.contains(Modifier::DIM));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.modal.is_none() && app.anchor.is_none());
+
+    // Its key opens it in the same place.
+    press(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+    screen_text(&mut app);
+    assert_eq!((app.modal_area.x, app.modal_area.y), (x, y + 1));
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+    // Ctrl+P is the footer's Find, so the file list opens above that button.
+    press(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    let find = app.anchor.expect("by the Find button");
+    screen_text(&mut app);
+    assert_eq!(app.modal_area.bottom(), find.y, "right above the footer");
     fs::remove_dir_all(&dir).unwrap();
 }
 
