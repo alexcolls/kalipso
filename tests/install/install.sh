@@ -2,7 +2,7 @@
 # Drives install-cli.sh and install.sh offline, with stubs for everything that downloads, builds or asks the OS.
 set -u
 
-repo=$(cd "$(dirname "$0")/.." && pwd)
+repo=$(cd "$(dirname "$0")/../.." && pwd)
 installer=$repo/install-cli.sh
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT

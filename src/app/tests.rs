@@ -1677,7 +1677,7 @@ fn server_rig(name: &str) -> (App, PathBuf, std::sync::mpsc::Receiver<Event>, Pa
     let (tx, rx) = mpsc::sync_channel(256);
     app.servers = Servers::with_config(dir.clone(), tx, dir.join("config.json"));
     let log = dir.join("server.log");
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock_lsp.py");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock_lsp.py");
     let command = format!("MOCK_LSP_LOG='{}' exec python3 '{script}'", log.display());
     app.servers.command_override = Some(vec!["sh".to_owned(), "-c".to_owned(), command]);
     (app, dir, rx, log)
