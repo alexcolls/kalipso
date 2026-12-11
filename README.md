@@ -188,7 +188,8 @@ Browse it at **<https://alexcolls.github.io/kalipso/>**, or read the Markdown in
 | [Using kalipso-cli](docs/cli.md) | Panes, every key binding, editor, search, copying |
 | [Language servers](docs/language-servers.md) | Supported servers, consent, features |
 | [Troubleshooting](docs/troubleshooting.md) | Alt keys on macOS, WezTerm and tmux; Windows issues |
-| [Development](docs/development.md) | Layout, tests, releases, previewing the docs |
+| [Tutorials](docs/tutorials/) | Hands-on walks: a first session, commits, a team of agents, settings |
+| [Development](docs/development.md) | Layout, tests, releases, the website |
 
 ## Security
 
