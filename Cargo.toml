@@ -3,6 +3,13 @@ name = "kalipso-cli"
 version = "0.40.1"
 edition = "2024"
 rust-version = "1.89" # What Cargo.lock's dependencies need. install-cli.sh checks it too.
+description = "Agentic open-source IDE for the terminal, with Claude Code, Codex and other coding agents"
+license = "MIT"
+repository = "https://github.com/nexow-ai/kalipso"
+homepage = "https://kalipso.sh"
+readme = "README.md"
+keywords = ["ide", "terminal", "tui", "editor", "claude-code"]
+categories = ["command-line-utilities", "development-tools", "text-editors"]
 
 [workspace]
 members = ["desktop"]

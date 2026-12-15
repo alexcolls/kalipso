@@ -154,20 +154,31 @@ shell.
 
 - Work on a branch off `dev`, and open the pull request into `dev`.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/): `feat`, `fix`,
-  `refactor`, `docs`, `test`, `chore` and so on, one per logical change.
+  `refactor`, `docs`, `test`, `chore` and so on, one per logical change. CI checks them with
+  commitlint (`.commitlintrc.json`), since releases are made from them.
 - `main` is what's released, and what the installers and update checks read. `stg` follows it.
 
 ## Releasing
 
-1. Bump `version` in `Cargo.toml` and `desktop/Cargo.toml` (`cargo check` updates `Cargo.lock`), in a
-   `chore(release)` commit on a `release/X.Y.Z` branch, merged into `dev` through a pull request.
-2. Promote `dev` with a pull request into `main`, and another into `stg`.
-3. Once they're merged, tag `main` and push the tag, such as `v0.7.0`.
+Releases are automatic. Promote `dev` with a pull request into `main`, and another into `stg`. Merging
+the one into `main` releases, if it brings a `feat`, `fix` or `perf` commit, or a breaking change:
 
-The Release workflow builds kalipso-cli for Linux x86_64 and Apple silicon, and Kalipso for those and
-Windows. The release stays a draft until every build is uploaded, then is published, so installers
-and update checks never see it half done. If a job fails, rerun it, and the release is published
-once it passes.
+1. [semantic-release](https://semantic-release.gitbook.io/) (`.releaserc.json`) reads the commits
+   since the last tag and picks the version: a breaking change (`feat!:` or a `BREAKING CHANGE:`
+   footer) bumps the major, `feat` the minor, `fix` and `perf` the patch. `docs`, `refactor`,
+   `test`, `chore` and the rest release nothing by themselves.
+2. It sets that version in `Cargo.toml`, `desktop/Cargo.toml` and `Cargo.lock`, adds the release's
+   notes to the top of [CHANGELOG.md](../CHANGELOG.md), commits that to `main` as
+   `chore(release): X.Y.Z`, and tags it `vX.Y.Z`. `dev` is fast-forwarded to that commit; if
+   something was merged into `dev` meanwhile, the run warns, so merge `main` into `dev` by hand.
+3. The Release workflow's other jobs build kalipso-cli for Linux x86_64 and Apple silicon, and Kalipso
+   for those and Windows, from the tag. The release stays a draft until every build is uploaded, then
+   is published, so installers and update checks never see it half done. If a job fails, rerun it,
+   and the release is published once it passes.
+4. It starts the Docs workflow, so GitHub Pages shows the new version.
+
+There's no version to bump and no tag to push by hand. If a run stopped before it tagged, run the
+Release workflow again from the Actions tab, on `main`.
 
 Every kalipso-cli older than the tag offers it within the hour. Only plain `vX.Y.Z` tags count, so a
 tag like `v1.0.0-rc1` isn't offered.

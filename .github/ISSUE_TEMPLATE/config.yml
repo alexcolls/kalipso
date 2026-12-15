@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/nexow-ai/kalipso/security/advisories/new
+    about: Privately, so it's fixed before anyone else learns of it.
+  - name: Ask a question
+    url: https://github.com/nexow-ai/kalipso/discussions
+    about: How to do something, or whether Kalipso can.
+  - name: Read the docs
+    url: https://kalipso.sh/docs/
+    about: Keys, panes, agents, configuration and troubleshooting.

@@ -1,0 +1,45 @@
+# Weekly update pull requests into dev, one per ecosystem. chore and ci commits release nothing by
+# themselves; the update ships with the next feat or fix.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      cargo:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # Newer sysinfo needs a newer Rust than rust-version in Cargo.toml.
+      - dependency-name: sysinfo
+      # Pinned exactly in Cargo.toml.
+      - dependency-name: vt100
+
+  - package-ecosystem: npm
+    directory: /site
+    target-branch: dev
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      site:
+        patterns: ["*"]
