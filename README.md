@@ -180,8 +180,8 @@ Of the agents, Claude Code goes furthest: it also connects to the editor.
 
 - Undo and redo, find, go to line, Shift selection and the clipboard, as in VS Code.
 - Highlighting for over 180 languages and file formats, from bat's grammars.
-- A Markdown preview as GitHub renders it, and SVG and image viewers. Alt+V or the Preview/Code
-  buttons switch a Markdown or SVG file to its code.
+- A Markdown preview as GitHub renders it, and SVG, image, PDF and video viewers. Alt+V or the
+  Preview/Code buttons switch a Markdown or SVG file to its code.
 - A gutter that marks lines added, changed and deleted since git's HEAD.
 - A fuzzy file finder, and project search that skips gitignored and private files.
 - [Language servers](docs/language-servers.md) for Rust, Python, TypeScript and JavaScript, Go and

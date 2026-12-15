@@ -146,6 +146,8 @@ const QUOTES_STALE: Duration = Duration::from_secs(3 * 60);
 pub enum Event {
     Input(TermEvent),
     Tick,
+    /// A playing video has a new frame, or has ended.
+    Frame,
     PtyOutput {
         id: u64,
         bytes: Vec<u8>,
@@ -618,6 +620,8 @@ impl App {
     pub fn new(root: PathBuf, tx: SyncSender<Event>) -> App {
         let servers = Servers::new(root.clone(), tx.clone());
         let (files_width, claude_width) = saved_widths(&servers.config);
+        let mut editor = Editor::default();
+        editor.tx = Some(tx.clone());
         App {
             files: FileTree::new(root.clone()),
             left: 0,
@@ -637,7 +641,7 @@ impl App {
             history_find: String::new(),
             history_again: false,
             history_graph: 0,
-            editor: Editor::default(),
+            editor,
             claude: Terminals::new(root.clone(), tx.clone()),
             servers,
             root,
@@ -3182,6 +3186,10 @@ impl App {
                 self.refresh_markets();
             }
             Event::Quotes(..) => {}
+            Event::Frame => {
+                self.needs_draw = true;
+                self.editor.pause_hidden();
+            }
             Event::Git(snapshot) => self.on_git(snapshot),
             Event::Branch(branch, upstream) => {
                 self.needs_draw |= branch != self.branch || upstream != self.upstream;

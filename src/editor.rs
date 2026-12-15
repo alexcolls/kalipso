@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::mpsc::SyncSender;
 use std::time::SystemTime;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -19,6 +20,7 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::app::Event;
 use crate::git::{Mark, line_marks};
 use crate::lsp::Diagnostic;
 use crate::ui::{Clicks, TabHits, tab_line};
@@ -44,6 +46,8 @@ pub const PROPOSAL_HINTS: &str =
 pub const GHOST_HINTS: &str = "Claude suggests.  Tab accept  Esc dismiss";
 
 pub const PREVIEW_HINTS: &str = "Preview.  Alt+V code  ↑↓ PgUp/PgDn scroll  Ctrl+K ask Claude";
+pub const PDF_HINTS: &str = "PDF.  ←→ PgUp/PgDn Space page  Home/End first/last";
+pub const VIDEO_HINTS: &str = "Video.  Space play/pause  ←→ 5 s  Home/End start/end";
 
 /// The editor's top-right switcher, as GitHub labels it.
 const SWITCH: [&str; 2] = [" Preview ", " Code "];
@@ -1160,14 +1164,24 @@ pub struct Doc {
     /// Whether a Markdown or SVG file shows its preview or its text.
     pub look: Look,
     preview: Option<Preview>,
+    /// What shows a PDF or a video.
+    viewer: Option<media::Viewer>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Markdown,
     Svg,
-    /// A picture with no text: it is never saved.
+    /// A picture with no text: it is never saved. So are a PDF and a video.
     Image,
+    Pdf,
+    Video,
+}
+
+impl Kind {
+    fn textless(self) -> bool {
+        matches!(self, Kind::Image | Kind::Pdf | Kind::Video)
+    }
 }
 
 fn kind_of(path: &Path) -> Option<Kind> {
@@ -1175,6 +1189,10 @@ fn kind_of(path: &Path) -> Option<Kind> {
     match extension.as_str() {
         "md" | "markdown" | "mdown" | "mkd" => Some(Kind::Markdown),
         "svg" => Some(Kind::Svg),
+        "pdf" => Some(Kind::Pdf),
+        "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "ogv" | "mpg" | "mpeg" | "wmv" | "flv" => {
+            Some(Kind::Video)
+        }
         _ if media::is_image(path) => Some(Kind::Image),
         _ => None,
     }
@@ -1271,26 +1289,32 @@ impl Doc {
             kind: None,
             look: Look::Code,
             preview: None,
+            viewer: None,
         }
     }
 
-    /// An image file's tab: the picture, with no text.
-    fn image(path: &Path) -> Result<Doc, String> {
-        let shown = media::load(path, MAX_FILE_BYTES)?;
+    /// The tab of an image, a PDF or a video, which has no text.
+    fn media(path: &Path, kind: Kind) -> Result<Doc, String> {
         let mut doc = Doc::new(Some(path.to_path_buf()), "", false);
-        doc.kind = Some(Kind::Image);
-        doc.preview = Some(Preview {
-            key: (0, 0, 0, media::cell_size()),
-            drawn: Drawn::Picture(Box::new(shown)),
-            top: 0,
-        });
+        doc.kind = Some(kind);
+        match kind {
+            Kind::Pdf => doc.viewer = Some(media::Viewer::Pdf(media::Pdf::open(path)?)),
+            Kind::Video => doc.viewer = Some(media::Viewer::Video(media::Video::open(path)?)),
+            _ => {
+                doc.preview = Some(Preview {
+                    key: (0, 0, 0, media::cell_size()),
+                    drawn: Drawn::Picture(Box::new(media::load(path, MAX_FILE_BYTES)?)),
+                    top: 0,
+                })
+            }
+        }
         Ok(doc)
     }
 
     /// Whether this shows a preview or a picture rather than its text.
     pub fn previewing(&self) -> bool {
         match self.kind {
-            Some(Kind::Image) => true,
+            Some(kind) if kind.textless() => true,
             Some(_) => self.look == Look::Preview,
             None => false,
         }
@@ -1301,12 +1325,16 @@ impl Doc {
         matches!(self.kind, Some(Kind::Markdown | Kind::Svg))
     }
 
-    pub fn is_image(&self) -> bool {
-        self.kind == Some(Kind::Image)
+    /// Whether this is an image, a PDF or a video, which have no text.
+    pub fn textless(&self) -> bool {
+        self.kind.is_some_and(Kind::textless)
     }
 
     /// Draws the preview, again only when the text or the room for it has changed.
     fn draw_preview(&mut self, frame: &mut Frame, area: Rect) {
+        if let Some(viewer) = &mut self.viewer {
+            return viewer.draw(frame, area);
+        }
         // A column of margin on each side, as a page has.
         let page = area.inner(ratatui::layout::Margin::new(1, 0));
         let key = match self.kind {
@@ -1360,12 +1388,7 @@ impl Doc {
                 }
             }
             Drawn::Picture(shown) => media::draw(frame, area, shown),
-            Drawn::Failed(err) => {
-                let text = Paragraph::new(format!("Can't draw this: {err}"))
-                    .style(Style::new().fg(theme::MUTED))
-                    .centered();
-                frame.render_widget(text, area);
-            }
+            Drawn::Failed(err) => media::failed(frame, area, err),
         }
     }
 
@@ -1434,12 +1457,12 @@ impl Doc {
 
     pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
         // Its buffer is empty: saving would wipe the picture.
-        if self.is_image() {
-            return Err(io::Error::other("an image isn't saved from the editor"));
+        if self.textless() {
+            return Err(io::Error::other("this file isn't saved from the editor"));
         }
         write_atomic(path, self.contents().as_bytes())?;
         if self.path.as_deref() != Some(path) {
-            self.kind = kind_of(path).filter(|kind| *kind != Kind::Image);
+            self.kind = kind_of(path).filter(|kind| !kind.textless());
             self.highlight = Highlight::new(syntax_for(
                 Some(path),
                 self.buf.lines().first().map_or("", String::as_str),
@@ -1458,8 +1481,8 @@ impl Doc {
         let Some(path) = self.path.clone() else {
             return Ok(());
         };
-        if self.is_image() {
-            *self = Doc::image(&path)?;
+        if let Some(kind) = self.kind.filter(|kind| kind.textless()) {
+            *self = Doc::media(&path, kind)?;
             return Ok(());
         }
         let (text, crlf) = load_text(&path)?;
@@ -1547,6 +1570,8 @@ pub struct Editor {
     text_clicks: Clicks<(usize, Pos)>,
     /// The files whose tabs closed, each at its cursor, the last last: for Alt+Shift+T.
     closed: Vec<(PathBuf, Pos)>,
+    /// For a playing video to wake the app at each frame.
+    pub tx: Option<SyncSender<Event>>,
 }
 
 /// A completion Claude suggested. It only shows while its tab, text and cursor are as they
@@ -1578,7 +1603,7 @@ impl Editor {
             return Ok(());
         }
         let doc = match kind_of(path) {
-            Some(Kind::Image) => Doc::image(path)?,
+            Some(kind) if kind.textless() => Doc::media(path, kind)?,
             kind => {
                 let (text, crlf) = load_text(path)?;
                 let mut doc = Doc::new(Some(path.to_path_buf()), &text, crlf);
@@ -1631,6 +1656,11 @@ impl Editor {
         if doc.is_some_and(|doc| doc.previewing() && doc.switches()) {
             return Some(PREVIEW_HINTS);
         }
+        match doc.and_then(|doc| doc.kind) {
+            Some(Kind::Pdf) => return Some(PDF_HINTS),
+            Some(Kind::Video) => return Some(VIDEO_HINTS),
+            _ => {}
+        }
         (self.docs.get(self.active))
             .is_some_and(Doc::is_proposal)
             .then_some(PROPOSAL_HINTS)
@@ -1651,10 +1681,10 @@ impl Editor {
     pub fn read_only(&self) -> bool {
         self.docs
             .get(self.active)
-            .is_some_and(|doc| doc.view.is_some() || doc.is_image())
+            .is_some_and(|doc| doc.view.is_some() || doc.textless())
     }
 
-    /// Whether the active tab shows an image file or an SVG's preview.
+    /// Whether the active tab shows an image file, an SVG's preview, a PDF or a video.
     pub fn shows_picture(&self) -> bool {
         (self.docs.get(self.active))
             .is_some_and(|doc| doc.previewing() && doc.kind != Some(Kind::Markdown))
@@ -1765,6 +1795,15 @@ impl Editor {
         if !self.docs.is_empty() {
             let count = self.docs.len() as isize;
             self.active = (self.active as isize + delta).rem_euclid(count) as usize;
+        }
+    }
+
+    /// Stops the videos playing in tabs not shown.
+    pub fn pause_hidden(&mut self) {
+        for (index, doc) in self.docs.iter_mut().enumerate() {
+            if let Some(viewer) = doc.viewer.as_mut().filter(|_| index != self.active) {
+                viewer.pause();
+            }
         }
     }
 
@@ -2005,10 +2044,18 @@ impl Editor {
             return EditorCmd::None;
         }
         if ctrl && key.code == KeyCode::Char('k') {
-            if self.docs.get(self.active).is_some_and(Doc::is_image) {
+            if self.docs.get(self.active).is_some_and(Doc::textless) {
                 return EditorCmd::None; // No text to ask about.
             }
             return EditorCmd::Ask; // In views too: a diff is worth asking about.
+        }
+        if let Some(viewer) = self
+            .docs
+            .get_mut(self.active)
+            .and_then(|d| d.viewer.as_mut())
+            && viewer.key(key.code, self.tx.as_ref())
+        {
+            return EditorCmd::None;
         }
         if let Some(doc) = self
             .docs
@@ -2120,6 +2167,13 @@ impl Editor {
         {
             doc.look = [Look::Preview, Look::Code][at];
             return;
+        }
+        if let Some(viewer) = self
+            .docs
+            .get_mut(self.active)
+            .and_then(|d| d.viewer.as_mut())
+        {
+            return viewer.mouse(mouse.kind, self.tx.as_ref());
         }
         if let Some(doc) = self
             .docs
