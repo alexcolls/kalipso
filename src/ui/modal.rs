@@ -14,14 +14,14 @@ use ratatui::widgets::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::changes;
-use crate::commands::{Popover, split_row};
-use crate::editor::{Buffer, col_to_display, render_line};
-use crate::market::Quote;
-use crate::stats::Tile;
-use crate::term::{Term, button_style};
-use crate::theme;
-use crate::ui::{TabHits, tab_line};
+use crate::footer::market::Quote;
+use crate::footer::stats::Tile;
+use crate::panes::editor::{Buffer, col_to_display, render_line};
+use crate::panes::term::{Term, button_style};
+use crate::repo::changes;
+use crate::ui::commands::{Popover, split_row};
+use crate::ui::theme;
+use crate::ui::widgets::{TabHits, tab_line};
 
 /// Rows the tallest popover shows before it scrolls.
 const POPOVER_ROWS: usize = 18;

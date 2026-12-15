@@ -120,5 +120,5 @@ pub fn search_files(
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/search.rs"]
+#[path = "../../tests/unit/search.rs"]
 mod tests;

@@ -25,8 +25,10 @@ use ratatui::{DefaultTerminal, Frame};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
-use crate::editor::{Buffer, col_to_display, render_line};
-use crate::{modal, session, term, theme};
+use crate::panes::editor::{Buffer, col_to_display, render_line};
+use crate::panes::term;
+use crate::project::session;
+use crate::ui::{modal, theme};
 
 /// Set to show the welcome whatever the folder: how Alt+O reopens kalipso-cli.
 pub const VAR: &str = "KALIPSO_WELCOME";
@@ -224,7 +226,7 @@ pub fn shell() -> io::Error {
     if let Some(name) = shell.file_name() {
         let _ = execute!(io::stdout(), SetTitle(name.to_string_lossy()));
     }
-    crate::shell::login()
+    crate::panes::shell::login()
 }
 
 /// The home folder, as `canonicalize` gives it, so the projects' paths start with it.
@@ -575,5 +577,5 @@ impl Welcome {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/welcome.rs"]
+#[path = "../../tests/unit/welcome.rs"]
 mod tests;

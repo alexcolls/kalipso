@@ -1,4 +1,4 @@
-//! Unit tests for `src/changes.rs`. Compiled as its `tests` module through the `#[path]` there, so
+//! Unit tests for `src/repo/changes.rs`. Compiled as its `tests` module through the `#[path]` there, so
 //! they reach private items.
 
 use super::*;

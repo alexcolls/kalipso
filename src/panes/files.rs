@@ -14,8 +14,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-use crate::git::Change;
-use crate::ui::Clicks;
+use crate::repo::git::Change;
+use crate::ui::widgets::Clicks;
 
 pub const COMPARE_HINTS: &str =
     "Enter show  o open  p cherry-pick  g take file  P pull request  r review  R reload  Esc back";
@@ -280,7 +280,10 @@ pub fn change_line(
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let mut left = Vec::new();
     match chosen {
-        Some(true) => left.push(Span::styled("● ", Style::new().fg(crate::theme::accent()))),
+        Some(true) => left.push(Span::styled(
+            "● ",
+            Style::new().fg(crate::ui::theme::accent()),
+        )),
         Some(false) => left.push(Span::styled("○ ", dim)),
         None => {}
     }
@@ -360,7 +363,7 @@ fn scrollbar(frame: &mut Frame, area: Rect, rows: usize, top: usize, focused: bo
     let thumb = (height * height / rows).max(1);
     let start = top.min(rows - height) * (height - thumb) / (rows - height);
     let color = if focused {
-        crate::theme::accent()
+        crate::ui::theme::accent()
     } else {
         Color::Gray
     };
@@ -985,7 +988,8 @@ impl FileTree {
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
         self.area = area;
         if self.rows.is_empty() {
-            let text = Paragraph::new("Empty folder.").style(Style::new().fg(crate::theme::MUTED));
+            let text =
+                Paragraph::new("Empty folder.").style(Style::new().fg(crate::ui::theme::MUTED));
             return frame.render_widget(text, area);
         }
         let height = area.height as usize;
@@ -1033,12 +1037,12 @@ impl FileTree {
                 let mut name_style = Style::new().fg(color);
                 if self.cut && self.clip.contains(&row.path) {
                     name_style = Style::new()
-                        .fg(crate::theme::MUTED)
+                        .fg(crate::ui::theme::MUTED)
                         .add_modifier(Modifier::ITALIC);
                 }
                 if self.drop.as_ref() == Some(&row.path) {
                     name_style = Style::new()
-                        .fg(crate::theme::accent())
+                        .fg(crate::ui::theme::accent())
                         .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
                 }
                 let used: usize = spans.iter().map(Span::width).sum();
@@ -1071,7 +1075,7 @@ impl FileTree {
 
 fn selected_style(focused: bool) -> Style {
     if focused {
-        Style::new().bg(crate::theme::accent()).fg(Color::Black)
+        Style::new().bg(crate::ui::theme::accent()).fg(Color::Black)
     } else {
         Style::new().add_modifier(Modifier::REVERSED)
     }
@@ -1166,7 +1170,7 @@ impl List {
     pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool, empty: &str) {
         self.area = area;
         if self.rows.is_empty() {
-            let text = Paragraph::new(empty).style(Style::new().fg(crate::theme::MUTED));
+            let text = Paragraph::new(empty).style(Style::new().fg(crate::ui::theme::MUTED));
             frame.render_widget(text, area);
             return;
         }
@@ -1200,5 +1204,5 @@ impl List {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/files.rs"]
+#[path = "../../tests/unit/files.rs"]
 mod tests;

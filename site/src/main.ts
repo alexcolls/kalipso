@@ -57,7 +57,7 @@ const MOVED: Record<string, string> = {
 const moved = location.pathname.endsWith('/docs/cli/') && MOVED[location.hash.slice(1)];
 if (moved) location.replace(`${ROOT}docs/${moved}`);
 
-// ---- Themes: those of src/theme.rs, a gradient theme's gradient too, and an accent ----
+// ---- Themes: those of src/ui/theme.rs, a gradient theme's gradient too, and an accent ----
 
 type Names = { theme: string; accent: string };
 const themeRows = $$('#pop-theme [data-theme]');

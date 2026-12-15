@@ -1,29 +1,48 @@
 mod app;
-mod assist;
-mod changes;
-mod claude;
-mod commands;
-mod editor;
-mod files;
-mod git;
-mod graph;
-mod ide;
-mod lsp;
-mod markdown;
-mod market;
-mod media;
-mod modal;
-mod search;
-mod session;
-mod shell;
-mod skills;
-mod stats;
-mod tasks;
-mod term;
-mod theme;
-mod ui;
-mod update;
-mod welcome;
+
+/// Claude Code and the other coding agents: their table, Ctrl+K, the IDE link and skills.
+mod agents {
+    pub mod assist;
+    pub mod claude;
+    pub mod ide;
+    pub mod skills;
+}
+/// The footer's popovers: quotes, Stats, and Kalipso's version and updates.
+mod footer {
+    pub mod market;
+    pub mod stats;
+    pub mod update;
+}
+/// The panes: Explorer, Editor with its previews, and Terminal with its shells' prompt.
+mod panes {
+    pub mod editor;
+    pub mod files;
+    pub mod markdown;
+    pub mod media;
+    pub mod shell;
+    pub mod term;
+}
+/// What belongs to the open project: language servers, search, its session and its tasks.
+mod project {
+    pub mod lsp;
+    pub mod search;
+    pub mod session;
+    pub mod tasks;
+}
+/// git: read-only snapshots, the Changes and History tabs' actions, and the branch graph.
+mod repo {
+    pub mod changes;
+    pub mod git;
+    pub mod graph;
+}
+/// Drawing shared by the panes: commands and keys, popups, themes, the welcome and widgets.
+mod ui {
+    pub mod commands;
+    pub mod modal;
+    pub mod theme;
+    pub mod welcome;
+    pub mod widgets;
+}
 
 #[cfg(test)]
 #[path = "../tests/unit/support.rs"]
@@ -46,8 +65,13 @@ use crossterm::execute;
 use crossterm::style::Print;
 use crossterm::terminal::SetTitle;
 
+use agents::{claude, ide};
 use app::{App, Event};
-use welcome::Choice;
+use footer::{market, stats, update};
+use panes::{editor, media, shell};
+use project::{lsp, session};
+use ui::theme;
+use ui::welcome::{self, Choice};
 
 /// Tells terminals that support it (WezTerm) that Kalipso is running, so a config can
 /// pass Alt+arrows and Alt+1-4 through to us. The value is base64 for "1". See README.

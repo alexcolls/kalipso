@@ -1,4 +1,4 @@
-//! Unit tests for `src/shell.rs`. Compiled as its `tests` module through the `#[path]` there, so
+//! Unit tests for `src/panes/shell.rs`. Compiled as its `tests` module through the `#[path]` there, so
 //! they reach private items. They run the real zsh and bash, where they're installed.
 
 use super::*;

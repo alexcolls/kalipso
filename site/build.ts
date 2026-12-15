@@ -56,7 +56,7 @@ function contrast(a: string, b: string) {
 /** Version, themes and agents, from the code itself so the site can't drift from it. */
 function facts(): Facts {
   const version = read('Cargo.toml').match(/^version = "(.+)"/m)?.[1] ?? '';
-  const theme = read('src/theme.rs');
+  const theme = read('src/ui/theme.rs');
   // A gradient theme's top and bottom colors. Its middle is its background.
   const gradients = new Map(
     [...(theme.match(/GRADIENTS: [^=]+= \[([^\]]+)\]/)?.[1] ?? '').matchAll(/\("([^"]+)", "(#\w{6})", "(#\w{6})"\)/g)].map(
@@ -74,7 +74,7 @@ function facts(): Facts {
     name,
     color: palette[ansi.indexOf(color)],
   }));
-  const claude = read('src/claude.rs');
+  const claude = read('src/agents/claude.rs');
   const start = claude.indexOf('pub static AGENTS');
   const table = claude.slice(start, claude.indexOf('\n];', start));
   const agents = [...table.matchAll(/(?:agent_row\(\s*|label: )"([^"]+)",\s*(?:program: )?"([^"]+)",\s*(?:install: )?"([^"]+)"/g)].map(
@@ -87,7 +87,7 @@ function facts(): Facts {
     ...agents,
   ].map((a, i) => ({ ...a, key: '123456789abcdefgh'[i] }));
   // The footer, as kalipso-cli draws it: its buttons, and what their popovers list.
-  const commandsRs = read('src/commands.rs');
+  const commandsRs = read('src/ui/commands.rs');
   const list = commandsRs.slice(commandsRs.indexOf('pub const COMMANDS'), commandsRs.indexOf('\n];', commandsRs.indexOf('pub const COMMANDS')));
   const commands = [
     ...[...list.matchAll(/keys\(\s*"([^"]+)",\s*"([^"]*)",\s*(\w+(?:\([\w:]+\))?)/g)].map(([, name, keys, place]) => ({ name, keys, place })),
@@ -103,8 +103,8 @@ function facts(): Facts {
   const layouts = [...app.matchAll(/\("(Layout: [^"]+)", ([\d.]+), ([\d.]+)\)/g)].map(([, name, files, term]) => ({ name, files: +files, term: +term }));
   const strings = (name: string) => claude.match(new RegExp(`pub const ${name}: \\[&str; \\d+\\] = \\[([^\\]]+)\\]`))?.[1].match(/"[^"]+"/g)?.map((s) => s.slice(1, -1)) ?? [];
   const [, model = '', effort = ''] = claude.match(/pub const DEFAULT: \(&str, &str\) = \("([^"]+)", "([^"]+)"\)/) ?? [];
-  const statsTabs = read('src/stats.rs').match(/pub const TABS: \[&str; \d+\] = \[([^\]]+)\]/)?.[1].match(/"[^"]+"/g)?.map((s) => s.slice(1, -1)) ?? [];
-  const specs = read('src/skills.rs');
+  const statsTabs = read('src/footer/stats.rs').match(/pub const TABS: \[&str; \d+\] = \[([^\]]+)\]/)?.[1].match(/"[^"]+"/g)?.map((s) => s.slice(1, -1)) ?? [];
+  const specs = read('src/agents/skills.rs');
   const skills = specs
     .slice(specs.indexOf('pub static SPECS'), specs.indexOf('\n];', specs.indexOf('pub static SPECS')))
     .split('spec(')
@@ -112,19 +112,19 @@ function facts(): Facts {
     .map((spec) => ({ label: spec.match(/"[^"]*",\s*"([^"]+)"/)?.[1] ?? '', call: spec.match(/"([^"]*\{\}[^"]*)"/)?.[1].trim() ?? '' }));
   const problems = [
     !version && 'no version in Cargo.toml',
-    footer.length < 5 && 'no FOOTER in src/commands.rs',
-    commands.length < 20 && `${commands.length} COMMANDS in src/commands.rs, expected 20 or more`,
+    footer.length < 5 && 'no FOOTER in src/ui/commands.rs',
+    commands.length < 20 && `${commands.length} COMMANDS in src/ui/commands.rs, expected 20 or more`,
     !layouts.length && 'no LAYOUTS in src/app.rs',
     ['AI_COMPLETE', 'SHOW_FILES', 'SHOW_TERMINAL', 'SHOW_HIDDEN', 'SHOW_QUOTES', 'AUTO_UPDATE', 'ZOOM', 'SHELL', 'NEW_PROJECT', 'CLONE', 'RUN_TASK', 'REVEAL_ROOT', 'COPY_ROOT'].filter((k) => !text[k]).map((k) => `no ${k} in src/app.rs`).join(', '),
-    (!model || !strings('MODELS').includes(model) || !strings('EFFORTS').includes(effort)) && 'unreadable MODELS, EFFORTS or DEFAULT in src/claude.rs',
-    (skills.length < 5 || skills.some((s) => !s.label)) && 'unreadable SPECS in src/skills.rs',
-    themes.length < 10 && `${themes.length} themes in src/theme.rs, expected 10 or more`,
-    (!gradients.size || [...gradients.keys()].some((name) => !themes.some((t) => t.name === name))) && 'unreadable GRADIENTS in src/theme.rs',
-    palette.length !== 16 && 'no 16-color PALETTE in src/theme.rs',
-    (accents.length < 2 || accents.some((a) => !a.color)) && 'unreadable ACCENTS in src/theme.rs',
-    agents.length < 11 && `${agents.length} agents in src/claude.rs, expected 11 or more`,
-    !claudeInstall && 'no Claude Code INSTALL in src/claude.rs',
-    statsTabs[0] !== 'Repo' && 'no TABS starting with Repo in src/stats.rs',
+    (!model || !strings('MODELS').includes(model) || !strings('EFFORTS').includes(effort)) && 'unreadable MODELS, EFFORTS or DEFAULT in src/agents/claude.rs',
+    (skills.length < 5 || skills.some((s) => !s.label)) && 'unreadable SPECS in src/agents/skills.rs',
+    themes.length < 10 && `${themes.length} themes in src/ui/theme.rs, expected 10 or more`,
+    (!gradients.size || [...gradients.keys()].some((name) => !themes.some((t) => t.name === name))) && 'unreadable GRADIENTS in src/ui/theme.rs',
+    palette.length !== 16 && 'no 16-color PALETTE in src/ui/theme.rs',
+    (accents.length < 2 || accents.some((a) => !a.color)) && 'unreadable ACCENTS in src/ui/theme.rs',
+    agents.length < 11 && `${agents.length} agents in src/agents/claude.rs, expected 11 or more`,
+    !claudeInstall && 'no Claude Code INSTALL in src/agents/claude.rs',
+    statsTabs[0] !== 'Repo' && 'no TABS starting with Repo in src/footer/stats.rs',
   ].filter(Boolean);
   if (problems.length) throw new Error(`build.ts can't read the code it describes: ${problems.join('; ')}`);
   return {
@@ -147,7 +147,7 @@ function facts(): Facts {
   };
 }
 
-/** The Stats popover's rows for this repository, as src/stats.rs counts them: label, value, link. */
+/** The Stats popover's rows for this repository, as src/footer/stats.rs counts them: label, value, link. */
 function stats(): [string, string, string][] {
   const git = (...args: string[]) => {
     try {

@@ -485,5 +485,5 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/ide.rs"]
+#[path = "../../tests/unit/ide.rs"]
 pub(crate) mod tests;
