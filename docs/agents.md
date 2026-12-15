@@ -61,7 +61,7 @@ A right-click on a tab opens its menu, with each row's keys on the right:
 | Row | Keys | What it does |
 |---|---|---|
 | New tab | Alt+T | A new tab that asks what to run |
-| Reopen the tab closed last | Alt+Shift+T | The tab closed last, or whose program ended, with its name: a Claude tab resumes its conversation, and a terminal starts in the folder it was in |
+| Reopen the tab closed last | Alt+Shift+T or Alt+U | The tab closed last, or whose program ended, with its name: a Claude tab resumes its conversation, and a terminal starts in the folder it was in |
 | Duplicate | Alt+Shift+D | The same program in a new tab, as Windows Terminal duplicates one: a terminal in the same folder, Claude Code with a new conversation |
 | Rename | Alt+Shift+R | Names the tab, as a double click does |
 | Close | Alt+W | Closes the tab and stops its program |
