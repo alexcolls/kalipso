@@ -119,7 +119,7 @@ pub const LINKS: [(&str, &str, &str); 18] = [
 const DEPTH: usize = 3;
 /// The most folders listed at once, so the links stay in sight. Typing finds the others.
 const FOLDER_ROWS: usize = 10;
-/// The shell row's label, the Project popover's too.
+/// The shell row's label, the same as the Project popover's (a test checks it).
 pub const SHELL: &str = "Switch from a shell: cd, then Ctrl+O";
 /// How often what the open shell prints is drawn.
 const FRAME: Duration = Duration::from_millis(16);
