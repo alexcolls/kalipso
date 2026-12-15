@@ -543,8 +543,6 @@ pub struct App {
     idle: u32,
     /// Whether the window has the keyboard, as far as the terminal says.
     window_focused: bool,
-    /// Files dropped on the window, waiting for the mouse to show which pane they're for.
-    dropped: Vec<PathBuf>,
     /// Escape sequences for the terminal itself, such as a theme's colors, to write before the
     /// next frame.
     pub to_terminal: String,
@@ -700,7 +698,6 @@ impl App {
             update_seen: None,
             idle: 0,
             window_focused: true,
-            dropped: Vec::new(),
             to_terminal: String::new(),
             themed: false,
             upstream: None,
@@ -3170,23 +3167,6 @@ impl App {
 
     pub fn handle(&mut self, event: Event) {
         let input = matches!(event, Event::Input(_));
-        if !self.dropped.is_empty() {
-            match &event {
-                Event::Input(TermEvent::Mouse(mouse)) => {
-                    let dropped = std::mem::take(&mut self.dropped);
-                    return self.place_drop(dropped, Some((mouse.column, mouse.row)));
-                }
-                Event::Input(TermEvent::Key(key)) if key.kind != KeyEventKind::Release => {
-                    let dropped = std::mem::take(&mut self.dropped);
-                    self.needs_draw = true;
-                    return match key.code {
-                        KeyCode::Esc => self.message = Some("Drop cancelled".to_owned()),
-                        _ => self.place_drop(dropped, None),
-                    };
-                }
-                _ => {}
-            }
-        }
         match event {
             Event::Input(TermEvent::FocusGained) => self.window_focused = true,
             Event::Input(TermEvent::FocusLost) => self.window_focused = false,
@@ -4571,16 +4551,14 @@ impl App {
     fn on_paste(&mut self, text: &str) {
         self.needs_draw = true;
         // A paste can't come from the keyboard while the window doesn't have it: those are
-        // files dropped from another window, and the pane under the mouse takes them.
+        // files dropped from another window. The terminal doesn't say where they landed, nor
+        // where the mouse is until the window is clicked, so the focused pane takes them.
         if !self.window_focused
             && self.modal.is_none()
             && self.ask.is_none()
             && let Some(paths) = dropped_files(text)
         {
-            let what = self.describe(&paths);
-            self.message = Some(format!("Point at a pane to drop {what}. Esc cancels."));
-            self.dropped = paths;
-            return;
+            return self.place_drop(paths);
         }
         match &mut self.modal {
             Some(Modal::Input { input, .. }) => input.insert(&text.replace(['\r', '\n'], " ")),
@@ -4613,22 +4591,14 @@ impl App {
         }
     }
 
-    /// Dropped files land in the pane at `at`, or the focused one: Explorer moves them into
-    /// the folder there once asked, the Editor opens them, and the Terminal pane @-mentions
-    /// them to an agent or types their paths at a shell's prompt.
-    fn place_drop(&mut self, paths: Vec<PathBuf>, at: Option<(u16, u16)>) {
-        self.needs_draw = true;
-        self.message = None;
-        let pane =
-            (at.and_then(|(column, row)| self.areas.pane_at(column, row))).unwrap_or(self.focus);
-        self.set_focus(pane);
-        match pane {
+    /// Dropped files land in the focused pane: Explorer moves them into the selected folder once
+    /// asked, the Editor opens them, and the Terminal pane @-mentions them to an agent or types
+    /// their paths at a shell's prompt.
+    fn place_drop(&mut self, paths: Vec<PathBuf>) {
+        match self.focus {
             Focus::Files => {
-                let dir = match at {
-                    Some((_, row)) if self.left == 0 => self.files.drop_dir_at(row),
-                    _ => self.files.target_dir(),
-                };
                 self.set_left(0);
+                let dir = self.files.target_dir();
                 // Not where it already is, and not into itself.
                 let paths: Vec<PathBuf> = (paths.into_iter())
                     .filter(|path| path.parent() != Some(dir.as_path()))
@@ -4651,9 +4621,6 @@ impl App {
                 }
             }
             Focus::Claude => {
-                if let Some((column, row)) = at {
-                    self.claude.activate_at(column, row);
-                }
                 if self.claude.active_kind() != Some(Kind::Shell) {
                     return self.mention_files(&paths);
                 }

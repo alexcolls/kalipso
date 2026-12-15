@@ -660,11 +660,6 @@ impl FileTree {
         }
     }
 
-    /// The folder a drop at screen row `y` goes into, as for a drag inside the tree.
-    pub fn drop_dir_at(&self, y: u16) -> PathBuf {
-        self.drop_dir(self.row_at(y).0)
-    }
-
     /// Lists `dir`'s children, and those of its open folders. Everything in an ignored folder
     /// counts as ignored: walking from inside it, git's rules don't say so.
     fn add_children(&mut self, dir: &Path, depth: usize, in_ignored: bool) {
