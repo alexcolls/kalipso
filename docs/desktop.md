@@ -33,7 +33,8 @@ repository one key away. The tutorial
 ### Open a project in a new tab
 
 **Ctrl+Shift+T**, the tab bar's **+**, or **New project tab** in the footer's **Project ▴** popover
-opens a new tab on the welcome: pick the project there. **New window** in the same popover opens it in a
+opens a new tab on the welcome: pick the project there, or `cd` to it in the shell its "Switch from
+a shell" row opens, then press Ctrl+O. **New window** in the same popover opens it in a
 window of its own instead. For a plain shell in the tab, with no project, press **Ctrl+T** on the
 welcome or pick its **Terminal** row. The window's shells, those tabs and the splits beside
 kalipso-cli, show the git branch in their prompt as its [Terminal tabs](agents.md#opening-a-session) do.

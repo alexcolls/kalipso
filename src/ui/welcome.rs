@@ -1,6 +1,6 @@
 //! The welcome: what kalipso-cli shows when the app's icon starts it with no project to reopen,
 //! and after Alt+O. It opens a project (a recent one, a git repository found in the home folder,
-//! or any folder typed in), or a page of kalipso.sh in the browser.
+//! any folder typed in, or the one a shell `cd`s to), or a page of kalipso.sh in the browser.
 
 use std::env;
 use std::fs;
@@ -10,6 +10,8 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 use crossterm::event::{
     self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -25,9 +27,11 @@ use ratatui::{DefaultTerminal, Frame};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr;
 
+use crate::app;
 use crate::panes::editor::{Buffer, col_to_display, render_line};
-use crate::panes::term;
+use crate::panes::term::{self, Term};
 use crate::project::session;
+use crate::ui::widgets::TabHits;
 use crate::ui::{modal, theme};
 
 /// Set to show the welcome whatever the folder: how Alt+O reopens kalipso-cli.
@@ -115,6 +119,10 @@ pub const LINKS: [(&str, &str, &str); 18] = [
 const DEPTH: usize = 3;
 /// The most folders listed at once, so the links stay in sight. Typing finds the others.
 const FOLDER_ROWS: usize = 10;
+/// The shell row's label, the Project popover's too.
+pub const SHELL: &str = "Switch from a shell: cd, then Ctrl+O";
+/// How often what the open shell prints is drawn.
+const FRAME: Duration = Duration::from_millis(16);
 
 /// What the welcome opens.
 #[derive(Debug, PartialEq)]
@@ -133,6 +141,8 @@ enum Row {
     Nothing,
     /// How many more folders there are than `FOLDER_ROWS`.
     More(usize),
+    /// A shell to `cd` in, whose folder Ctrl+O opens.
+    Shell,
     /// A shell instead, in the Kalipso window.
     Terminal,
     /// A gap between groups, or a group's title.
@@ -154,6 +164,27 @@ struct Welcome {
     /// Whether to offer a shell: in the Kalipso window, where kalipso-cli is a tab of its own.
     /// Elsewhere quitting gives the shell it was started from back.
     shell: bool,
+    /// The shell `Row::Shell` opens, while it's open.
+    popup: Option<ShellPopup>,
+}
+
+/// The shell to `cd` in before opening its folder, as the Project popover's.
+struct ShellPopup {
+    term: Term,
+    /// The folder it is in, after its last `cd`.
+    cwd: PathBuf,
+    /// What it prints.
+    output: Receiver<app::Event>,
+    /// Where it and its Open button were drawn, for clicks.
+    area: Rect,
+    button: TabHits,
+}
+
+impl ShellPopup {
+    /// The folder to open: the one it is in now, or else after its last `cd`.
+    fn folder(&self) -> PathBuf {
+        self.term.cwd().unwrap_or_else(|| self.cwd.clone())
+    }
 }
 
 /// Shows the welcome until a folder or a shell is picked, or `None` to quit. Reads the terminal's
@@ -194,10 +225,18 @@ pub fn run(terminal: &mut DefaultTerminal, config: &Path) -> io::Result<Option<C
     }
     let shell = env::var_os("KALIPSO_APP").is_some();
     let mut welcome = Welcome::new(home, projects, shell);
+    let mut draw = true;
     loop {
-        terminal.draw(|frame| welcome.draw(frame))?;
-        if let Break(choice) = welcome.handle(event::read()?) {
-            return Ok(choice);
+        if draw {
+            terminal.draw(|frame| welcome.draw(frame))?;
+        }
+        // While the shell is open, what it prints comes in between keys, and is drawn as it does.
+        draw = welcome.on_output();
+        if welcome.popup.is_none() || event::poll(FRAME)? {
+            if let Break(choice) = welcome.handle(event::read()?) {
+                return Ok(choice);
+            }
+            draw = true;
         }
     }
 }
@@ -325,6 +364,7 @@ impl Welcome {
             list_area: Rect::default(),
             message: None,
             shell,
+            popup: None,
         };
         welcome.refilter();
         welcome
@@ -343,6 +383,7 @@ impl Welcome {
         if more > 0 {
             self.rows.push(Row::More(more));
         }
+        self.rows.push(Row::Shell);
         if self.shell {
             self.rows.push(Row::Terminal);
         }
@@ -353,6 +394,9 @@ impl Welcome {
     }
 
     fn handle(&mut self, event: Event) -> ControlFlow<Option<Choice>> {
+        if self.popup.is_some() {
+            return self.on_shell(event);
+        }
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 self.message = None;
@@ -404,6 +448,94 @@ impl Welcome {
         Continue(())
     }
 
+    /// A key, paste or click while the shell is open: Ctrl+O or its Open button opens its folder,
+    /// Esc or a click outside closes it, and the rest goes to it.
+    fn on_shell(&mut self, event: Event) -> ControlFlow<Option<Choice>> {
+        let Some(popup) = &mut self.popup else {
+            return Continue(());
+        };
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => match (key.code, key.modifiers)
+            {
+                (KeyCode::Esc, _) => self.popup = None,
+                (KeyCode::Char('o'), KeyModifiers::CONTROL) => {
+                    return Break(Some(Choice::Folder(popup.folder())));
+                }
+                _ => popup.term.on_key(key, &mut false),
+            },
+            Event::Paste(text) => popup.term.paste(&text),
+            Event::Mouse(mouse) => {
+                let inside = popup.area.contains(Position::new(mouse.column, mouse.row));
+                match mouse.kind {
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if inside => {
+                        let up = mouse.kind == MouseEventKind::ScrollUp;
+                        popup.term.wheel(up, mouse.column, mouse.row);
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        if popup.button.at(mouse.column, mouse.row).is_some() {
+                            return Break(Some(Choice::Folder(popup.folder())));
+                        }
+                        if !inside {
+                            self.popup = None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        Continue(())
+    }
+
+    /// Opens the shell where kalipso-cli started, as Alt+O leaves it in the project, or else in
+    /// the home folder.
+    fn open_shell(&mut self) {
+        let start = (env::current_dir().ok())
+            .filter(|dir| !session::nowhere(dir))
+            .unwrap_or_else(|| self.home.clone());
+        let (tx, output) = mpsc::sync_channel(32);
+        match term::shell_in(&start, tx) {
+            Ok(term) => {
+                self.popup = Some(ShellPopup {
+                    term,
+                    cwd: start,
+                    output,
+                    area: Rect::default(),
+                    button: TabHits::default(),
+                });
+            }
+            Err(err) => self.message = Some(format!("Can't start a shell: {err}")),
+        }
+    }
+
+    /// Feeds the shell what it printed since, and closes it once it ends, as after `exit`.
+    /// Returns whether it printed anything, for a new frame.
+    fn on_output(&mut self) -> bool {
+        let Some(popup) = &mut self.popup else {
+            return false;
+        };
+        let (mut printed, mut ended) = (false, false);
+        while let Ok(event) = popup.output.try_recv() {
+            match event {
+                app::Event::PtyOutput { bytes, .. } => {
+                    popup.term.feed(&bytes);
+                    printed = true;
+                }
+                app::Event::PtyExit { .. } => ended = true,
+                _ => {}
+            }
+        }
+        if ended {
+            self.popup = None;
+            return true;
+        }
+        // A `cd` ends with the prompt coming back.
+        if printed && let Some(dir) = popup.term.cwd() {
+            popup.cwd = dir;
+        }
+        printed
+    }
+
     /// Moves the selection `by` rows, on past those never selected, which are never first or last.
     fn step(&mut self, by: isize) {
         let last = self.rows.len() as isize - 1;
@@ -424,10 +556,12 @@ impl Welcome {
         Some(index)
     }
 
-    /// Opens the selected row: a folder or the shell ends the welcome, a link opens in the browser.
+    /// Opens the selected row: a folder or the Terminal ends the welcome, the shell opens over it
+    /// and a link opens in the browser.
     fn open(&mut self) -> ControlFlow<Option<Choice>> {
         match &self.rows[self.list.selected().unwrap_or(0)] {
             Row::Folder(path, _) => return Break(Some(Choice::Folder(path.clone()))),
+            Row::Shell => self.open_shell(),
             Row::Terminal => return Break(Some(Choice::Terminal)),
             Row::Link(index) => {
                 let url = LINKS[*index].2;
@@ -532,6 +666,11 @@ impl Welcome {
             }
         };
         frame.render_widget(Paragraph::new(line), footer);
+
+        if let Some(popup) = &mut self.popup {
+            let shown = tilde(&popup.cwd, &self.home);
+            (popup.area, popup.button) = modal::draw_shell(frame, &mut popup.term, &shown, None);
+        }
     }
 
     /// A row as shown: what it opens on the left, what it is on the right.
@@ -551,6 +690,7 @@ impl Welcome {
                 let text = format!("… and {more} more: type to find them");
                 (vec![Span::styled(text, muted)], "")
             }
+            Row::Shell => (vec![Span::raw(SHELL)], ""),
             Row::Terminal => (
                 vec![Span::raw("Terminal: just a shell, no project")],
                 "Ctrl+T",
