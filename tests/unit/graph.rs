@@ -1,4 +1,4 @@
-//! Unit tests for `src/graph.rs`. Compiled as its `tests` module through the `#[path]` there, so
+//! Unit tests for `src/repo/graph.rs`. Compiled as its `tests` module through the `#[path]` there, so
 //! they reach private items.
 
 use super::*;

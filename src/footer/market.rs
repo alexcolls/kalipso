@@ -283,5 +283,5 @@ pub fn quote(label: &'static str, price: f64, change: f64) -> Quote {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/market.rs"]
+#[path = "../../tests/unit/market.rs"]
 mod tests;

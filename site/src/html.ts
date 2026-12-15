@@ -213,7 +213,7 @@ function popovers(f: Facts, root: string, docs: boolean) {
   /** A row for one of kalipso-cli's commands, which must still exist. */
   const command = (name: string, attrs: string) => {
     const c = f.commands.find((c) => c.name === name);
-    if (!c) throw new Error(`src/commands.rs has no "${name}": update its popover row in site/src/html.ts.`);
+    if (!c) throw new Error(`src/ui/commands.rs has no "${name}": update its popover row in site/src/html.ts.`);
     return row(name, c.keys, attrs);
   };
   const t = f.text;

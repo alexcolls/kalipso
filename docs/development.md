@@ -16,7 +16,7 @@ Node 24.
 
 | Path | Contents |
 |---|---|
-| `src/` | kalipso-cli, one module per file: see below |
+| `src/` | kalipso-cli: `main.rs` and `app.rs`, then a folder per area, listed in `main.rs`: see below |
 | `desktop/` | The Kalipso program: bundle script, WezTerm config (`kalipso.lua`), launcher |
 | `tests/` | `unit/` (each module's tests, compiled into it through `#[path]`), `integration/` (the binary in a pseudo-terminal, talking to it as Claude Code would), `e2e/` (tmux), `install/` (installers), `fixtures/` (a mock language server), `run.sh` |
 | `install.sh`, `install.ps1`, `install-cli.sh` | Installers |
@@ -29,28 +29,29 @@ Node 24.
 |---|---|
 | `main` | Sets the terminal up, starts the input and tick threads, and runs the frame loop |
 | `app` | The app's state, key and mouse handling, the footer and its popovers, and drawing |
-| `modal` | Popups and popovers: pick lists, prompts, questions, and the Markets chart |
-| `ui` | Rows of tabs and buttons |
-| `commands` | Every command and its keys, for F1 and the footer |
-| `welcome` | The welcome screen, its project list and its links to kalipso.sh |
-| `session` | Each project's open files and tabs, saved and reopened |
-| `editor` | Buffers, editing, undo, selection, find, highlighting and the gutter |
-| `markdown`, `media` | The Markdown preview, and pictures |
-| `assist` | Ctrl+K and suggestions as you type |
-| `files` | The Files tab: the tree, its actions, the Trash and dragging |
-| `git` | Read-only git for the tree, gutter, Changes and History, which never runs a program a repository's config names |
-| `changes` | The Changes and History tabs' actions: commits, pull requests, reviews, cherry-picks, comparisons |
-| `graph` | The History tab's branch graph |
-| `term` | The Terminal pane: pseudo-terminals, VT emulation, tabs, the Alt+T menu, scroll mode |
-| `shell` | The git branch after the directory in a Terminal tab's zsh or bash prompt (startup files in `src/shell/`) |
-| `claude` | The coding agents' table, and starting Claude Code and the others |
-| `ide` | Claude Code's IDE protocol: the lock file, the local WebSocket and its MCP tools |
-| `skills` | Each coding agent's skills, for the Skills popover |
-| `lsp` | Language servers, their consent, and where the settings file lives |
-| `search`, `stats`, `market` | Project search, the Stats popover and the footer's quotes |
-| `tasks` | The Project popover's tasks: package.json scripts, cargo, Makefile and justfile |
-| `theme` | Themes, accents and the window's opacity |
-| `update` | The release check, the installer and reopening |
+| `agents/claude` | The coding agents' table, and starting Claude Code and the others |
+| `agents/assist` | Ctrl+K and suggestions as you type |
+| `agents/ide` | Claude Code's IDE protocol: the lock file, the local WebSocket and its MCP tools |
+| `agents/skills` | Each coding agent's skills, for the Skills popover |
+| `footer/market`, `footer/stats` | The footer's quotes and the Stats popover |
+| `footer/update` | The release check, the installer and reopening |
+| `panes/files` | The Files tab: the tree, its actions, the Trash and dragging |
+| `panes/editor` | Buffers, editing, undo, selection, find, highlighting and the gutter |
+| `panes/markdown`, `panes/media` | The Markdown preview, and pictures |
+| `panes/term` | The Terminal pane: pseudo-terminals, VT emulation, tabs, the Alt+T menu, scroll mode |
+| `panes/shell` | The git branch after the directory in a Terminal tab's zsh or bash prompt (startup files in `src/panes/shell/`) |
+| `project/lsp` | Language servers, their consent, and where the settings file lives |
+| `project/search` | Project search |
+| `project/session` | Each project's open files and tabs, saved and reopened |
+| `project/tasks` | The Project popover's tasks: package.json scripts, cargo, Makefile and justfile |
+| `repo/git` | Read-only git for the tree, gutter, Changes and History, which never runs a program a repository's config names |
+| `repo/changes` | The Changes and History tabs' actions: commits, pull requests, reviews, cherry-picks, comparisons |
+| `repo/graph` | The History tab's branch graph |
+| `ui/commands` | Every command and its keys, for F1 and the footer |
+| `ui/modal` | Popups and popovers: pick lists, prompts, questions, and the Markets chart |
+| `ui/theme` | Themes, accents and the window's opacity |
+| `ui/welcome` | The welcome screen, its project list and its links to kalipso.sh |
+| `ui/widgets` | Rows of tabs and buttons |
 
 ## How it fits together
 
@@ -74,10 +75,10 @@ Node 24.
 
 ### Add a coding agent
 
-1. Add its row to `AGENTS` in `src/claude.rs`: name, program, official installer, and the arguments
+1. Add its row to `AGENTS` in `src/agents/claude.rs`: name, program, official installer, and the arguments
    that resume its last session. The Alt+T menu and the website follow from it. Add the key that
-   picks it in the menu to `MENU_KEYS` in `src/term.rs`, and to the menu's hint there.
-2. If it reads skills, add it to `SPECS` in `src/skills.rs`, with its folders, how its prompt calls
+   picks it in the menu to `MENU_KEYS` in `src/panes/term.rs`, and to the menu's hint there.
+2. If it reads skills, add it to `SPECS` in `src/agents/skills.rs`, with its folders, how its prompt calls
    one, and where it turns one off.
 3. Add it to the tables in `docs/agents.md` and the list in `README.md`. A unit test checks that
    `docs/agents.md` names every agent's program and installer.
@@ -85,7 +86,7 @@ Node 24.
 ### Add a command or a key
 
 1. Handle the key in `src/app.rs`, where its pane's keys are handled.
-2. Add it to `COMMANDS` in `src/commands.rs`, so F1 and the **Keys** popover list it. Running a
+2. Add it to `COMMANDS` in `src/ui/commands.rs`, so F1 and the **Keys** popover list it. Running a
    command presses its keys, so the list can't drift from what they do.
 3. Document it on its pane's page and in `docs/keys.md`. A unit test checks that every key in
    `COMMANDS` is in `docs/keys.md`.
@@ -95,19 +96,19 @@ Node 24.
 - A new `docs/*.md` shows up on the website by itself. Give it a place in `DOC_ORDER` in
   `site/build.ts`, or it goes after the others, and a row in the table in `docs/index.md`.
 - Tutorials go in `docs/tutorials/`, numbered. Each also needs an icon in `TUTORIAL_ICONS` in
-  `site/build.ts`, and a link in `LINKS` in `src/welcome.rs`, which a unit test checks.
+  `site/build.ts`, and a link in `LINKS` in `src/ui/welcome.rs`, which a unit test checks.
 - `npm run build` in `site/` fails on a link to a missing page or heading, so run it after moving
   things.
 
 ### Add a language server
 
-Add it to `SERVERS` in `src/lsp.rs`, with its command and the file extensions it takes, and to the
+Add it to `SERVERS` in `src/project/lsp.rs`, with its command and the file extensions it takes, and to the
 table in `docs/language-servers.md`. A unit test checks that the page names every server's program
 and extensions.
 
 ### Things that must agree
 
-- The first ten themes in `src/theme.rs` are the Kalipso window's, from
+- The first ten themes in `src/ui/theme.rs` are the Kalipso window's, from
   [wezterm-config](https://github.com/alexcolls/wezterm-config), in its order: the window gets those
   by number and the others, gradients included, by their colors (`desktop/kalipso.lua`). The website
   shows them all.
@@ -186,7 +187,7 @@ tag like `v1.0.0-rc1` isn't offered.
 ## Website
 
 [kalipso.sh](https://kalipso.sh/) is built from `docs/` by `site/build.ts`, which also reads the
-themes from `src/theme.rs`, the coding agents from `src/claude.rs` and the version from `Cargo.toml`,
+themes from `src/ui/theme.rs`, the coding agents from `src/agents/claude.rs` and the version from `Cargo.toml`,
 and stops if it can't. Pushes to `main` that change any of them publish it to GitHub Pages, at
 [nexow-ai.github.io/kalipso](https://nexow-ai.github.io/kalipso/); pull requests only build it.
 kalipso.sh is a Cloudflare Worker serving the same files, deployed by hand with `npm run deploy`

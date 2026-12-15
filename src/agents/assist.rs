@@ -20,10 +20,10 @@ use ratatui::widgets::{Clear, Paragraph, Wrap};
 use serde_json::{Value, json};
 
 use crate::app::Event;
-use crate::changes;
-use crate::editor::{Buffer, Pos, render_line};
-use crate::modal::{beside, popup_block};
-use crate::theme;
+use crate::panes::editor::{Buffer, Pos, render_line};
+use crate::repo::changes;
+use crate::ui::modal::{beside, popup_block};
+use crate::ui::theme;
 
 /// Quick answers matter more here than deep thought.
 const EFFORT: &str = "low";
@@ -633,7 +633,7 @@ pub fn draw(frame: &mut Frame, ask: &mut Ask, anchor: Rect) -> Rect {
         },
     );
     let line = &ask.input.lines()[0];
-    let cursor = crate::editor::col_to_display(line, ask.input.cursor.col);
+    let cursor = crate::panes::editor::col_to_display(line, ask.input.cursor.col);
     let left = (cursor + 1).saturating_sub(input_area.width as usize);
     let selected = ask
         .input
@@ -646,5 +646,5 @@ pub fn draw(frame: &mut Frame, ask: &mut Ask, anchor: Rect) -> Rect {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/assist.rs"]
+#[path = "../../tests/unit/assist.rs"]
 mod tests;

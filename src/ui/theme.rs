@@ -161,10 +161,10 @@ pub fn opacity(percent: u8) -> String {
 /// Sets user variable `name` to `value`, which the Kalipso window's `kalipso.lua` watches to
 /// do what kalipso-cli asks of it. Other terminals ignore it.
 pub fn user_var(name: &str, value: &str) -> String {
-    let value = crate::ide::base64(value.as_bytes());
+    let value = crate::agents::ide::base64(value.as_bytes());
     format!("\x1b]1337;SetUserVar={name}={value}\x07")
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/theme.rs"]
+#[path = "../../tests/unit/theme.rs"]
 mod tests;

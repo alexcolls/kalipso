@@ -1,5 +1,5 @@
 /* Kalipso's site. Every color comes from the theme: --bg, --fg, --accent (the theme's cursor, or the
-   chosen accent) and the sixteen ANSI colors --c0..--c15, all from src/theme.rs. */
+   chosen accent) and the sixteen ANSI colors --c0..--c15, all from src/ui/theme.rs. */
 
 :root {
   /* kalipso-cli's muted gray, which reads on every theme, tinted toward the theme. */

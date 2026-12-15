@@ -252,5 +252,5 @@ fn command(
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/claude.rs"]
+#[path = "../../tests/unit/claude.rs"]
 mod tests;
