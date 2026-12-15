@@ -3525,6 +3525,7 @@ impl App {
             KeyCode::Char('f') if self.focus != Focus::Claude => self.search_prompt(),
             KeyCode::Char('t') => self.new_tab(),
             KeyCode::Char('w') => self.close_tab(),
+            KeyCode::Char('u') => return self.reopen_tab(),
             KeyCode::Char('o') => self.leave(Then::Switch(None)),
             KeyCode::Home => self.walk_end(true),
             KeyCode::End => self.walk_end(false),
@@ -3615,7 +3616,7 @@ impl App {
         }
     }
 
-    /// Alt+Shift+T: opens again the focused pane's tab that closed last. Returns that it took
+    /// Alt+Shift+T or Alt+U: opens again the focused pane's tab that closed last. Returns that it took
     /// the key, as the next two do.
     fn reopen_tab(&mut self) -> bool {
         let reopened = match self.focus {

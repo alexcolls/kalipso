@@ -10,7 +10,7 @@ Ctrl+Z undoes. Each open file is a tab, and Kalipso reopens them at their cursor
 | Ctrl+P | Open a file by fuzzy name, from any pane but the Terminal |
 | Alt+T | A new, untitled file. Ctrl+S asks where to save it, relative to the project |
 | Alt+W | Close the tab. With unsaved changes it asks first |
-| Alt+Shift+T | Reopen the tab closed last, at its cursor. Again for the one before |
+| Alt+Shift+T or Alt+U | Reopen the tab closed last, at its cursor. Again for the one before |
 | Alt+Shift+D | Duplicate the tab: a copy of the file beside it, `name copy.rs`, with its unsaved changes, opened in a new tab. A diff's or an untitled file's copy is a new untitled file |
 | Alt+Shift+R | Rename the tab's file, and the tab follows. An untitled file asks where to save it |
 | Alt+1…9 | The first to ninth tab (Alt+1…4 in the Kalipso window, whose Alt+5…0 switch themes) |
