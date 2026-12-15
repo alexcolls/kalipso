@@ -3173,6 +3173,7 @@ fn the_project_popover_switches_to_a_recent_project_or_where_its_shell_went() {
 
     app.switch = None;
     app.should_quit = false;
+    assert_eq!(SHELL, welcome::SHELL, "the welcome's row says the same");
     project_choose(&mut app, SHELL);
     assert!(matches!(app.modal, Some(Modal::Shell { .. })));
     type_text(&mut app, &format!("cd {}/sub\r", other.display()));
