@@ -146,7 +146,7 @@ in [Keyboard shortcuts](keys.md).
 | Ctrl+B | Hide / show the Explorer (not in the Terminal pane, where it goes to the tab's program). Going to the Explorer shows it |
 | F1 | Every command, with its keys |
 | Alt+T / Alt+W | New / close a tab in the editor or the Terminal pane, whichever has the focus. In the Terminal pane, the new tab asks which agent or shell to run; in the editor it's a new file |
-| Alt+Shift+T / Alt+Shift+D / Alt+Shift+R | Reopen the tab closed last / duplicate the focused tab / rename it, in the editor or the Terminal pane. A right-click on a tab has them too: see [Tab menus](keys.md#tab-menus) |
+| Alt+Shift+T / Alt+Shift+D / Alt+Shift+R | Reopen the tab closed last (Alt+U too) / duplicate the focused tab / rename it, in the editor or the Terminal pane. A right-click on a tab has them too: see [Tab menus](keys.md#tab-menus) |
 | Alt+PgUp / Alt+PgDn | Previous / next tab |
 | Alt+O | Open another folder: back to the welcome. With a tab open or unsaved changes, it asks first |
 | Alt+Home / Alt+End | The first tab (Files) / the last tab of the Terminal pane |
