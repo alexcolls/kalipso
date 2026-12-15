@@ -165,6 +165,7 @@ More in [Git](git.md).
 | Ctrl+K | Ask Claude, or have it edit or fix |
 | Alt+K | Mention the file and selected lines in Claude's prompt |
 | Alt+V | Markdown or SVG preview, or its code |
+| Space, ←/→ | PDF: turn the pages. Video: play/pause, back/forward 5 s |
 
 In the Ctrl+K popover:
 
