@@ -84,7 +84,7 @@ const SHOW_QUOTES: &str = "Show market quotes in the footer";
 const OPACITY: &str = "Window opacity: ";
 const OPACITIES: [u8; 5] = [40, 55, 70, 85, 100];
 // The Project popover's rows that aren't commands. Its recent projects are paths.
-const SHELL: &str = "Switch from a shell: cd, then Ctrl+O";
+const SHELL: &str = welcome::SHELL;
 const NEW_PROJECT: &str = "New project…";
 const CLONE: &str = "Clone a repository…";
 const RUN_TASK: &str = "Run a task…";

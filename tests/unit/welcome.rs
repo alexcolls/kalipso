@@ -100,7 +100,11 @@ fn keys_move_past_headings_and_tab_completes_the_folder() {
     let mut welcome = Welcome::new(home.clone(), Vec::new(), false);
     assert_eq!(welcome.rows[0], Row::Nothing);
     welcome.step(1);
+    assert_eq!(welcome.rows[welcome.list.selected().unwrap()], Row::Shell);
+    welcome.step(1);
     assert_eq!(welcome.rows[welcome.list.selected().unwrap()], Row::Link(0));
+    welcome.step(-1);
+    assert_eq!(welcome.rows[welcome.list.selected().unwrap()], Row::Shell);
     welcome.step(-1);
     assert_eq!(welcome.list.selected(), Some(0));
     welcome.step(100);
@@ -112,7 +116,7 @@ fn keys_move_past_headings_and_tab_completes_the_folder() {
     assert_eq!(welcome.rows[FOLDER_ROWS], Row::More(2));
     welcome.step(FOLDER_ROWS as isize - 1);
     welcome.step(1);
-    assert_eq!(welcome.rows[welcome.list.selected().unwrap()], Row::Link(0));
+    assert_eq!(welcome.rows[welcome.list.selected().unwrap()], Row::Shell);
 
     fs::create_dir_all(home.join("code/app")).unwrap();
     let mut welcome = Welcome::new(home.clone(), vec![(home.join("code"), "git")], false);
@@ -139,13 +143,17 @@ fn in_the_window_a_row_and_ctrl_t_open_a_terminal() {
     );
 
     let mut welcome = Welcome::new(home.clone(), projects, true);
-    assert_eq!(welcome.rows[1], Row::Terminal, "after the folders");
+    assert_eq!(
+        welcome.rows[2],
+        Row::Terminal,
+        "after the folders and the shell"
+    );
     assert_eq!(
         welcome.open(),
         Break(Some(Choice::Folder(home.join("app")))),
         "Enter still opens the first project"
     );
-    welcome.step(1);
+    welcome.step(2);
     assert_eq!(welcome.open(), Break(Some(Choice::Terminal)));
     let ctrl_t = Event::Key(event::KeyEvent::new(
         KeyCode::Char('t'),
@@ -153,4 +161,79 @@ fn in_the_window_a_row_and_ctrl_t_open_a_terminal() {
     ));
     welcome.step(-1);
     assert_eq!(welcome.handle(ctrl_t), Break(Some(Choice::Terminal)));
+}
+
+/// Types `text` into the welcome a key at a time, `\r` as Enter.
+fn type_keys(welcome: &mut Welcome, text: &str) {
+    for c in text.chars() {
+        let code = match c {
+            '\r' => KeyCode::Enter,
+            c => KeyCode::Char(c),
+        };
+        let key = event::KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(welcome.handle(Event::Key(key)), Continue(()));
+    }
+}
+
+/// Feeds the shell what it prints until `done` says so.
+fn pump(welcome: &mut Welcome, done: impl Fn(&Welcome) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done(welcome) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out on the shell"
+        );
+        welcome.on_output();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn its_shell_opens_the_folder_it_cds_to() {
+    let home = temp_dir("shell");
+    let app = home.join("code/app");
+    fs::create_dir_all(&app).unwrap();
+    let mut welcome = Welcome::new(home.clone(), Vec::new(), false);
+    assert_eq!(
+        welcome.rows[1],
+        Row::Shell,
+        "after the folders, in any terminal"
+    );
+    welcome.step(1);
+    assert_eq!(welcome.open(), Continue(()));
+    assert!(welcome.popup.is_some(), "{:?}", welcome.message);
+
+    type_keys(&mut welcome, &format!("cd {}\r", app.display()));
+    pump(&mut welcome, |welcome| {
+        (welcome.popup.as_ref()).is_some_and(|popup| popup.cwd == app)
+    });
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| welcome.draw(frame)).unwrap();
+    let screen: String = (terminal.backend().buffer().content().iter())
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(screen.contains(" Open ~/code/app ^O "), "{screen}");
+    let ctrl_o = event::KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL);
+    assert_eq!(
+        welcome.handle(Event::Key(ctrl_o)),
+        Break(Some(Choice::Folder(app.clone())))
+    );
+    let button = (welcome.popup.as_ref().unwrap().button.rect(0)).unwrap();
+    let click = event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: button.x,
+        row: button.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert_eq!(
+        welcome.handle(Event::Mouse(click)),
+        Break(Some(Choice::Folder(app)))
+    );
+
+    let esc = event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(welcome.handle(Event::Key(esc)), Continue(()));
+    assert!(welcome.popup.is_none(), "Esc closes it, back on the list");
+    assert_eq!(welcome.open(), Continue(()));
+    type_keys(&mut welcome, "exit\r");
+    pump(&mut welcome, |welcome| welcome.popup.is_none());
 }
