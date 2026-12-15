@@ -16,8 +16,8 @@ Enter  Close: the tab goes
 Alt+Shift+T  Reopen the tab closed last: the file comes back at its cursor
 ```
 
-Alt+Shift+T again opens the tab closed before it, and so on back. The menu's other rows have keys of
-their own:
+Alt+Shift+T again opens the tab closed before it, and so on back. **Alt+U** does the same, with one
+hand. The menu's other rows have keys of their own:
 
 ```keys
 Alt+Shift+D  Duplicate: a copy of the file beside it, "main copy.rs", in a new tab
