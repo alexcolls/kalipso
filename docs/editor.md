@@ -50,6 +50,7 @@ shows first.
 | Ctrl+K | Ask Claude about the file or the selection, or have it edit them ([below](#ask-claude-in-the-editor)) |
 | Alt+K | Mention the file in Claude's prompt, as `@path`, with `#L5-10` for the selected lines |
 | Alt+V | A Markdown or SVG file's preview, or its code |
+| Space, ←/→ | In a PDF, turn the pages. In a video, play or pause, and go back or forward 5 seconds |
 
 Tab indents with what the file already uses, tabs or spaces, to the next multiple of four columns.
 
@@ -79,8 +80,19 @@ PNG, JPEG, GIF, WebP, BMP and ICO files open as pictures, fitted to the pane, wi
 underneath. Terminals that can draw pictures (WezTerm, kitty, iTerm2 and those with sixel) show
 real pixels, and others show them in half-height blocks. A GIF shows its first frame.
 
-Binary files, text that isn't UTF-8, files over 64 MB and anything that isn't a regular file won't
-open.
+PDFs open a page at a time, fitted to the pane, with the page number and paper size underneath.
+←/→, PgUp/PgDn, Space and the wheel turn the pages, and Home/End go to the first and the last.
+poppler's `pdfinfo` and `pdftoppm` draw them (`apt install poppler-utils`, `brew install poppler`).
+
+Videos (MP4, MOV, MKV, WebM, AVI, MPEG, WMV, FLV) open on their first frame. Space or a click plays
+and pauses, ←/→ go back and forward 5 seconds, and Home/End go to the start and the end. A video
+plays with its sound, at up to 15 frames a second and 960 pixels wide, and pauses when another tab
+comes to the front. It needs ffmpeg: `ffprobe` and `ffmpeg` for the picture, `ffplay` for the sound
+(`apt install ffmpeg`, `brew install ffmpeg`). Without these programs, opening the file says which
+one is missing.
+
+Other binary files, text that isn't UTF-8, text and pictures over 64 MB, and anything that isn't a
+regular file won't open.
 
 ## The gutter
 

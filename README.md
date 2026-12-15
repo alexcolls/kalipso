@@ -102,6 +102,7 @@ uninstalling.
 | Alt+K | Mention the open file and its selected lines in Claude's prompt |
 | Ctrl+K | In the editor, ask Claude about the selection, or have it edit it or fix the line |
 | Alt+Z | Zoom the focused pane |
+| Alt+- | Split the Terminal pane in two, one tab above the other; Alt+↑ / Alt+↓ go between the halves |
 | Ctrl+B | Hide or show the Explorer |
 | `!` in Claude | Run a shell command |
 | Alt+O | Open another folder, or the footer's **Project** popover: a shell to `cd` into one, new, clone, run a task |
@@ -180,8 +181,8 @@ Of the agents, Claude Code goes furthest: it also connects to the editor.
 
 - Undo and redo, find, go to line, Shift selection and the clipboard, as in VS Code.
 - Highlighting for over 180 languages and file formats, from bat's grammars.
-- A Markdown preview as GitHub renders it, and SVG and image viewers. Alt+V or the Preview/Code
-  buttons switch a Markdown or SVG file to its code.
+- A Markdown preview as GitHub renders it, and SVG, image, PDF and video viewers. Alt+V or the
+  Preview/Code buttons switch a Markdown or SVG file to its code.
 - A gutter that marks lines added, changed and deleted since git's HEAD.
 - A fuzzy file finder, and project search that skips gitignored and private files.
 - [Language servers](docs/language-servers.md) for Rust, Python, TypeScript and JavaScript, Go and

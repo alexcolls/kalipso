@@ -66,6 +66,18 @@ A right-click on a tab opens its menu, with each row's keys on the right:
 | Rename | Alt+Shift+R | Names the tab, as a double click does |
 | Close | Alt+W | Closes the tab and stops its program |
 
+### Two tabs at once
+
+**Alt+-** splits the pane in two, one tab above the other: the tab you were in stays above, and a
+new tab below asks what to run, as Alt+T's does. Each program gets its half's size. The focused half
+has the cursor, and Alt+↑ / Alt+↓ or a click go to the other. A tab you pick in the row, with
+Shift+←/→, Alt+1…9 or a click, shows in the focused half, in place of the tab there. The wheel
+scrolls the half under the mouse, and a drag copies only the half it starts in.
+
+Alt+- again shows one tab again, and both stay open. Closing a tab a half shows does the same. The
+split isn't saved with the session. It's also in F1, and in the **Claude** and **Layout** popovers,
+with a ✓ while the pane is split.
+
 ### What each agent is doing
 
 A mark at the end of each tab says what its agent is doing, so you can leave one working and see
@@ -119,6 +131,8 @@ Every key goes to the tab's program except the [global keys](cli.md#global-keys)
 | Key | Action |
 |---|---|
 | Shift+←/→ | Previous / next tab in the pane |
+| Alt+- | Split the pane in two, one tab above the other, and back to one: see [Two tabs at once](#two-tabs-at-once) |
+| Alt+↑ / Alt+↓ | The half above or below, while the pane is split |
 | Alt+1…9 | The first to ninth tab (Alt+1…4 in the Kalipso window, whose Alt+5…0 switch themes) |
 | Alt+T / Alt+W | New tab / close the tab |
 | Alt+Shift+T / Alt+Shift+D / Alt+Shift+R | Reopen the tab closed last / duplicate the tab / rename it |

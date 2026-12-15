@@ -42,7 +42,8 @@ Three panes, each with tabs:
 
 The focused pane has the accent-colored border. A click focuses a pane, and dragging the border
 between two panes resizes them. Alt+←/→ walk through every tab of every pane in a row, and
-Alt+1…9 go to a tab of the focused pane. Kalipso remembers the sizes.
+Alt+1…9 go to a tab of the focused pane. Kalipso remembers the sizes. **Alt+-** splits the
+Terminal pane in two, one tab above the other: see [Two tabs at once](agents.md#two-tabs-at-once).
 
 Drag an editor or Terminal tab onto another to put it there. A double click on an editor tab
 renames its file, and on a Terminal tab names the tab, in place of its program's title (empty
@@ -75,7 +76,8 @@ marks the current one. A row that runs a command shows its keys at the end, as a
 - **Skills**: the skills of each coding agent you have, to type into its tab or turn on and off.
   See [Skills](agents.md#skills).
 - **Git**: commit, compare branches, open a pull request, review, cherry-pick. See [Git](git.md).
-- **Layout**: go to a pane, zoom, hide or show the Explorer and Terminal panes (a ✓ on those shown),
+- **Layout**: go to a pane, zoom, split the Terminal pane in two, hide or show the Explorer and
+  Terminal panes (a ✓ on those shown),
   and a layout: default (which also brings back hidden panes and ends a zoom), wide editor, wide
   terminal, or editor and terminal half each. In the Kalipso window, also full screen and back
   (Alt+Enter), its splits (a terminal above, below or on either side) and its opacity, from 40% to

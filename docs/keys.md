@@ -165,6 +165,7 @@ More in [Git](git.md).
 | Ctrl+K | Ask Claude, or have it edit or fix |
 | Alt+K | Mention the file and selected lines in Claude's prompt |
 | Alt+V | Markdown or SVG preview, or its code |
+| Space, ←/→ | PDF: turn the pages. Video: play/pause, back/forward 5 s |
 
 In the Ctrl+K popover:
 
@@ -184,6 +185,8 @@ accepted with Ctrl+S and rejected with Alt+W. More in [Editor](editor.md).
 |---|---|
 | Alt+T | New tab: then 1 terminal, 2 Claude Code, 3 Codex, 4 Antigravity CLI, 5 OpenCode, 6 Copilot CLI, 7 Aider, 8 Qwen Code, 9 Cursor CLI, a Amp, b Crush, c Goose, d Droid |
 | Shift+← / Shift+→ | Previous / next tab |
+| Alt+- | Split the pane in two, one tab above the other: a new tab below asks what to run. Again, back to one tab, and both stay open |
+| Alt+↑ / Alt+↓ | The half above or below, while the pane is split |
 | Alt+S | Scroll mode: ↑/↓, PgUp/PgDn, Home/End. Esc or `q` leaves |
 | Shift+Enter | New line in the prompt, where the terminal tells it from Enter. Elsewhere Ctrl+J |
 | Ctrl+Backspace / Ctrl+Delete | Delete a word back / forward: sent as Ctrl+W and Alt+D, which Claude Code and the shells take |
@@ -202,7 +205,7 @@ splits and full screen in the **Layout** popover.
 | Key | Action |
 |---|---|
 | Alt+Shift+↑ / Alt+Shift+↓ / Alt+Shift+← / Alt+Shift+→ | Split: a terminal above, below, left or right of Kalipso |
-| Alt+↑ / Alt+↓ | The split above or below. Alt+←/→ walk on into the splits beside Kalipso |
+| Alt+↑ / Alt+↓ | The split above or below, once past the halves of a split Terminal pane. Alt+←/→ walk on into the splits beside Kalipso |
 | Ctrl+Shift+T | A new project tab, on the welcome |
 | Ctrl+Shift+R | Reopen the project tab closed last, with its project or in its folder |
 | Ctrl+Shift+D | Duplicate the project tab: the same project again, starting afresh, or a shell in the same folder |

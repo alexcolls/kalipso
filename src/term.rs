@@ -729,6 +729,14 @@ impl Tab {
         }
     }
 
+    /// The number it was opened with, which stays as it moves.
+    fn number(&self) -> u64 {
+        match self {
+            Tab::Menu { number, .. } => *number,
+            Tab::Run(term) => term.number,
+        }
+    }
+
     #[cfg(test)]
     pub fn term(&mut self) -> &mut Term {
         match self {
@@ -749,6 +757,14 @@ pub struct Running {
     /// A Claude tab's conversation id.
     pub session: Option<String>,
     pub active: bool,
+}
+
+/// The pane split in two, one tab above the other: the tab each half shows, by number, and the
+/// half the active tab is in, 0 above and 1 below.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Split {
+    tabs: [u64; 2],
+    focus: usize,
 }
 
 pub struct Terminals {
@@ -779,6 +795,9 @@ pub struct Terminals {
     /// The tabs that closed, the last last, for Alt+Shift+T: each as a session saves it, and a
     /// terminal's folder when it could still be read.
     closed: Vec<(Saved, Option<PathBuf>)>,
+    /// The pane split in two, while it is, and where each half was drawn, for the mouse.
+    split: Option<Split>,
+    halves: Option<[Rect; 2]>,
 }
 
 impl Terminals {
@@ -802,6 +821,8 @@ impl Terminals {
             model: crate::claude::DEFAULT.0.to_owned(),
             effort: crate::claude::DEFAULT.1.to_owned(),
             closed: Vec::new(),
+            split: None,
+            halves: None,
         }
     }
 
@@ -845,6 +866,7 @@ impl Terminals {
         self.tabs.push(Tab::Run(Box::new(term)));
         self.active = self.tabs.len() - 1;
         self.scroll_mode = false;
+        self.follow();
     }
 
     /// Alt+T: opens a tab that asks what to run in it.
@@ -856,6 +878,86 @@ impl Terminals {
         self.next_number += 1;
         self.active = self.tabs.len() - 1;
         self.scroll_mode = false;
+        self.follow();
+    }
+
+    /// Alt+-: splits the pane in two, the active tab above and a new one below that asks what
+    /// to run, as Alt+T's does. Again, the pane shows one tab again, and both stay open.
+    pub fn toggle_split(&mut self) {
+        if self.split.take().is_some() {
+            return;
+        }
+        let above = self.tabs.get(self.active).map(Tab::number);
+        self.new_menu();
+        if let Some(above) = above {
+            let below = self.tabs[self.active].number();
+            self.split = Some(Split {
+                tabs: [above, below],
+                focus: 1,
+            });
+        }
+    }
+
+    /// The split as it stands with the tabs now: the active tab in one of its halves, and a tab
+    /// picked that neither shows in the focused half, in place of the one there. None once a
+    /// tab it showed has closed, which makes the pane whole again.
+    fn arranged(&self) -> Option<Split> {
+        let mut split = self.split?;
+        let open = |number: &u64| self.tabs.iter().any(|tab| tab.number() == *number);
+        if !split.tabs.iter().all(open) {
+            return None;
+        }
+        let active = self.tabs.get(self.active)?.number();
+        match split.tabs.iter().position(|&number| number == active) {
+            Some(half) => split.focus = half,
+            None => split.tabs[split.focus] = active,
+        }
+        Some(split)
+    }
+
+    fn follow(&mut self) {
+        // A tab a half showed has closed: the other half's tab fills the pane, with the focus.
+        if let Some(split) = self.split
+            && let [Some(index), None] | [None, Some(index)] =
+                split.tabs.map(|number| self.index_of(number))
+        {
+            self.active = index;
+        }
+        self.split = self.arranged();
+    }
+
+    /// The half the active tab is in, `above` or `below`, while the pane is split.
+    pub fn half(&self) -> Option<&'static str> {
+        self.arranged().map(|split| ["above", "below"][split.focus])
+    }
+
+    /// Alt+↑ / Alt+↓: the tab in the half above or below, while the pane is split.
+    pub fn climb(&mut self, up: bool) {
+        self.follow();
+        if let Some(split) = self.split {
+            self.show(split.tabs[usize::from(!up)]);
+        }
+    }
+
+    fn index_of(&self, number: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.number() == number)
+    }
+
+    /// The tab under `column`, `row`: the one in the half there while split, or else the active
+    /// one.
+    fn under(&self, column: u16, row: u16) -> usize {
+        let half = (self.split.zip(self.halves)).and_then(|(split, halves)| {
+            let at = (halves.iter()).position(|half| half.contains((column, row).into()))?;
+            self.index_of(split.tabs[at])
+        });
+        half.unwrap_or(self.active)
+    }
+
+    /// Where the half under `column`, `row` was drawn, while the pane is split, for a drag that
+    /// starts there to copy only that tab's text.
+    pub fn half_at(&self, column: u16, row: u16) -> Option<Rect> {
+        self.split?;
+        (self.halves?.into_iter()).find(|half| half.contains((column, row).into()))
     }
 
     /// Starts `kind` in tab `number`. A Claude tab gets `saved`'s conversation, or else one of
@@ -959,10 +1061,10 @@ impl Terminals {
 
     /// Makes tab `number` the active one.
     pub fn show(&mut self, number: u64) {
-        let running = |tab: &Tab| matches!(tab, Tab::Run(term) if term.number == number);
-        if let Some(index) = self.tabs.iter().position(running) {
+        if let Some(index) = self.index_of(number) {
             self.active = index;
             self.scroll_mode = false;
+            self.follow();
         }
     }
 
@@ -1014,6 +1116,7 @@ impl Terminals {
             }
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
             self.scroll_mode = false;
+            self.follow();
         }
     }
 
@@ -1067,6 +1170,7 @@ impl Terminals {
             let count = self.tabs.len() as isize;
             self.active = (self.active as isize + delta).rem_euclid(count) as usize;
             self.scroll_mode = false;
+            self.follow();
         }
     }
 
@@ -1094,15 +1198,18 @@ impl Terminals {
             }
             self.active = self.active.min(self.tabs.len().saturating_sub(1));
             self.scroll_mode = false;
+            self.follow();
         }
     }
 
-    /// Shift+←/→ switch tabs. Every other key goes to the active tab, or picks in its menu.
+    /// Shift+←/→ switch tabs and Alt+- splits the pane. Every other key goes to the active tab,
+    /// or picks in its menu.
     /// Returns why the picked program couldn't start.
     pub fn on_key(&mut self, key: KeyEvent) -> Result<(), String> {
         match (key.modifiers, key.code) {
             (KeyModifiers::SHIFT, KeyCode::Left) => self.cycle(-1),
             (KeyModifiers::SHIFT, KeyCode::Right) => self.cycle(1),
+            (KeyModifiers::ALT, KeyCode::Char('-')) => self.toggle_split(),
             _ => match self.tabs.get_mut(self.active) {
                 Some(Tab::Run(term)) => term.on_key(key, &mut self.scroll_mode),
                 Some(Tab::Menu { selected, .. }) => {
@@ -1130,9 +1237,9 @@ impl Terminals {
         Ok(())
     }
 
-    /// The URL at `column`, `row` of the window in the open tab, if there's one.
+    /// The URL at `column`, `row` of the window in the tab shown there, if there's one.
     pub fn url_at(&self, column: u16, row: u16) -> Option<String> {
-        match self.tabs.get(self.active)? {
+        match self.tabs.get(self.under(column, row))? {
             Tab::Run(term) => term.url_at(column, row),
             Tab::Menu { .. } => None,
         }
@@ -1167,6 +1274,7 @@ impl Terminals {
                         let moved = self.tabs.remove(from);
                         self.tabs.insert(to, moved);
                         self.active = to;
+                        self.follow();
                         self.clicks = Clicks::default(); // It knows its tab by place.
                     }
                     return Ok(None);
@@ -1178,11 +1286,19 @@ impl Terminals {
             if let Some(index) = tab {
                 self.active = index;
                 self.scroll_mode = false;
+                self.follow();
                 self.dragging = Some(index);
                 return Ok(match &self.tabs[index] {
                     Tab::Run(term) if self.clicks.double(index) => Some(term.number),
                     _ => None,
                 });
+            }
+            // A click in the other half goes to its tab.
+            let under = self.under(mouse.column, mouse.row);
+            if under != self.active {
+                self.active = under;
+                self.scroll_mode = false;
+                self.follow();
             }
             if matches!(self.tabs.get(self.active), Some(Tab::Menu { .. }))
                 && let Some(choice) = self.choices.at(mouse.column, mouse.row)
@@ -1195,7 +1311,8 @@ impl Terminals {
                 return Ok(None);
             }
         }
-        if let Some(Tab::Run(term)) = self.tabs.get_mut(self.active) {
+        let under = self.under(mouse.column, mouse.row);
+        if let Some(Tab::Run(term)) = self.tabs.get_mut(under) {
             match mouse.kind {
                 MouseEventKind::ScrollUp => term.wheel(true, mouse.column, mouse.row),
                 MouseEventKind::ScrollDown => term.wheel(false, mouse.column, mouse.row),
@@ -1273,11 +1390,59 @@ impl Terminals {
         self.hits = hits;
         frame.render_widget(Paragraph::new(tabs), Rect { height: 1, ..area });
 
-        match &mut self.tabs[self.active] {
-            Tab::Run(term) => term.draw(frame, body, focused, self.scroll_mode),
-            Tab::Menu { selected, .. } => self.choices = draw_menu(frame, body, *selected),
+        self.choices = TabHits::default();
+        self.follow();
+        // Too short to split, it shows the active tab alone.
+        self.halves = self.split.filter(|_| body.height >= 3).map(|split| {
+            let above = (body.height - 1) / 2;
+            let top = Rect {
+                height: above,
+                ..body
+            };
+            let rule = Rect {
+                y: body.y + above,
+                height: 1,
+                ..body
+            };
+            let bottom = Rect {
+                y: rule.y + 1,
+                height: body.height - above - 1,
+                ..body
+            };
+            let halves = [top, bottom];
+            self.last_size = (halves[split.focus].height, body.width);
+            let color = if focused {
+                crate::theme::accent()
+            } else {
+                Color::DarkGray
+            };
+            let line = "─".repeat(body.width as usize);
+            frame.render_widget(Paragraph::new(line).style(Style::new().fg(color)), rule);
+            halves
+        });
+        match (self.split, self.halves) {
+            (Some(split), Some(halves)) => {
+                for (half, area) in halves.into_iter().enumerate() {
+                    if let Some(index) = self.index_of(split.tabs[half]) {
+                        self.draw_tab(frame, index, area, focused && half == split.focus);
+                    }
+                }
+            }
+            _ => self.draw_tab(frame, self.active, body, focused),
         }
         error
+    }
+
+    /// Draws tab `index` into `area`: its program, or its menu.
+    fn draw_tab(&mut self, frame: &mut Frame, index: usize, area: Rect, focused: bool) {
+        let scroll_mode = self.scroll_mode && index == self.active;
+        match &mut self.tabs[index] {
+            Tab::Run(term) => term.draw(frame, area, focused, scroll_mode),
+            // Each half's menu, for a click in it, which goes to its tab first.
+            Tab::Menu { selected, .. } => {
+                (self.choices.0).extend(draw_menu(frame, area, *selected).0);
+            }
+        }
     }
 }
 
