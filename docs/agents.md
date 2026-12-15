@@ -154,8 +154,9 @@ themselves. Dragging selects text and copies it when you let go, and Ctrl+C copi
 highlighted rather than interrupt the program; Claude Code's `/copy` copies its whole last reply. A click on a link opens it in your browser. Hold Shift for your terminal's own
 selection, which runs across all panes.
 
-**Dropping files** from your file manager on the pane @-mentions them to an agent, as Alt+K does
-from the Explorer, or types their paths at a terminal's prompt, relative to its folder.
+**Dropping files** from your file manager on the window while this pane has the focus @-mentions
+them to an agent, as Alt+K does from the Explorer, or types their paths at a terminal's prompt,
+relative to its folder.
 
 ## Models
 

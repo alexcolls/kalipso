@@ -3732,7 +3732,7 @@ fn a_paste_is_dropped_files_only_when_it_names_nothing_but_files_that_exist() {
 }
 
 #[test]
-fn files_dropped_on_the_window_go_to_the_pane_the_mouse_moves_over() {
+fn files_dropped_on_the_window_go_to_the_focused_pane() {
     let (mut app, dir) = app_in("drop");
     fs::create_dir(dir.join("src")).unwrap();
     let outside = crate::test_support::dir("app-drop-outside");
@@ -3741,32 +3741,20 @@ fn files_dropped_on_the_window_go_to_the_pane_the_mouse_moves_over() {
     let pasted = file.display().to_string().replace(' ', "\\ ");
     let paste = |app: &mut App| app.handle(Event::Input(TermEvent::Paste(pasted.clone())));
     app.files.refresh();
-    screen_text(&mut app);
-    let editor = app.areas.get(Focus::Editor);
 
     app.set_focus(Focus::Editor);
     paste(&mut app);
-    assert!(app.dropped.is_empty(), "the keyboard pastes text");
+    assert!(app.editor.docs.is_empty(), "the keyboard pastes text");
 
     app.handle(Event::Input(TermEvent::FocusLost));
     paste(&mut app);
-    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-    assert!(app.dropped.is_empty() && app.editor.docs.is_empty());
-
-    paste(&mut app);
-    mouse(
-        &mut app,
-        MouseEventKind::Moved,
-        (editor.x + 5, editor.y + 5),
-    );
     assert_eq!(
         app.editor.docs[app.editor.active].path.as_deref(),
         Some(file.as_path())
     );
 
+    app.set_focus(Focus::Files);
     paste(&mut app);
-    let over_src = find_on_screen(&mut app, "src");
-    mouse(&mut app, MouseEventKind::Moved, over_src);
     let Some(Modal::Confirm { title, .. }) = &app.modal else {
         panic!("a move into the project wasn't asked");
     };
