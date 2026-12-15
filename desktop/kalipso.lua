@@ -28,6 +28,8 @@ config.enable_kitty_keyboard = true
 --                    else of the tab in front: `activate`, `move <pane> <place>`, `reopen`,
 --                    `duplicate`, `rename` and `close`.
 --   KALIPSO_EDGE     `first` or `last` when Alt+← or Alt+→ would walk out of its tabs.
+--   KALIPSO_SPLIT    `above` or `below`, the half of its split Terminal pane that has the focus,
+--                    where Alt+↓ or Alt+↑ goes to the other half rather than out of Kalipso.
 --   KALIPSO_ROOT     its project's folder, and KALIPSO_UNSAVED `1` while it has unsaved files,
 --                    for the tabs the windows keep, see `remember`.
 --   KALIPSO_TABS     `1` while it draws the window's tabs on its top row, from what `remember`
@@ -426,7 +428,8 @@ wezterm.on('user-var-changed', function(window, pane, name, value)
 end)
 
 -- Alt+arrows walk kalipso-cli's tabs and on into the panes beside it, as if theirs were more
--- tabs: across with ← and →, and up and down with ↑ and ↓, which kalipso-cli has no use for.
+-- tabs: across with ← and →, and up and down with ↑ and ↓, which kalipso-cli only takes between
+-- the halves of its split Terminal pane.
 local function is_kalipso(pane)
   return pane:get_user_vars().KALIPSO == '1' and pane:is_alt_screen_active()
 end
@@ -451,12 +454,23 @@ local function walk(side)
     end
   end)
 end
+-- To the other half of kalipso-cli's split Terminal pane, from the half on the other side, and
+-- else to the split above or below.
+local function climb(side)
+  local from = side == 'Up' and 'below' or 'above'
+  return wezterm.action_callback(function(window, pane)
+    if is_kalipso(pane) and pane:get_user_vars().KALIPSO_SPLIT == from then
+      return window:perform_action(act.SendKey { key = side .. 'Arrow', mods = 'ALT' }, pane)
+    end
+    window:perform_action(act.ActivatePaneDirection(side), pane)
+  end)
+end
 for _, key in ipairs(config.keys) do
   local side = key.mods == 'ALT' and key.key:match '^(%a+)Arrow$'
   if side == 'Left' or side == 'Right' then
     key.action = walk(side)
   elseif side then
-    key.action = act.ActivatePaneDirection(side)
+    key.action = climb(side)
   elseif key.mods == 'ALT' and key.key == 'r' then
     key.action = rename
   end
