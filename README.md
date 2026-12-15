@@ -254,6 +254,8 @@ Browse it at **<https://kalipso.sh/>**, or read the Markdown in [`docs/`](docs/)
   once an hour, and installs one only when you say yes, with the installer from this repository's
   `main` branch. That installer checks each release archive against its published SHA-256.
 
+Found a vulnerability? Please report it privately, as [SECURITY.md](SECURITY.md) explains.
+
 ## Built with
 
 <table>
@@ -286,7 +288,10 @@ tests/run.sh                             # unit, integration, e2e (tmux) and ins
 ```
 
 None of the tests starts a real Claude session. CI also runs `cargo fmt --check` and
-`cargo clippy`. See [Development](docs/development.md) for the code layout and releases.
+`cargo clippy`. See [CONTRIBUTING.md](CONTRIBUTING.md) for pull requests and commit messages, and
+[Development](docs/development.md) for the code layout and releases. Everyone taking part follows the
+[Code of Conduct](CODE_OF_CONDUCT.md). What changed in each release is in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

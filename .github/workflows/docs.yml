@@ -1,11 +1,13 @@
 name: Docs
 
 # The website is built from docs/ by site/build.ts, which also reads the themes, the coding agents, the
-# footer's popovers and the version from the Rust code, so changes to those rebuild it too.
+# footer's popovers and the version from the Rust code, so changes to those rebuild it too. The
+# Release workflow starts it after a release, as its version bump is pushed with the workflow's token.
 on:
   push:
     branches: [main]
     paths: [docs/**, site/**, src/theme.rs, src/claude.rs, src/commands.rs, src/app.rs, src/skills.rs, Cargo.toml, .github/workflows/docs.yml]
+  workflow_dispatch:
   pull_request:
     paths: [docs/**, site/**, src/theme.rs, src/claude.rs, src/commands.rs, src/app.rs, src/skills.rs, Cargo.toml, .github/workflows/docs.yml]
 
@@ -33,13 +35,13 @@ jobs:
           npm ci
           npm run check
           npm run build
-      - if: github.event_name == 'push'
+      - if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
         with:
           path: site/dist
 
   deploy:
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
     permissions:
