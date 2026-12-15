@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.41.0](https://github.com/nexow-ai/kalipso/compare/v0.40.1...v0.41.0) (2026-12-15)
+
+### Features
+
+* **tabs:** Alt+U reopens the tab closed last ([0145946](https://github.com/nexow-ai/kalipso/commit/014594612fa66727e10653ae33f9091df471447e))
+
 ## [0.40.1](https://github.com/nexow-ai/kalipso/compare/v0.40.0...v0.40.1) (2026-12-15)
 
 ### Bug Fixes

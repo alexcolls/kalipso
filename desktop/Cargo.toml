@@ -1,6 +1,6 @@
 [package]
 name = "kalipso"
-version = "0.40.1"
+version = "0.41.0"
 edition = "2024"
 rust-version = "1.89"
 description = "The Kalipso program: WezTerm with Kalipso's configuration, themes and font, running kalipso-cli"

@@ -966,11 +966,11 @@ dependencies = [
 
 [[package]]
 name = "kalipso"
-version = "0.40.1"
+version = "0.41.0"
 
 [[package]]
 name = "kalipso-cli"
-version = "0.40.1"
+version = "0.41.0"
 dependencies = [
  "crossterm",
  "ignore",
