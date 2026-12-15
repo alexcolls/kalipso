@@ -413,12 +413,10 @@ function tutorialsIndex(tutorials: Page[]): [string, Page['outline']] {
   });
   const html = `<h1 id="tutorials">Tutorials</h1>
 <p>Short, hands-on walks through Kalipso${total ? `, ${Math.round(total / 60)} minutes of video in all` : ''}. Each video is the real window, with every key it presses captioned under it, and each of its chapters is a section of the text: watch one, then do it in a project of your own.</p>
-${tour ? player('tour', '../', tour, 'Kalipso in a minute') : ''}${heading('start-here', 'Start here')}<ol class="tuts">${cards.join('')}</ol>
-${heading('how-the-videos-are-made', 'How the videos are made')}<p>Each video is recorded from the real Kalipso window, on a hidden screen, by <a href="${GITHUB}/blob/main/site/record.ts">site/record.ts</a>: it opens a small demo project and presses the keys in <a href="${GITHUB}/blob/main/site/scenes.ts">site/scenes.ts</a>. Claude Code is the real one too, but its replies are scripted, so each take stays short and the same. When Kalipso changes, the videos are recorded again.</p>`;
+${tour ? player('tour', '../', tour, 'Kalipso in a minute') : ''}${heading('start-here', 'Start here')}<ol class="tuts">${cards.join('')}</ol>`;
   const outline = [
     { level: 1, id: 'tutorials', head: 'Tutorials' },
     { level: 2, id: 'start-here', head: 'Start here' },
-    { level: 2, id: 'how-the-videos-are-made', head: 'How the videos are made' },
   ];
   return [html, outline];
 }
