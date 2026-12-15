@@ -23,6 +23,7 @@ click its **Install** button, and it runs there.
 ```keys
 Shift+←, Shift+→  Previous or next tab in the Terminal pane
 Alt+W  Close the focused tab
+Alt+U  Bring it back: a Claude tab resumes its conversation
 Alt+S  Scroll mode, to read back. Esc or q leaves it
 ```
 

@@ -98,7 +98,7 @@ uninstalling.
 | Alt+F | Search the project's text |
 | F1 | Every command, with its keys |
 | Alt+T / Alt+W | New tab / close it. In the Terminal pane, the new tab asks which agent or shell to run |
-| Right-click a tab | Its menu: new, reopen the tab closed last (Alt+Shift+T), duplicate (Alt+Shift+D), rename (Alt+Shift+R), close. Project tabs too |
+| Right-click a tab | Its menu: new, reopen the tab closed last (Alt+Shift+T or Alt+U), duplicate (Alt+Shift+D), rename (Alt+Shift+R), close. Project tabs too |
 | Alt+K | Mention the open file and its selected lines in Claude's prompt |
 | Ctrl+K | In the editor, ask Claude about the selection, or have it edit it or fix the line |
 | Alt+Z | Zoom the focused pane |
