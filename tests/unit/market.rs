@@ -66,6 +66,8 @@ fn prices_group_thousands_and_changes_point_their_way() {
     assert_eq!(text(0.6579, 4), "0.6579");
     assert_eq!(text(161.0, 0), "161");
     assert_eq!(text(-1234.5, 1), "-1,234.5");
+    assert_eq!(text(-0.001, 2), "0.00", "no -0.00");
+    assert_eq!(text(-0.4, 0), "0", "no -0");
 
     let change = |change| quote("BTC", 1.0, change).change_text();
     assert_eq!(change(3.9512), "▲3.95%");

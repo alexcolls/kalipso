@@ -106,7 +106,9 @@ impl Quote {
             }
             grouped.push(digit);
         }
-        let sign = if price < 0.0 { "-" } else { "" };
+        // A price that rounds to zero has no sign: not `-0.00`.
+        let negative = price < 0.0 && whole.chars().chain(fraction.chars()).any(|d| d != '0');
+        let sign = if negative { "-" } else { "" };
         match fraction {
             "" => format!("{sign}{grouped}"),
             _ => format!("{sign}{grouped}.{fraction}"),
