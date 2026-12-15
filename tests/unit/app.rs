@@ -3509,6 +3509,14 @@ fn a_right_click_on_an_editor_tab_opens_its_menu_and_its_keys_reopen_duplicate_a
     assert_eq!((cursor.line, cursor.col), (1, 2), "back where it was");
     press(&mut app, KeyCode::Char('T'), ALT_SHIFT);
     assert_eq!(app.message.as_deref(), Some("No closed tab to reopen"));
+    press(&mut app, KeyCode::Char('w'), KeyModifiers::ALT);
+    assert_eq!(paths(&app), [dir.join("b.txt")]);
+    press(&mut app, KeyCode::Char('u'), KeyModifiers::ALT);
+    assert_eq!(
+        paths(&app),
+        [dir.join("b.txt"), dir.join("a.txt")],
+        "Alt+U too"
+    );
 
     // A copy beside it, with what isn't saved yet.
     type_text(&mut app, "x");
