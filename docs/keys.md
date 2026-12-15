@@ -194,8 +194,8 @@ accepted with Ctrl+S and rejected with Alt+W. More in [Editor](editor.md).
 
 Every other key goes to the tab's program. More in [Coding agents](agents.md).
 
-In the shell that the **Project** popover's "Switch from a shell" opens, `cd` anywhere, then
-**Ctrl+O** reopens Kalipso in that folder. See [The footer](cli.md#the-footer).
+In the shell that "Switch from a shell" opens, in the **Project** popover or the welcome, `cd`
+anywhere, then **Ctrl+O** reopens Kalipso in that folder. See [The footer](cli.md#the-footer).
 
 ## The Kalipso window
 

@@ -1,5 +1,6 @@
 //! Starting with no folder from home, as the app's icon does: the welcome, or the project worked
-//! in last. And Alt+O, back to the welcome, or the Project popover's shell, to another folder.
+//! in last. And Alt+O, back to the welcome, or the Project popover's shell, to another folder. And
+//! the welcome's own shell, to a folder.
 
 use std::fs;
 
@@ -11,6 +12,7 @@ const ESC: &str = "\x1b";
 const ALT_O: &str = "\x1bo";
 const F1: &str = "\x1bOP";
 const CTRL_O: &str = "\x0f";
+const DOWN: &str = "\x1b[B";
 
 #[test]
 fn from_home_with_no_project_yet_the_welcome_opens_a_typed_folder() {
@@ -99,6 +101,23 @@ fn the_project_shell_reopens_kalipso_in_the_folder_it_went_to() {
     kalipso.keys(CTRL_O);
     kalipso.wait_for("Terminal will be closed. Open");
     kalipso.keys("y");
+    kalipso.wait_for("notes.md");
+}
+
+#[test]
+fn the_welcome_shell_opens_the_folder_it_went_to() {
+    let sandbox = Sandbox::new("welcome-shell");
+    fs::write(sandbox.project.join("notes.md"), "").unwrap();
+    let kalipso = sandbox.start_in(&sandbox.home, None, &[]);
+    kalipso.wait_for("No projects yet");
+    kalipso.keys(DOWN);
+    kalipso.keys("\r");
+    kalipso.wait_for("Ctrl+O opens it as the project");
+    kalipso.wait_for("Open ~ ^O"); // In the home folder, where the window starts a new tab.
+    kalipso.keys(&format!("cd {}\r", sandbox.project.display()));
+    kalipso.wait_for("/project ^O");
+    kalipso.keys(CTRL_O);
+    kalipso.wait_for("1 Explorer");
     kalipso.wait_for("notes.md");
 }
 
