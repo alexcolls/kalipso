@@ -983,6 +983,7 @@ dependencies = [
  "regex",
  "resvg",
  "serde_json",
+ "shlex",
  "syntect",
  "sysinfo",
  "trash",
