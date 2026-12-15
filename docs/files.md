@@ -44,6 +44,10 @@ text selection, so Shift+↑/↓ is the dependable way to pick a range.
 **Drag** rows onto a folder to move them there; Kalipso asks first. Moving the mouse along the
 tree's top or bottom edge while dragging scrolls it.
 
+**Drop** files from your file manager onto the tree to move them into the folder under the mouse;
+Kalipso asks first. Your terminal doesn't say where a drop landed, so Kalipso places it when the
+mouse next moves; Esc cancels.
+
 ## Where new files go
 
 New files, folders and pastes go into the selected folder, or the selected file's folder. To put

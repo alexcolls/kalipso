@@ -953,6 +953,32 @@ impl Terminals {
         half.unwrap_or(self.active)
     }
 
+    /// Makes the tab under `column`, `row` the active one: the other half's, while split.
+    pub fn activate_at(&mut self, column: u16, row: u16) {
+        let under = self.under(column, row);
+        if under != self.active {
+            self.active = under;
+            self.scroll_mode = false;
+            self.follow();
+        }
+    }
+
+    /// What the active tab runs, if it's a program and not the menu.
+    pub fn active_kind(&self) -> Option<Kind> {
+        match self.tabs.get(self.active)? {
+            Tab::Run(term) => Some(term.kind),
+            Tab::Menu { .. } => None,
+        }
+    }
+
+    /// The folder the active tab's program works in.
+    pub fn active_cwd(&self) -> Option<PathBuf> {
+        match self.tabs.get(self.active)? {
+            Tab::Run(term) => term.cwd(),
+            Tab::Menu { .. } => None,
+        }
+    }
+
     /// Where the half under `column`, `row` was drawn, while the pane is split, for a drag that
     /// starts there to copy only that tab's text.
     pub fn half_at(&self, column: u16, row: u16) -> Option<Rect> {
@@ -1294,12 +1320,7 @@ impl Terminals {
                 });
             }
             // A click in the other half goes to its tab.
-            let under = self.under(mouse.column, mouse.row);
-            if under != self.active {
-                self.active = under;
-                self.scroll_mode = false;
-                self.follow();
-            }
+            self.activate_at(mouse.column, mouse.row);
             if matches!(self.tabs.get(self.active), Some(Tab::Menu { .. }))
                 && let Some(choice) = self.choices.at(mouse.column, mouse.row)
             {

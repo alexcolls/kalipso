@@ -55,7 +55,8 @@ shows first.
 Tab indents with what the file already uses, tabs or spaces, to the next multiple of four columns.
 
 The mouse works as you'd expect: click to place the cursor, double-click to select a word, drag
-to select, and scroll with the wheel.
+to select, and scroll with the wheel. Files dropped on the editor from your file manager open in
+tabs where they are, without moving.
 
 ## Clipboard
 

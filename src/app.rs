@@ -380,6 +380,16 @@ fn mention(path: &str, selection: Option<(editor::Pos, editor::Pos)>) -> String 
     }
 }
 
+/// The files a paste names, when it names nothing else: how a terminal hands over files dropped
+/// on it, as absolute paths quoted for a shell.
+fn dropped_files(text: &str) -> Option<Vec<PathBuf>> {
+    let paths: Vec<PathBuf> = (shlex::split(text.trim())?.into_iter())
+        .map(PathBuf::from)
+        .collect();
+    let all = paths.iter().all(|path| path.is_absolute() && path.exists());
+    (all && !paths.is_empty()).then_some(paths)
+}
+
 /// A tool result holding `value` as JSON text, as Claude expects.
 fn json_text(value: Value) -> Value {
     ide::texts(&[&value.to_string()])
@@ -531,6 +541,10 @@ pub struct App {
     update_seen: Option<(String, SystemTime)>,
     /// Seconds since the last input.
     idle: u32,
+    /// Whether the window has the keyboard, as far as the terminal says.
+    window_focused: bool,
+    /// Files dropped on the window, waiting for the mouse to show which pane they're for.
+    dropped: Vec<PathBuf>,
     /// Escape sequences for the terminal itself, such as a theme's colors, to write before the
     /// next frame.
     pub to_terminal: String,
@@ -685,6 +699,8 @@ impl App {
             update: None,
             update_seen: None,
             idle: 0,
+            window_focused: true,
+            dropped: Vec::new(),
             to_terminal: String::new(),
             themed: false,
             upstream: None,
@@ -1875,9 +1891,9 @@ impl App {
         self.type_in_claude(&mention);
     }
 
-    /// Types @-mentions of the Files tab's selection into Claude's prompt. Folders end in /.
-    fn mention_files(&mut self) {
-        let mentions: Vec<String> = (self.files.targets().iter())
+    /// Types @-mentions of `paths` into Claude's prompt. Folders end in /.
+    fn mention_files(&mut self, paths: &[PathBuf]) {
+        let mentions: Vec<String> = (paths.iter())
             .map(|path| {
                 let mut shown = self.display_path(path);
                 if path.is_dir() {
@@ -3154,7 +3170,26 @@ impl App {
 
     pub fn handle(&mut self, event: Event) {
         let input = matches!(event, Event::Input(_));
+        if !self.dropped.is_empty() {
+            match &event {
+                Event::Input(TermEvent::Mouse(mouse)) => {
+                    let dropped = std::mem::take(&mut self.dropped);
+                    return self.place_drop(dropped, Some((mouse.column, mouse.row)));
+                }
+                Event::Input(TermEvent::Key(key)) if key.kind != KeyEventKind::Release => {
+                    let dropped = std::mem::take(&mut self.dropped);
+                    self.needs_draw = true;
+                    return match key.code {
+                        KeyCode::Esc => self.message = Some("Drop cancelled".to_owned()),
+                        _ => self.place_drop(dropped, None),
+                    };
+                }
+                _ => {}
+            }
+        }
         match event {
+            Event::Input(TermEvent::FocusGained) => self.window_focused = true,
+            Event::Input(TermEvent::FocusLost) => self.window_focused = false,
             Event::Input(TermEvent::Key(key)) if key.kind != KeyEventKind::Release => {
                 self.press(key)
             }
@@ -3515,7 +3550,7 @@ impl App {
             KeyCode::End => self.walk_end(false),
             KeyCode::Char('k') if self.focus == Focus::Editor => self.mention_in_claude(),
             KeyCode::Char('k') if self.focus == Focus::Files && self.left == 0 => {
-                self.mention_files()
+                self.mention_files(&self.files.targets())
             }
             KeyCode::PageUp => self.cycle_tab(-1),
             KeyCode::PageDown => self.cycle_tab(1),
@@ -4535,6 +4570,18 @@ impl App {
 
     fn on_paste(&mut self, text: &str) {
         self.needs_draw = true;
+        // A paste can't come from the keyboard while the window doesn't have it: those are
+        // files dropped from another window, and the pane under the mouse takes them.
+        if !self.window_focused
+            && self.modal.is_none()
+            && self.ask.is_none()
+            && let Some(paths) = dropped_files(text)
+        {
+            let what = self.describe(&paths);
+            self.message = Some(format!("Point at a pane to drop {what}. Esc cancels."));
+            self.dropped = paths;
+            return;
+        }
         match &mut self.modal {
             Some(Modal::Input { input, .. }) => input.insert(&text.replace(['\r', '\n'], " ")),
             Some(Modal::Pick {
@@ -4563,6 +4610,67 @@ impl App {
                 self.run_files_cmd(cmd);
             }
             None => {}
+        }
+    }
+
+    /// Dropped files land in the pane at `at`, or the focused one: Explorer moves them into
+    /// the folder there once asked, the Editor opens them, and the Terminal pane @-mentions
+    /// them to an agent or types their paths at a shell's prompt.
+    fn place_drop(&mut self, paths: Vec<PathBuf>, at: Option<(u16, u16)>) {
+        self.needs_draw = true;
+        self.message = None;
+        let pane =
+            (at.and_then(|(column, row)| self.areas.pane_at(column, row))).unwrap_or(self.focus);
+        self.set_focus(pane);
+        match pane {
+            Focus::Files => {
+                let dir = match at {
+                    Some((_, row)) if self.left == 0 => self.files.drop_dir_at(row),
+                    _ => self.files.target_dir(),
+                };
+                self.set_left(0);
+                // Not where it already is, and not into itself.
+                let paths: Vec<PathBuf> = (paths.into_iter())
+                    .filter(|path| path.parent() != Some(dir.as_path()))
+                    .filter(|path| !dir.starts_with(path))
+                    .collect();
+                if paths.is_empty() {
+                    self.message = Some("Already there".to_owned());
+                } else {
+                    self.run_files_cmd(FilesCmd::Move(paths, dir));
+                }
+            }
+            Focus::Editor => {
+                let (dirs, files): (Vec<_>, Vec<_>) =
+                    paths.into_iter().partition(|path| path.is_dir());
+                for file in files {
+                    self.open_file(&file);
+                }
+                if !dirs.is_empty() {
+                    self.message = Some("Folders don't open in the Editor".to_owned());
+                }
+            }
+            Focus::Claude => {
+                if let Some((column, row)) = at {
+                    self.claude.activate_at(column, row);
+                }
+                if self.claude.active_kind() != Some(Kind::Shell) {
+                    return self.mention_files(&paths);
+                }
+                let cwd = self.claude.active_cwd();
+                let words: Vec<String> = (paths.iter())
+                    .map(|path| {
+                        let shown = cwd.as_deref().and_then(|cwd| path.strip_prefix(cwd).ok());
+                        let shown = shown
+                            .filter(|shown| !shown.as_os_str().is_empty())
+                            .unwrap_or(path);
+                        let shown = shown.to_string_lossy();
+                        shlex::try_quote(&shown)
+                            .map_or_else(|_| shown.to_string(), |quoted| quoted.into_owned())
+                    })
+                    .collect();
+                self.claude.paste(&(words.join(" ") + " "));
+            }
         }
     }
 
