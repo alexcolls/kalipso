@@ -198,8 +198,7 @@ per line: the keys, two spaces, then what they do. `"text"` in place of keys is 
 Each tutorial's video in `site/videos/` is recorded from the real Kalipso window by `site/record.ts`,
 which presses the keys of the scene with the tutorial's name in `site/scenes.ts`. It runs the window on
 a hidden X screen, so it needs Linux with Kalipso installed, `Xvfb`, `xdotool`, `ffmpeg` (with libass)
-and the Fira Code font. Claude Code is the real one, with a sandboxed home and a dummy key: a small
-server stands in for the Claude API and answers with the scene's scripted replies.
+and the Fira Code font.
 
 It uses the installed Kalipso desktop app and the `kalipso-cli` on PATH; `KALIPSO_LIB` and
 `KALIPSO_CLI` point it at others, such as a fresh `target/release/kalipso-cli`.
