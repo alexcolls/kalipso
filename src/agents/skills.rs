@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use unicode_width::UnicodeWidthStr;
 
-use crate::editor::write_atomic;
-use crate::term::Running;
+use crate::panes::editor::write_atomic;
+use crate::panes::term::Running;
 
 /// Where an agent turns one skill off, in a file under HOME.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -836,5 +836,5 @@ fn cut(text: &str, width: usize) -> String {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/skills.rs"]
+#[path = "../../tests/unit/skills.rs"]
 mod tests;

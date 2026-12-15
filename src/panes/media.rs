@@ -20,7 +20,7 @@ use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{CropOptions, FontSize, Resize, StatefulImage};
 
 use crate::app::Event;
-use crate::theme;
+use crate::ui::theme;
 
 /// The files opened as pictures rather than text.
 pub const EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
@@ -786,5 +786,5 @@ impl Viewer {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/media.rs"]
+#[path = "../../tests/unit/media.rs"]
 mod tests;

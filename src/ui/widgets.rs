@@ -126,7 +126,7 @@ const MORE: &str = "…";
 pub fn action_row(titles: &[&str], area: Rect) -> (Line<'static>, TabHits) {
     const GAP: u16 = 2;
     let key_style = Style::new()
-        .fg(crate::theme::accent())
+        .fg(crate::ui::theme::accent())
         .add_modifier(Modifier::BOLD);
     let label_style = Style::new().fg(Color::Gray);
     let widths: Vec<u16> = titles.iter().map(|title| title.width() as u16).collect();

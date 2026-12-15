@@ -73,7 +73,7 @@ pub fn login() -> std::io::Error {
 
 /// Where zsh's startup files go: by kalipso-cli's settings, the user's own.
 fn zdotdir() -> PathBuf {
-    let config = crate::lsp::default_config_path();
+    let config = crate::project::lsp::default_config_path();
     let base = config.parent().unwrap_or(Path::new("."));
     base.join("shell").join("zsh")
 }
@@ -91,5 +91,5 @@ fn write(dir: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/shell.rs"]
+#[path = "../../tests/unit/shell.rs"]
 mod tests;

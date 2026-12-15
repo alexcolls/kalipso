@@ -179,5 +179,5 @@ pub fn relaunch() -> io::Result<()> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/update.rs"]
+#[path = "../../tests/unit/update.rs"]
 mod tests;

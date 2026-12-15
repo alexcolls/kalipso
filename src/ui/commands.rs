@@ -598,5 +598,5 @@ pub fn named(name: &str) -> Option<&'static Command> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/commands.rs"]
+#[path = "../../tests/unit/commands.rs"]
 mod tests;

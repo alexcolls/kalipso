@@ -16,7 +16,7 @@ use std::thread;
 use serde_json::{Value, json};
 
 use crate::app::Event;
-use crate::editor::{Doc, write_atomic};
+use crate::panes::editor::{Doc, write_atomic};
 
 /// Removed from language servers' environment: they run code from the project.
 const SECRET_VARS: [&str; 5] = [
@@ -733,5 +733,5 @@ fn kill_group(pid: u32) {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/lsp.rs"]
+#[path = "../../tests/unit/lsp.rs"]
 mod tests;

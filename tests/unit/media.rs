@@ -1,4 +1,4 @@
-//! Unit tests for `src/media.rs`.
+//! Unit tests for `src/panes/media.rs`.
 
 use super::*;
 
