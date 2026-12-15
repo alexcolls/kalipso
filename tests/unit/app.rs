@@ -3709,3 +3709,73 @@ fn an_update_answered_in_one_window_tab_goes_away_in_the_others() {
         "yes too, so a second install can't start"
     );
 }
+
+#[test]
+fn a_paste_is_dropped_files_only_when_it_names_nothing_but_files_that_exist() {
+    let dir = crate::test_support::dir("app-dropped-files");
+    let (spaced, plain) = (dir.join("a b.txt"), dir.join("c.txt"));
+    fs::write(&spaced, "").unwrap();
+    fs::write(&plain, "").unwrap();
+    // WezTerm escapes spaces, GNOME's terminals quote and add a space.
+    let wezterm = format!("{} {}", spaced.display(), plain.display()).replacen(' ', "\\ ", 1);
+    assert_eq!(dropped_files(&wezterm), Some(vec![spaced.clone(), plain]));
+    assert_eq!(
+        dropped_files(&format!("'{}' ", spaced.display())),
+        Some(vec![spaced])
+    );
+    assert_eq!(dropped_files("some words"), None);
+    assert_eq!(
+        dropped_files(&dir.join("gone.txt").display().to_string()),
+        None
+    );
+    assert_eq!(dropped_files(" "), None);
+}
+
+#[test]
+fn files_dropped_on_the_window_go_to_the_pane_the_mouse_moves_over() {
+    let (mut app, dir) = app_in("drop");
+    fs::create_dir(dir.join("src")).unwrap();
+    let outside = crate::test_support::dir("app-drop-outside");
+    let file = outside.join("a b.txt");
+    fs::write(&file, "dropped").unwrap();
+    let pasted = file.display().to_string().replace(' ', "\\ ");
+    let paste = |app: &mut App| app.handle(Event::Input(TermEvent::Paste(pasted.clone())));
+    app.files.refresh();
+    screen_text(&mut app);
+    let editor = app.areas.get(Focus::Editor);
+
+    app.set_focus(Focus::Editor);
+    paste(&mut app);
+    assert!(app.dropped.is_empty(), "the keyboard pastes text");
+
+    app.handle(Event::Input(TermEvent::FocusLost));
+    paste(&mut app);
+    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.dropped.is_empty() && app.editor.docs.is_empty());
+
+    paste(&mut app);
+    mouse(
+        &mut app,
+        MouseEventKind::Moved,
+        (editor.x + 5, editor.y + 5),
+    );
+    assert_eq!(
+        app.editor.docs[app.editor.active].path.as_deref(),
+        Some(file.as_path())
+    );
+
+    paste(&mut app);
+    let over_src = find_on_screen(&mut app, "src");
+    mouse(&mut app, MouseEventKind::Moved, over_src);
+    let Some(Modal::Confirm { title, .. }) = &app.modal else {
+        panic!("a move into the project wasn't asked");
+    };
+    assert!(title.ends_with("a b.txt into src/?"), "{title}");
+    type_text(&mut app, "y");
+    let moved = dir.join("src/a b.txt");
+    assert!(moved.is_file() && !file.exists());
+    assert_eq!(
+        app.editor.docs[app.editor.active].path.as_deref(),
+        Some(moved.as_path())
+    );
+}
