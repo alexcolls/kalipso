@@ -123,18 +123,25 @@ local function fit(window, pane)
 end
 wezterm.on('window-resized', fit)
 
+-- WezTerm's own tab bar starts hidden, as a window opens on tabs whose kalipso-cli draws them,
+-- and `follow` shows it, as base.lua has it, once the tab in front doesn't. A window shows before
+-- `follow` first runs, which would show both rows for a moment, then move everything up one.
+local tab_bar = config.enable_tab_bar ~= false
+config.enable_tab_bar = false
+-- The panes reopened for a project as Kalipso starts: their kalipso-cli draws the tabs once it
+-- runs, so until it says, the bar stays hidden.
+local starting = {}
+
 local function follow(window, pane)
   fit(window, pane) -- Also when the font's size changes, which isn't a resize.
   local vars = pane:get_user_vars()
   local overrides = window:get_config_overrides() or {}
   local front, drawn = window:active_tab(), false
   for _, each in ipairs(front and front:panes() or {}) do
-    drawn = drawn or each:get_user_vars().KALIPSO_TABS == '1'
+    local tabs = each:get_user_vars().KALIPSO_TABS
+    drawn = drawn or tabs == '1' or (tabs == nil and starting[each:pane_id()] == true)
   end
-  local bar = nil -- base.lua's.
-  if drawn then
-    bar = false
-  end
+  local bar = tab_bar and not drawn
   if overrides.enable_tab_bar ~= bar then
     overrides.enable_tab_bar = bar
     window:set_config_overrides(overrides)
@@ -182,6 +189,18 @@ local leaving -- Set when kalipso-cli quits them all, to keep the tabs they were
 -- Each pane's tab as last written down, and the tabs closed since Kalipso started, the last last,
 -- for Ctrl+Shift+R. A project's tab keeps its folder while its kalipso-cli quits, see below.
 local seen, closed = {}, {}
+
+-- Writes `windows` down as the record, if they changed.
+local function write(windows)
+  local json = wezterm.json_encode(windows)
+  local file = json ~= written and io.open(record .. '.tmp', 'w')
+  if file then
+    file:write(json)
+    file:close()
+    os.rename(record .. '.tmp', record)
+    written = json
+  end
+end
 
 -- Writes down the tabs as they are now, each with the title its tab shows and, for a project,
 -- what its agents are doing, for kalipso-cli to draw them. Run on status updates, about once a
@@ -240,14 +259,7 @@ local function remember()
       seen[id] = tab
     end
   end
-  local json = wezterm.json_encode(windows)
-  local file = json ~= written and io.open(record .. '.tmp', 'w')
-  if file then
-    file:write(json)
-    file:close()
-    os.rename(record .. '.tmp', record)
-    written = json
-  end
+  write(windows)
 end
 
 -- How to open a tab written down by `remember` again: a project's kalipso-cli in its folder,
@@ -539,30 +551,38 @@ if unix then
       saved = ok and type(windows) == 'table' and windows or {}
     end
     -- A project's second tab, as a duplicate, starts afresh again.
-    local opened, roots = false, {}
+    local opened, roots = {}, {}
     for _, kept in ipairs(saved) do
-      local window, active
+      local window, first, active
+      local restored = { active = 0, tabs = {} }
       for index, tab in ipairs(kept.tabs or {}) do
         local spawn = spawn_of(tab, tab.root and roots[tab.root])
         if spawn then
-          local new
+          local new, pane
           if window then
-            new = window:spawn_tab(spawn)
+            new, pane = window:spawn_tab(spawn)
           else
-            new, _, window = wezterm.mux.spawn_window(spawn)
+            new, pane, window = wezterm.mux.spawn_window(spawn)
+            opened[#opened + 1] = restored
           end
           roots[tab.root or ''] = true
+          first = first or new
           if index - 1 == tonumber(kept.active) then
-            active = new
+            active, restored.active = new, #restored.tabs
           end
+          -- A new tab comes to the front: the one meant to be there stays, so the window doesn't
+          -- flick through them as they open.
+          (active or first):activate()
+          tab.pane = pane:pane_id()
+          starting[tab.pane] = tab.root ~= nil
+          restored.tabs[#restored.tabs + 1] = tab
+          -- Written as they open, with their new panes, for each kalipso-cli to find its tab
+          -- and draw them from its first frame.
+          write(opened)
         end
       end
-      if window then
-        (active or window:tabs()[1]):activate()
-        opened = true
-      end
     end
-    if not opened then
+    if #opened == 0 then
       wezterm.mux.spawn_window(cmd or {})
     end
   end)
