@@ -183,6 +183,18 @@ local leaving -- Set when kalipso-cli quits them all, to keep the tabs they were
 -- for Ctrl+Shift+R. A project's tab keeps its folder while its kalipso-cli quits, see below.
 local seen, closed = {}, {}
 
+-- Writes `windows` down as the record, if they changed.
+local function write(windows)
+  local json = wezterm.json_encode(windows)
+  local file = json ~= written and io.open(record .. '.tmp', 'w')
+  if file then
+    file:write(json)
+    file:close()
+    os.rename(record .. '.tmp', record)
+    written = json
+  end
+end
+
 -- Writes down the tabs as they are now, each with the title its tab shows and, for a project,
 -- what its agents are doing, for kalipso-cli to draw them. Run on status updates, about once a
 -- second, so a tab closed is dropped and the tabs a closed window had stay written.
@@ -240,14 +252,7 @@ local function remember()
       seen[id] = tab
     end
   end
-  local json = wezterm.json_encode(windows)
-  local file = json ~= written and io.open(record .. '.tmp', 'w')
-  if file then
-    file:write(json)
-    file:close()
-    os.rename(record .. '.tmp', record)
-    written = json
-  end
+  write(windows)
 end
 
 -- How to open a tab written down by `remember` again: a project's kalipso-cli in its folder,
