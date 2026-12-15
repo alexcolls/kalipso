@@ -38,8 +38,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::style::Print;
@@ -134,6 +135,8 @@ fn main() -> ExitCode {
             stdout(),
             EnableMouseCapture,
             EnableBracketedPaste,
+            // A paste while the window is unfocused is files dropped on it from elsewhere.
+            EnableFocusChange,
             Print(USER_VAR_SET),
             Print(TITLE_PUSH),
             SetTitle("Kalipso")
@@ -190,6 +193,7 @@ fn release_terminal() -> io::Result<()> {
         stdout(),
         PopKeyboardEnhancementFlags,
         DisableBracketedPaste,
+        DisableFocusChange,
         DisableMouseCapture,
         Print(USER_VAR_CLEAR),
         Print(TITLE_POP)
