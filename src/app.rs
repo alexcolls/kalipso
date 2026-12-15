@@ -66,6 +66,8 @@ const SHOW_HIDDEN: &str = "Show dotfiles and ignored files";
 const AUTO_UPDATE: &str = "Check for updates every hour";
 /// The command whose row has a ✓ while zoomed.
 const ZOOM: &str = "Zoom the focused pane";
+/// The command whose row has a ✓ while the Terminal pane is split.
+const SPLIT_TERMINAL: &str = "Terminal pane: split in two, one tab above the other";
 const FULL_SCREEN: &str = "Full screen, and back to the small window";
 const SHOW_FILES: &str = "Show the Explorer";
 const SHOW_TERMINAL: &str = "Show the Terminal pane";
@@ -585,6 +587,9 @@ pub struct App {
     /// What the Kalipso window was last told of where Alt+←/→ would leave Kalipso, and how many
     /// times it was asked to do something, to tell each ask from the last.
     edge_sent: Option<&'static str>,
+    /// What the Kalipso window was last told of the half of the split Terminal pane that has the
+    /// focus, where Alt+↑/↓ stay in Kalipso rather than go to the window's splits.
+    half_sent: Option<&'static str>,
     /// Whether the Kalipso window was last told there are unsaved files, which its other tabs'
     /// "Quit Kalipso" warns of.
     unsaved_sent: Option<bool>,
@@ -705,6 +710,7 @@ impl App {
             // Off in tests, so they act the same inside the Kalipso window as outside it.
             in_window: !cfg!(test) && std::env::var_os("KALIPSO_APP").is_some(),
             edge_sent: None,
+            half_sent: None,
             unsaved_sent: None,
             agents_sent: [0; 4],
             window_asks: 0,
@@ -876,6 +882,7 @@ impl App {
                     "Next tab, on into the next pane",
                     "Previous tab, back into the previous pane",
                     ZOOM,
+                    SPLIT_TERMINAL,
                 ];
                 let mut items: Vec<String> = (panes.into_iter())
                     .filter_map(commands::named)
@@ -1378,6 +1385,8 @@ impl App {
             Some(percent == self.opacity)
         } else if item.starts_with(ZOOM) {
             Some(self.zoom)
+        } else if item.starts_with(SPLIT_TERMINAL) {
+            Some(self.claude.half().is_some())
         } else if item.starts_with(SHOW_FILES) {
             Some(!self.hide_files)
         } else if item == SHOW_TERMINAL {
@@ -3297,6 +3306,14 @@ impl App {
             self.edge_sent = Some(edge);
             self.to_terminal += &theme::user_var("KALIPSO_EDGE", edge);
         }
+        let half = match self.focus {
+            Focus::Claude => self.claude.half().unwrap_or_default(),
+            _ => "",
+        };
+        if self.in_window && self.half_sent != Some(half) {
+            self.half_sent = Some(half);
+            self.to_terminal += &theme::user_var("KALIPSO_SPLIT", half);
+        }
         let drawn = self.draws_window_tabs();
         if self.in_window && self.tabs_sent != Some(drawn) {
             self.tabs_sent = Some(drawn);
@@ -3474,7 +3491,10 @@ impl App {
         match key.code {
             KeyCode::Left => self.walk_tabs(-1),
             KeyCode::Right => self.walk_tabs(1),
-            // The panes sit in one row: nothing above or below.
+            // The panes sit in one row: only a split Terminal pane has a half above or below.
+            KeyCode::Up | KeyCode::Down if self.focus == Focus::Claude => {
+                self.claude.climb(key.code == KeyCode::Up)
+            }
             KeyCode::Up | KeyCode::Down => {}
             KeyCode::Char(digit @ '1'..='9') => self.show_tab(digit as usize - '1' as usize),
             KeyCode::Char('z') => self.zoom = !self.zoom,
@@ -4845,7 +4865,13 @@ impl App {
         let Some(selection) = &mut self.selection else {
             return;
         };
-        let rect = self.areas.get(selection.pane).inner(Margin::new(1, 1));
+        let pane = self.areas.get(selection.pane).inner(Margin::new(1, 1));
+        // In a split Terminal pane, only the text of the half the drag started in.
+        let (column, row) = selection.start;
+        let rect = match selection.pane {
+            Focus::Claude => self.claude.half_at(column, row).unwrap_or(pane),
+            _ => pane,
+        };
         if rect.is_empty() {
             return;
         }

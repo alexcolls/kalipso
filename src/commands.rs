@@ -302,6 +302,24 @@ pub const COMMANDS: &[Command] = &[
         &[(KeyCode::Right, SHIFT)],
     ),
     keys(
+        "Terminal pane: split in two, one tab above the other",
+        "Alt+-",
+        Pane(Focus::Claude),
+        &[(Char('-'), ALT)],
+    ),
+    keys(
+        "Terminal pane: the half above, when split",
+        "Alt+↑",
+        Pane(Focus::Claude),
+        &[(KeyCode::Up, ALT)],
+    ),
+    keys(
+        "Terminal pane: the half below, when split",
+        "Alt+↓",
+        Pane(Focus::Claude),
+        &[(KeyCode::Down, ALT)],
+    ),
+    keys(
         "Editor: save",
         "Ctrl+S",
         Pane(Focus::Editor),

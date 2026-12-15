@@ -1244,6 +1244,50 @@ fn layouts_show_hidden_panes_end_a_zoom_and_the_default_resets_everything() {
 }
 
 #[test]
+fn alt_minus_splits_the_terminal_pane_and_alt_arrows_go_between_its_halves() {
+    let mut app = test_app();
+    screen_text(&mut app); // Its first tab starts.
+    app.focus = Focus::Claude;
+    app.in_window = true;
+    app.to_terminal.clear();
+    app.handle(alt(KeyCode::Char('-')));
+    assert_eq!(app.claude.half(), Some("below"));
+    assert_eq!(app.is_set(SPLIT_TERMINAL), Some(true));
+    assert!(
+        (app.to_terminal).contains("SetUserVar=KALIPSO_SPLIT=YmVsb3c=\x07"),
+        "the window hears that Alt+↑ stays in Kalipso: {:?}",
+        app.to_terminal
+    );
+    app.handle(alt(KeyCode::Up));
+    assert_eq!((app.claude.active, app.claude.half()), (0, Some("above")));
+    app.handle(alt(KeyCode::Down));
+    assert_eq!(app.claude.half(), Some("below"));
+
+    app.to_terminal.clear();
+    app.focus = Focus::Editor;
+    app.handle(alt(KeyCode::Up));
+    assert_eq!(
+        app.claude.half(),
+        Some("below"),
+        "only in the Terminal pane"
+    );
+    assert!((app.to_terminal).contains("KALIPSO_SPLIT=\x07"));
+
+    app.open_popover(Popover::Layout);
+    let Some(Modal::Pick { items, .. }) = app.modal.take() else {
+        panic!("expected the Layout popover")
+    };
+    assert!(
+        items.contains(&format!("{SPLIT_TERMINAL}  Alt+-")),
+        "{items:?}"
+    );
+    app.run_command(commands::named(SPLIT_TERMINAL).unwrap());
+    assert_eq!(app.focus, Focus::Claude);
+    assert_eq!(app.is_set(SPLIT_TERMINAL), Some(false));
+    assert_eq!(app.claude.tabs.len(), 2, "both tabs stay open");
+}
+
+#[test]
 fn window_opacity_is_offered_in_the_kalipso_window_and_sent_to_it() {
     let mut app = test_app();
     let opacity_rows = |app: &mut App| {
