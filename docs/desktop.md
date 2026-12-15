@@ -125,7 +125,7 @@ Alt+5 to Alt+0 still switch themes there. kalipso-cli's own keys are in
 |---|---|
 | Alt+Shift+↑/↓/←/→ | Split: a terminal above, below, left or right of Kalipso, in the project's folder and Kalipso's theme. Also in F1 and the Layout popover |
 | Alt+←/→ | Kalipso's tabs, then on into the split beside it, as if its panes were more tabs. Coming back in lands on Kalipso's nearest tab |
-| Alt+↑/↓ | The split above or below |
+| Alt+↑/↓ | The split above or below. In a split Terminal pane, the other half first |
 | Ctrl+Shift+T | A new project tab, on the welcome: see [Several projects in one window](#several-projects-in-one-window) |
 | Ctrl+Shift+R / Ctrl+Shift+D / Ctrl+Shift+W | Reopen the project tab closed last / duplicate the tab in front / close it: see [The tab menu, and dragging](#the-tab-menu-and-dragging) |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous project tab (Ctrl+PgDn / Ctrl+PgUp too) |

@@ -538,6 +538,29 @@ fn a_markdown_preview_draws_its_pictures_in_place_of_their_alt_text() {
 }
 
 #[test]
+fn a_pdf_opens_a_page_at_a_time() {
+    if std::process::Command::new("pdftoppm")
+        .arg("-v")
+        .output()
+        .is_err()
+    {
+        return eprintln!("skipped: no pdftoppm");
+    }
+    let path = temp_dir("pdf").join("two.pdf");
+    crate::test_support::two_page_pdf(&path);
+    let mut editor = Editor::default();
+    editor.open(&path).unwrap();
+    assert!(editor.docs[0].textless() && editor.read_only() && editor.shows_picture());
+    assert_eq!(editor.hints(), Some(PDF_HINTS));
+    let caption = |editor: &mut Editor| screen(editor, 30, 8)[7].clone();
+    assert!(caption(&mut editor).contains("Page 1 / 2"));
+    editor.on_key(with(KeyCode::PageDown, KeyModifiers::NONE), "");
+    assert!(caption(&mut editor).contains("Page 2 / 2"));
+    editor.on_key(with(KeyCode::Char('s'), KeyModifiers::CONTROL), "");
+    assert!(editor.docs[0].save_to(&path).is_err());
+}
+
+#[test]
 fn an_image_opens_as_a_picture_that_is_never_saved() {
     let dir = temp_dir("image");
     let path = dir.join("dot.png");
@@ -545,7 +568,7 @@ fn an_image_opens_as_a_picture_that_is_never_saved() {
     let before = fs::read(&path).unwrap();
     let mut editor = Editor::default();
     editor.open(&path).unwrap();
-    assert!(editor.docs[0].is_image() && editor.read_only() && editor.shows_picture());
+    assert!(editor.docs[0].textless() && editor.read_only() && editor.shows_picture());
     let caption = match editor.docs[0].preview.as_ref().map(|p| &p.drawn) {
         Some(Drawn::Picture(shown)) => shown.caption.clone(),
         _ => panic!("no picture"),

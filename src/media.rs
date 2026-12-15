@@ -1,10 +1,16 @@
-//! Pictures in the editor: image files, and the preview of an SVG.
+//! Pictures in the editor: image files, the preview of an SVG, a PDF's pages and videos.
 
-use std::path::Path;
-use std::sync::OnceLock;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
+use std::time::Instant;
 
+use crossterm::event::{KeyCode, MouseButton, MouseEventKind};
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageReader, RgbaImage};
+use image::{DynamicImage, ImageReader, RgbImage, RgbaImage};
 use ratatui::Frame;
 use ratatui::layout::{Rect, Size};
 use ratatui::style::Style;
@@ -13,6 +19,7 @@ use ratatui_image::picker::Picker;
 use ratatui_image::protocol::StatefulProtocol;
 use ratatui_image::{CropOptions, FontSize, Resize, StatefulImage};
 
+use crate::app::Event;
 use crate::theme;
 
 /// The files opened as pictures rather than text.
@@ -229,6 +236,553 @@ pub fn draw_rows(frame: &mut Frame, area: Rect, shown: &mut Shown, clip_top: boo
     };
     let image = StatefulImage::default().resize(Resize::Crop(Some(options)));
     frame.render_stateful_widget(image, area, &mut shown.protocol);
+}
+
+/// Why there is no picture, in its place.
+pub fn failed(frame: &mut Frame, area: Rect, err: &str) {
+    let text = Paragraph::new(format!("Can't draw this: {err}"))
+        .style(Style::new().fg(theme::MUTED))
+        .centered();
+    frame.render_widget(text, area);
+}
+
+/// The room in `area` for a picture with its caption under it, in pixels.
+fn room(area: Rect) -> (u32, u32) {
+    let (width, height) = cell_size();
+    (
+        u32::from(area.width) * u32::from(width.max(1)),
+        u32::from(area.height.saturating_sub(1)) * u32::from(height.max(1)),
+    )
+}
+
+/// `size` scaled to fit `room`, and no wider than `widest`, in whole pixels.
+fn fit((width, height): (f64, f64), room: (u32, u32), widest: f64) -> (u32, u32) {
+    let scale = (f64::from(room.0) / width)
+        .min(f64::from(room.1) / height)
+        .min(widest / width);
+    let pixels = |side: f64| (side * scale).round().max(1.0) as u32;
+    (pixels(width), pixels(height))
+}
+
+/// What a program prints. One that isn't installed says what it comes `from`.
+fn output(command: &mut Command, from: &str) -> Result<Vec<u8>, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let out = (command.stdin(Stdio::null()).output()).map_err(|err| match err.kind() {
+        std::io::ErrorKind::NotFound => format!("needs {program}, from {from}"),
+        _ => err.to_string(),
+    })?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let last = said.lines().map(str::trim).rfind(|line| !line.is_empty());
+        return Err(last.map_or_else(|| format!("{program} failed"), str::to_owned));
+    }
+    Ok(out.stdout)
+}
+
+/// A PDF page's size in points, whether it is turned a quarter, and its paper's name.
+#[derive(Debug, PartialEq)]
+struct Page {
+    width: f64,
+    height: f64,
+    turned: bool,
+    paper: String,
+}
+
+/// The pages `pdfinfo -f 1 -l N` lists, from lines such as `Page    1 size:  612 x 792 pts
+/// (letter)` and `Page    1 rot:   90`.
+fn parse_pdfinfo(text: &str) -> Vec<Page> {
+    let mut pages: Vec<Page> = Vec::new();
+    for line in text.lines() {
+        let Some((head, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if !head.starts_with("Page ") {
+            continue;
+        }
+        if head.ends_with(" size") {
+            let words: Vec<&str> = value.split_whitespace().collect();
+            let (Some(Ok(width)), Some(Ok(height))) = (
+                words.first().map(|w| w.parse::<f64>()),
+                words.get(2).map(|h| h.parse::<f64>()),
+            ) else {
+                continue;
+            };
+            let paper = match value.split_once('(') {
+                Some((_, name)) => name.trim_end_matches(')').to_owned(),
+                None => format!("{} × {} pt", width.round(), height.round()),
+            };
+            if width > 0.0 && height > 0.0 {
+                let turned = false; // Until its `rot` line says.
+                pages.push(Page {
+                    width,
+                    height,
+                    turned,
+                    paper,
+                });
+            }
+        } else if head.ends_with(" rot")
+            && let (Some(page), Ok(rot)) = (pages.last_mut(), value.parse::<i64>())
+        {
+            page.turned = rot.rem_euclid(180) == 90;
+        }
+    }
+    pages
+}
+
+/// A PDF, a page at a time, drawn by poppler's pdftoppm.
+pub struct Pdf {
+    path: PathBuf,
+    pages: Vec<Page>,
+    bytes: u64,
+    page: usize,
+    /// The page drawn and the room it was drawn for.
+    drawn: Option<(usize, (u32, u32))>,
+    /// Its picture, or why there is none.
+    shown: Result<Shown, String>,
+}
+
+impl Pdf {
+    pub fn open(path: &Path) -> Result<Pdf, String> {
+        // Not limited in size as text is: pdftoppm reads only the page it draws.
+        let bytes = size_of(path, u64::MAX)?;
+        let mut pdfinfo = Command::new("pdfinfo");
+        let info = output(
+            pdfinfo.args(["-f", "1", "-l", "1000000"]).arg(path),
+            "poppler",
+        )?;
+        let pages = parse_pdfinfo(&String::from_utf8_lossy(&info));
+        if pages.is_empty() {
+            return Err("it has no pages".into());
+        }
+        Ok(Pdf {
+            path: path.to_owned(),
+            pages,
+            bytes,
+            page: 0,
+            drawn: None,
+            shown: Err(String::new()),
+        })
+    }
+
+    /// Moves `delta` pages, no further than the first or the last.
+    fn turn(&mut self, delta: isize) {
+        self.page = (self.page.saturating_add_signed(delta)).min(self.pages.len() - 1);
+    }
+
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        if area.height < 2 {
+            return;
+        }
+        let key = (self.page, room(area));
+        if self.drawn != Some(key) {
+            self.drawn = Some(key);
+            self.shown = self.render(key.1);
+        }
+        match &mut self.shown {
+            Ok(shown) => draw(frame, area, shown),
+            Err(err) => failed(frame, area, err),
+        }
+    }
+
+    /// The page as large as fits `room` pixels, with a line saying which it is.
+    // ponytail: pdftoppm runs on the UI thread (~0.1 s a page), and again on every resize; draw
+    // pages on a thread if big ones make turning or dragging a border stutter.
+    fn render(&self, room: (u32, u32)) -> Result<Shown, String> {
+        let page = &self.pages[self.page];
+        // pdftoppm scales the page before it turns it.
+        let (width, height) = if page.turned {
+            let (height, width) = fit((page.height, page.width), room, f64::INFINITY);
+            (width, height)
+        } else {
+            fit((page.width, page.height), room, f64::INFINITY)
+        };
+        let number = (self.page + 1).to_string();
+        let (width, height) = (width.to_string(), height.to_string());
+        let mut pdftoppm = Command::new("pdftoppm");
+        pdftoppm
+            .args(["-png", "-singlefile", "-f", &number, "-l", &number])
+            .args(["-scale-to-x", &width, "-scale-to-y", &height])
+            .arg(&self.path);
+        let png = output(&mut pdftoppm, "poppler")?;
+        let image = image::load_from_memory(&png).map_err(|e| e.to_string())?;
+        let caption = format!(
+            "Page {number} / {} · {} · {}",
+            self.pages.len(),
+            page.paper,
+            human_size(self.bytes)
+        );
+        Ok(Shown::new(image, caption))
+    }
+}
+
+/// How many frames a second a video plays at, at most: each is a whole picture sent to the
+/// terminal.
+const FPS: u32 = 15;
+/// The widest a video plays, in pixels, for the same reason.
+const WIDEST: f64 = 960.0;
+/// How far ← and → wind a video, in seconds.
+const WIND: f64 = 5.0;
+
+/// What ffprobe says of a video: its picture's size as it shows, how long it is (0 if it
+/// doesn't say), its codec, and whether it has sound.
+#[derive(Debug, PartialEq)]
+struct Probe {
+    width: f64,
+    height: f64,
+    seconds: f64,
+    codec: String,
+    sound: bool,
+}
+
+/// The video in what `ffprobe -show_streams -show_format -of json` says.
+fn parse_probe(json: &str) -> Option<Probe> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let streams = value["streams"].as_array()?;
+    let video = streams.iter().find(|s| s["codec_type"] == "video")?;
+    let (mut width, mut height) = (video["width"].as_f64()?, video["height"].as_f64()?);
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    // A phone's video is stored on its side, and ffmpeg turns its frames upright.
+    let side_data = video["side_data_list"].as_array().into_iter().flatten();
+    let rotation = (side_data
+        .filter_map(|data| data["rotation"].as_i64())
+        .next())
+    .or_else(|| video["tags"]["rotate"].as_str()?.parse().ok());
+    if rotation.is_some_and(|degrees| degrees.rem_euclid(180) == 90) {
+        (width, height) = (height, width);
+    }
+    let seconds = [&value["format"]["duration"], &video["duration"]]
+        .into_iter()
+        .find_map(|duration| duration.as_str()?.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    Some(Probe {
+        width,
+        height,
+        seconds,
+        codec: video["codec_name"]
+            .as_str()
+            .unwrap_or("video")
+            .to_uppercase(),
+        sound: streams.iter().any(|s| s["codec_type"] == "audio"),
+    })
+}
+
+/// `seconds` as a clock: `3:07`, or `1:02:03`.
+fn clock(seconds: f64) -> String {
+    let s = seconds as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// A video, its frames made by ffmpeg and drawn as pictures, its sound played by ffplay.
+pub struct Video {
+    path: PathBuf,
+    probe: Probe,
+    bytes: u64,
+    /// Where it is, in seconds, or while it plays, where it started.
+    at: f64,
+    started: Option<Instant>,
+    /// ffmpeg making the frames, and ffplay playing the sound.
+    children: Vec<Child>,
+    /// The newest frame ffmpeg made, for the next draw to show.
+    latest: Arc<Mutex<Option<RgbImage>>>,
+    /// The room the last draw had, in pixels, which the frames are made to fit.
+    room: (u32, u32),
+    /// What the still frame shown was grabbed for: the room, and the time in milliseconds.
+    still: Option<((u32, u32), u64)>,
+    shown: Option<Shown>,
+    error: Option<String>,
+}
+
+impl Video {
+    pub fn open(path: &Path) -> Result<Video, String> {
+        let bytes = size_of(path, u64::MAX)?;
+        let mut ffprobe = Command::new("ffprobe");
+        let args = [
+            "-v",
+            "error",
+            "-show_streams",
+            "-show_format",
+            "-of",
+            "json",
+        ];
+        let json = output(ffprobe.args(args).arg(path), "ffmpeg")?;
+        let probe = parse_probe(&String::from_utf8_lossy(&json)).ok_or("it has no picture")?;
+        Ok(Video {
+            path: path.to_owned(),
+            probe,
+            bytes,
+            at: 0.0,
+            started: None,
+            children: Vec::new(),
+            latest: Arc::default(),
+            room: (0, 0),
+            still: None,
+            shown: None,
+            error: None,
+        })
+    }
+
+    fn playing(&self) -> bool {
+        self.started.is_some()
+    }
+
+    /// Where it is now, in seconds.
+    fn position(&self) -> f64 {
+        let at = self.at + self.started.map_or(0.0, |s| s.elapsed().as_secs_f64());
+        if self.probe.seconds > 0.0 {
+            at.min(self.probe.seconds)
+        } else {
+            at
+        }
+    }
+
+    /// The size of its frames: as large as fit the room, but no larger than it is.
+    fn frame_size(&self) -> (u32, u32) {
+        let widest = self.probe.width.min(WIDEST);
+        fit((self.probe.width, self.probe.height), self.room, widest)
+    }
+
+    fn toggle(&mut self, tx: Option<&SyncSender<Event>>) {
+        if self.playing() {
+            self.pause();
+        } else {
+            self.play(tx);
+        }
+    }
+
+    /// Plays from where it is, or from the start once it has ended. Each frame wakes `tx`.
+    fn play(&mut self, tx: Option<&SyncSender<Event>>) {
+        if self.probe.seconds > 0.0 && self.at >= self.probe.seconds - 0.1 {
+            self.at = 0.0;
+        }
+        let (width, height) = self.frame_size();
+        let at = format!("{:.3}", self.at);
+        let filter = format!("fps={FPS},scale={width}:{height}");
+        let frames = Command::new("ffmpeg")
+            .args(["-v", "error", "-nostdin", "-re", "-ss", &at, "-i"])
+            .arg(&self.path)
+            .args(["-an", "-sn", "-vf", &filter])
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let mut frames = match frames {
+            Ok(child) => child,
+            Err(err) => {
+                self.error = Some(format!("ffmpeg: {err}"));
+                return;
+            }
+        };
+        let Some(mut out) = frames.stdout.take() else {
+            return;
+        };
+        // A new place for frames: the reader of an ffmpeg stopped before can't show one late.
+        self.latest = Arc::default();
+        let (latest, tx) = (Arc::clone(&self.latest), tx.cloned());
+        thread::spawn(move || {
+            let mut frame = vec![0; width as usize * height as usize * 3];
+            while out.read_exact(&mut frame).is_ok() {
+                *latest.lock().unwrap() = RgbImage::from_raw(width, height, frame.clone());
+                // A screen that is behind skips frames.
+                if let Some(tx) = &tx {
+                    let _ = tx.try_send(Event::Frame);
+                }
+            }
+            // But the draw must see that it ended, by this reader letting go of its frames.
+            drop(latest);
+            if let Some(tx) = &tx {
+                let _ = tx.send(Event::Frame);
+            }
+        });
+        self.children.push(frames);
+        // ponytail: picture and sound are two programs started together, which can drift a few
+        // frames apart; play both from one ffmpeg if that shows. Without ffplay it plays silent.
+        if self.probe.sound
+            && !cfg!(test) // Tests play no sound on the machine's speakers.
+            && let Ok(sound) = Command::new("ffplay")
+                .args(["-v", "quiet", "-nodisp", "-autoexit", "-vn", "-ss", &at])
+                .arg(&self.path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+        {
+            self.children.push(sound);
+        }
+        self.started = Some(Instant::now());
+        self.error = None;
+    }
+
+    pub fn pause(&mut self) {
+        self.at = self.position();
+        self.started = None;
+        for mut child in self.children.drain(..) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Goes to `to` seconds, and goes on playing if it was.
+    fn seek(&mut self, to: f64, tx: Option<&SyncSender<Event>>) {
+        let playing = self.playing();
+        self.pause();
+        // Not to the very end, which has no frame to show.
+        let last = if self.probe.seconds > 0.0 {
+            (self.probe.seconds - 0.5).max(0.0)
+        } else {
+            f64::INFINITY
+        };
+        self.at = to.clamp(0.0, last);
+        if playing {
+            self.play(tx);
+        }
+    }
+
+    /// The frame where it is, fitted to the room.
+    fn grab(&self) -> Result<RgbImage, String> {
+        let (width, height) = self.frame_size();
+        let mut ffmpeg = Command::new("ffmpeg");
+        ffmpeg
+            .args([
+                "-v",
+                "error",
+                "-nostdin",
+                "-ss",
+                &format!("{:.3}", self.at),
+                "-i",
+            ])
+            .arg(&self.path)
+            .args(["-an", "-sn", "-frames:v", "1"])
+            .args(["-vf", &format!("scale={width}:{height}")])
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        let raw = output(&mut ffmpeg, "ffmpeg")?;
+        RgbImage::from_raw(width, height, raw).ok_or_else(|| "no frame there".to_owned())
+    }
+
+    // ponytail: frames are made for the room playing started in, so a pane made larger shows them
+    // small until the next pause or wind; start again at the new size if that matters.
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        if area.height < 2 {
+            return;
+        }
+        if self.playing() {
+            if let Some(image) = self.latest.lock().unwrap().take() {
+                let image = DynamicImage::ImageRgb8(image);
+                self.shown = Some(Shown::new(image, String::new()));
+            }
+            // The reader lets go of the frames when ffmpeg stops, at the end, which it can reach
+            // before the clock does: the next play starts again.
+            if Arc::strong_count(&self.latest) == 1 {
+                self.pause();
+                self.at = self.at.max(self.probe.seconds);
+            }
+        } else {
+            self.room = room(area);
+            let key = (self.room, (self.at * 1000.0) as u64);
+            if self.still != Some(key) {
+                self.still = Some(key);
+                match self.grab() {
+                    Ok(image) => {
+                        let image = DynamicImage::ImageRgb8(image);
+                        self.shown = Some(Shown::new(image, String::new()));
+                    }
+                    // At the very end there is no frame: the last one shown stays.
+                    Err(err) if self.shown.is_none() => self.error = Some(err),
+                    Err(_) => {}
+                }
+            }
+        }
+        // Not ▶ and ⏸, which terminals can draw as wide emoji.
+        let mark = if self.playing() { "▸" } else { "‖" };
+        let mut time = clock(self.position());
+        if self.probe.seconds > 0.0 {
+            time = format!("{time} / {}", clock(self.probe.seconds));
+        }
+        let caption = match &self.error {
+            Some(err) => format!("Can't play this: {err}"),
+            None => format!(
+                "{mark} {time} · {} × {} · {} · {}",
+                self.probe.width,
+                self.probe.height,
+                self.probe.codec,
+                human_size(self.bytes)
+            ),
+        };
+        let Some(shown) = &mut self.shown else {
+            return failed(frame, area, self.error.as_deref().unwrap_or("no picture"));
+        };
+        shown.caption = caption;
+        draw(frame, area, shown);
+    }
+}
+
+impl Drop for Video {
+    fn drop(&mut self) {
+        self.pause();
+    }
+}
+
+/// A file another program shows: a PDF's pages, or a video.
+pub enum Viewer {
+    Pdf(Pdf),
+    Video(Video),
+}
+
+impl Viewer {
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        match self {
+            Viewer::Pdf(pdf) => pdf.draw(frame, area),
+            Viewer::Video(video) => video.draw(frame, area),
+        }
+    }
+
+    /// Turns a PDF's pages, or plays, pauses and winds a video. Says whether `code` did.
+    pub fn key(&mut self, code: KeyCode, tx: Option<&SyncSender<Event>>) -> bool {
+        match self {
+            Viewer::Pdf(pdf) => pdf.turn(match code {
+                KeyCode::Left | KeyCode::Up | KeyCode::PageUp => -1,
+                KeyCode::Right | KeyCode::Down | KeyCode::PageDown | KeyCode::Char(' ') => 1,
+                KeyCode::Home => isize::MIN,
+                KeyCode::End => isize::MAX,
+                _ => return false,
+            }),
+            Viewer::Video(video) => match code {
+                KeyCode::Char(' ') => video.toggle(tx),
+                KeyCode::Left => video.seek(video.position() - WIND, tx),
+                KeyCode::Right => video.seek(video.position() + WIND, tx),
+                KeyCode::Home => video.seek(0.0, tx),
+                KeyCode::End => video.seek(video.probe.seconds, tx),
+                _ => return false,
+            },
+        }
+        true
+    }
+
+    /// The wheel turns a PDF's pages, and a click plays or pauses a video.
+    pub fn mouse(&mut self, kind: MouseEventKind, tx: Option<&SyncSender<Event>>) {
+        match (self, kind) {
+            (Viewer::Pdf(pdf), MouseEventKind::ScrollUp) => pdf.turn(-1),
+            (Viewer::Pdf(pdf), MouseEventKind::ScrollDown) => pdf.turn(1),
+            (Viewer::Video(video), MouseEventKind::Down(MouseButton::Left)) => video.toggle(tx),
+            _ => {}
+        }
+    }
+
+    /// Stops a video playing.
+    pub fn pause(&mut self) {
+        if let Viewer::Video(video) = self
+            && video.playing()
+        {
+            video.pause();
+        }
+    }
 }
 
 #[cfg(test)]

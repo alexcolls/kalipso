@@ -403,3 +403,108 @@ fn scroll_mode_moves_full_screen_programs() {
     assert!(sent.try_recv().is_err(), "Esc only leaves scroll mode");
     assert!(!scroll_mode);
 }
+
+#[test]
+fn alt_minus_splits_the_pane_and_a_tab_picked_goes_in_the_focused_half() {
+    let (tx, _rx) = mpsc::sync_channel(64);
+    let mut terms = Terminals::new(std::env::temp_dir(), tx);
+    terms.new_menu();
+    terms.new_menu();
+    terms.cycle(-1);
+    let alt_minus = KeyEvent::new(KeyCode::Char('-'), KeyModifiers::ALT);
+    terms.on_key(alt_minus).unwrap();
+    assert_eq!(terms.tabs.len(), 3, "a new tab, below");
+    let split = |tabs, focus| Some(Split { tabs, focus });
+    assert_eq!(terms.split, split([1, 3], 1));
+    assert_eq!(terms.half(), Some("below"));
+
+    terms.climb(true);
+    assert_eq!((terms.active, terms.half()), (0, Some("above")));
+    terms.climb(true);
+    assert_eq!(terms.active, 0, "nothing above the half above");
+    // Tab 2, in neither half, takes the place of the focused half's.
+    terms.cycle(1);
+    assert_eq!(terms.split, split([2, 3], 0));
+    terms.climb(false);
+    assert_eq!(terms.tabs[terms.active].number(), 3);
+    terms.new_menu();
+    assert_eq!(
+        terms.split,
+        split([2, 4], 1),
+        "a new tab opens in the focused half"
+    );
+
+    // Closing a tab the split shows makes the pane whole again, with the other half's tab.
+    terms.close_tab();
+    assert_eq!((terms.split, terms.half()), (None, None));
+    assert_eq!(terms.tabs[terms.active].number(), 2);
+    assert_eq!(terms.tabs.len(), 3);
+
+    // Alt+- again puts the split away, and both tabs stay open.
+    terms.on_key(alt_minus).unwrap();
+    assert!(terms.half().is_some());
+    terms.on_key(alt_minus).unwrap();
+    assert_eq!((terms.split, terms.tabs.len()), (None, 4));
+}
+
+#[test]
+fn each_half_draws_its_tab_and_the_mouse_goes_to_the_one_under_it() {
+    let (tx, _rx) = mpsc::sync_channel(64);
+    let (input, sent) = mpsc::channel();
+    let mut terms = Terminals::new(std::env::temp_dir(), tx);
+    terms.started = true;
+    terms.tabs.push(Tab::Run(Box::new(fake_term(input))));
+    terms.next_number = 2;
+    terms.tabs[0]
+        .term()
+        .parser
+        .process(b"above https://kalipso.sh");
+    terms.toggle_split();
+
+    let mut screen = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 12)).unwrap();
+    let mut draw = |terms: &mut Terminals| {
+        screen
+            .draw(|frame| assert!(terms.draw(frame, frame.area(), true).is_none()))
+            .unwrap();
+        let buffer = screen.backend().buffer().clone();
+        move |y: u16| -> String {
+            (0..40)
+                .map(|x| buffer[(x, y)].symbol().to_owned())
+                .collect()
+        }
+    };
+    // The tab row, then 5 rows above, the rule, and 5 rows below.
+    let row = draw(&mut terms);
+    assert!(row(1).starts_with("above https://kalipso.sh"), "{}", row(1));
+    assert_eq!(row(6), "─".repeat(40));
+    assert!(row(7).contains("What should this tab run?"), "{}", row(7));
+    assert_eq!(terms.tabs[0].term().size, (5, 40), "sized to its half");
+    assert_eq!(terms.half_at(3, 2), Some(Rect::new(0, 1, 40, 5)));
+    assert_eq!(terms.half_at(3, 6), None, "not on the rule");
+
+    assert_eq!(terms.url_at(10, 1).as_deref(), Some("https://kalipso.sh"));
+    let click = |column, row| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    // The wheel scrolls the tab under it, without moving the focus.
+    terms.tabs[0]
+        .term()
+        .parser
+        .process(b"\x1b[?1000h\x1b[?1006h");
+    let wheel = MouseEvent {
+        kind: MouseEventKind::ScrollUp,
+        ..click(2, 3)
+    };
+    terms.on_mouse(wheel).unwrap();
+    assert_eq!(sent.try_recv().unwrap(), b"\x1b[<64;3;3M");
+    assert_eq!(terms.half(), Some("below"));
+
+    terms.on_mouse(click(3, 2)).unwrap();
+    assert_eq!((terms.active, terms.half()), (0, Some("above")));
+    let row = draw(&mut terms);
+    assert!(row(7).contains("What should this tab run?"), "{}", row(7));
+    assert!(row(1).starts_with("above"), "each half keeps its tab");
+}
