@@ -102,6 +102,7 @@ uninstalling.
 | Alt+K | Mention the open file and its selected lines in Claude's prompt |
 | Ctrl+K | In the editor, ask Claude about the selection, or have it edit it or fix the line |
 | Alt+Z | Zoom the focused pane |
+| Alt+- | Split the Terminal pane in two, one tab above the other; Alt+↑ / Alt+↓ go between the halves |
 | Ctrl+B | Hide or show the Explorer |
 | `!` in Claude | Run a shell command |
 | Alt+O | Open another folder, or the footer's **Project** popover: a shell to `cd` into one, new, clone, run a task |

@@ -19,9 +19,9 @@ side by side, two of the same agent included. See
 ## Which keys does Kalipso take from my agents?
 
 Only a few, so each agent keeps its own: the Alt keys in [Global keys](cli.md#global-keys), Ctrl+Q
-and F1, plus Shift+←/→ to switch tabs and Alt+S for scroll mode. Everything else, Ctrl+P and Ctrl+B
-included, goes to the agent. Alt+T opens a Kalipso tab, so it doesn't toggle Claude Code's
-thinking. See [Keys in the Terminal pane](agents.md#keys-in-the-terminal-pane).
+and F1, plus Shift+←/→ to switch tabs, Alt+- to split the pane and Alt+S for scroll mode.
+Everything else, Ctrl+P and Ctrl+B included, goes to the agent. Alt+T opens a Kalipso tab, so it
+doesn't toggle Claude Code's thinking. See [Keys in the Terminal pane](agents.md#keys-in-the-terminal-pane).
 
 ## Can I start an agent by hand in a terminal tab?
 
