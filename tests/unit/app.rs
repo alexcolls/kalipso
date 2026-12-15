@@ -2,7 +2,7 @@
 //! they reach private items.
 
 use super::*;
-use crate::modal::fuzzy_score;
+use crate::ui::modal::fuzzy_score;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use std::sync::mpsc;
@@ -391,7 +391,7 @@ fn terminal_tabs_are_numbered_by_place_as_they_open_and_close() {
 
 #[test]
 fn alt_t_opens_a_tab_that_asks_what_to_run_in_it_and_shift_arrows_switch_tabs() {
-    use crate::term::Tab;
+    use crate::panes::term::Tab;
     let mut app = test_app();
     screen_text(&mut app);
     assert_eq!(app.claude.tabs.len(), 1, "the pane starts with Claude");
@@ -2195,7 +2195,7 @@ fn cursor_on_call(app: &mut App) {
         .doc()
         .unwrap()
         .buf
-        .set_cursor(crate::editor::Pos { line: 1, col }, false);
+        .set_cursor(crate::panes::editor::Pos { line: 1, col }, false);
 }
 
 #[test]
@@ -2354,7 +2354,7 @@ fn go_to_definition_converts_columns_and_shift_f12_comes_back() {
         .doc()
         .unwrap()
         .buf
-        .set_cursor(crate::editor::Pos { line: 2, col: 0 }, false);
+        .set_cursor(crate::panes::editor::Pos { line: 2, col: 0 }, false);
     press(&mut app, KeyCode::F(12), KeyModifiers::NONE);
     pump(&mut app, &rx, |app| {
         app.message.as_deref() == Some("No definition found.")
@@ -2368,7 +2368,7 @@ fn go_to_definition_converts_columns_and_shift_f12_comes_back() {
     let doc = app.editor.doc().unwrap();
     doc.buf.replace_all("elsewhere();\n");
     doc.buf
-        .set_cursor(crate::editor::Pos { line: 0, col: 0 }, false);
+        .set_cursor(crate::panes::editor::Pos { line: 0, col: 0 }, false);
     press(&mut app, KeyCode::F(12), KeyModifiers::NONE);
     pump(&mut app, &rx, |app| {
         app.editor.docs[app.editor.active].path.as_deref() == Some(other.as_path())
@@ -2396,7 +2396,7 @@ fn no_definition_says_when_the_server_is_still_loading() {
     });
     let doc = app.editor.doc().unwrap();
     doc.buf
-        .set_cursor(crate::editor::Pos { line: 1, col: 0 }, false);
+        .set_cursor(crate::panes::editor::Pos { line: 1, col: 0 }, false);
     press(&mut app, KeyCode::F(12), KeyModifiers::NONE);
     pump(&mut app, &rx, |app| {
         app.message
@@ -2412,7 +2412,7 @@ fn no_definition_says_when_the_server_is_still_loading() {
     let doc = app.editor.doc().unwrap();
     doc.buf.replace_all("done\nunknown_word\n");
     doc.buf
-        .set_cursor(crate::editor::Pos { line: 1, col: 0 }, false);
+        .set_cursor(crate::panes::editor::Pos { line: 1, col: 0 }, false);
     press(&mut app, KeyCode::F(12), KeyModifiers::NONE);
     pump(&mut app, &rx, |app| {
         app.message.as_deref() == Some("No definition found.")
@@ -3268,7 +3268,7 @@ fn new_projects_and_clones_go_next_to_this_one_and_open() {
 
 #[test]
 fn run_a_task_types_it_into_a_new_terminal_tab() {
-    use crate::term::Tab;
+    use crate::panes::term::Tab;
     let (mut app, dir, rx) = project_app("task");
     project_choose(&mut app, RUN_TASK);
     assert!(

@@ -1,9 +1,9 @@
-//! Unit tests for `src/claude.rs`. Compiled as its `tests` module through the `#[path]` there, so
+//! Unit tests for `src/agents/claude.rs`. Compiled as its `tests` module through the `#[path]` there, so
 //! they reach private items.
 
 use super::*;
 use crate::app::Event;
-use crate::term::{Kind, Term, spawn};
+use crate::panes::term::{Kind, Term, spawn};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

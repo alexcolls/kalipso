@@ -1,8 +1,8 @@
-//! Unit tests for `src/skills.rs`. Compiled as its `tests` module through the `#[path]` there, so
+//! Unit tests for `src/agents/skills.rs`. Compiled as its `tests` module through the `#[path]` there, so
 //! they reach private items.
 
 use super::*;
-use crate::term::Kind;
+use crate::panes::term::Kind;
 
 /// A fresh HOME (with Claude Code's folder in it) and project, under the temp folder.
 fn dirs(name: &str) -> (Dirs, PathBuf) {
@@ -248,7 +248,7 @@ fn lists_the_tabs_then_the_active_tabs_agent_first() {
         session: None,
         active,
     };
-    let codex = Kind::Agent(&crate::claude::AGENTS[0]);
+    let codex = Kind::Agent(&crate::agents::claude::AGENTS[0]);
     let tabs = [
         tab(1, Kind::Shell, false),
         tab(2, Kind::Claude, false),

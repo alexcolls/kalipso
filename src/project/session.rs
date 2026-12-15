@@ -7,12 +7,12 @@ use std::time::SystemTime;
 
 use serde_json::{Value, json};
 
-use crate::editor::{Editor, Pos};
-use crate::term::{Kind, Terminals};
+use crate::panes::editor::{Editor, Pos};
+use crate::panes::term::{Kind, Terminals};
 
 /// Where `root`'s session is saved: in a folder next to Kalipso's settings file, `config`.
 pub fn file(config: &Path, root: &Path) -> PathBuf {
-    let name = format!("{}.json", crate::claude::folder_name(root));
+    let name = format!("{}.json", crate::agents::claude::folder_name(root));
     config.with_file_name("sessions").join(name)
 }
 
@@ -171,5 +171,5 @@ pub fn restore(
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/session.rs"]
+#[path = "../../tests/unit/session.rs"]
 mod tests;

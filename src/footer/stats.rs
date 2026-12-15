@@ -16,7 +16,7 @@ use ignore::WalkBuilder;
 use sysinfo::{Disks, Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 use crate::app::Event;
-use crate::git;
+use crate::repo::git;
 
 /// Bigger files aren't read, as in the search.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -635,5 +635,5 @@ fn cut(text: &str, width: usize) -> String {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/stats.rs"]
+#[path = "../../tests/unit/stats.rs"]
 mod tests;

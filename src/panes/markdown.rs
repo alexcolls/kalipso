@@ -11,8 +11,8 @@ use syntect::easy::HighlightLines;
 use syntect::util::LinesWithEndings;
 use unicode_width::UnicodeWidthStr;
 
-use crate::editor::{syntax, syntax_for_token, to_style};
-use crate::theme;
+use crate::panes::editor::{syntax, syntax_for_token, to_style};
+use crate::ui::theme;
 
 /// A picture from the project, for the preview to draw over its alt text's lines.
 #[derive(Debug, PartialEq)]
@@ -549,5 +549,5 @@ fn wrap(spans: &[Span<'static>], room: usize) -> Vec<Vec<Span<'static>>> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/markdown.rs"]
+#[path = "../../tests/unit/markdown.rs"]
 mod tests;

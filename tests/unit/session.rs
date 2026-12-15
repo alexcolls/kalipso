@@ -1,4 +1,4 @@
-//! Unit tests for `src/session.rs`. Compiled as its `tests` module through the `#[path]` there, so
+//! Unit tests for `src/project/session.rs`. Compiled as its `tests` module through the `#[path]` there, so
 //! they reach private items.
 
 use std::time::{Duration, SystemTime};

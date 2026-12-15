@@ -21,10 +21,11 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::Event;
-use crate::git::{Mark, line_marks};
-use crate::lsp::Diagnostic;
-use crate::ui::{Clicks, TabHits, tab_line};
-use crate::{markdown, media, theme};
+use crate::panes::{markdown, media};
+use crate::project::lsp::Diagnostic;
+use crate::repo::git::{Mark, line_marks};
+use crate::ui::theme;
+use crate::ui::widgets::{Clicks, TabHits, tab_line};
 
 const TAB_WIDTH: usize = 4;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -1764,7 +1765,7 @@ impl Editor {
         let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
             return Ok(None);
         };
-        let copy = crate::files::free_name(dir, name, false);
+        let copy = crate::panes::files::free_name(dir, name, false);
         // Unchanged, as a picture always is, its bytes are copied as they are.
         let written = match doc.buf.is_dirty() {
             false => std::fs::copy(path, &copy).map(drop),
@@ -2241,7 +2242,7 @@ impl Editor {
         self.ghost_rows = None;
         if self.docs.is_empty() {
             let hint = Paragraph::new("Ctrl+P finds a file by name. Alt+T starts a new one.")
-                .style(Style::new().fg(crate::theme::MUTED));
+                .style(Style::new().fg(crate::ui::theme::MUTED));
             frame.render_widget(hint, area);
             return;
         }
@@ -2458,5 +2459,5 @@ impl Editor {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/editor.rs"]
+#[path = "../../tests/unit/editor.rs"]
 mod tests;

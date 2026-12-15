@@ -14,7 +14,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-use crate::git;
+use crate::repo::git;
 
 /// Writes the commit messages, pull requests and the editor's answers: fast, and good at short
 /// text.
@@ -655,5 +655,5 @@ fn shell_word(text: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/changes.rs"]
+#[path = "../../tests/unit/changes.rs"]
 mod tests;

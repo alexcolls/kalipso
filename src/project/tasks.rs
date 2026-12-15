@@ -65,5 +65,5 @@ fn make_targets(makefile: &str) -> impl Iterator<Item = &str> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/tasks.rs"]
+#[path = "../../tests/unit/tasks.rs"]
 mod tests;

@@ -1,8 +1,8 @@
-//! Unit tests for `src/stats.rs`. Compiled as its `tests` module through the `#[path]` there, so
+//! Unit tests for `src/footer/stats.rs`. Compiled as its `tests` module through the `#[path]` there, so
 //! they reach private items.
 
 use super::*;
-use crate::git::tests::{repo, run};
+use crate::repo::git::tests::{repo, run};
 
 #[test]
 fn counts_the_code_and_reads_the_history() {

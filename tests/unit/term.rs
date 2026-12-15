@@ -1,4 +1,4 @@
-//! Unit tests for `src/term.rs`. Compiled as its `tests` module through the `#[path]` there, so
+//! Unit tests for `src/panes/term.rs`. Compiled as its `tests` module through the `#[path]` there, so
 //! they reach private items.
 
 use super::*;
@@ -93,7 +93,7 @@ fn the_launch_script_turns_the_install_question_on_and_off() {
 
 #[test]
 fn a_click_on_install_runs_the_installer() {
-    static FAKE: crate::claude::Agent = crate::claude::Agent {
+    static FAKE: crate::agents::claude::Agent = crate::agents::claude::Agent {
         label: "Fake",
         program: "kalipso-fake-agent",
         install: "mkdir -p \"$HOME/.local/bin\" && printf '#!/bin/sh\\necho fake agent $((40+2)); sleep 5\\n' >\"$HOME/.local/bin/kalipso-fake-agent\" && chmod +x \"$HOME/.local/bin/kalipso-fake-agent\"",
@@ -103,7 +103,7 @@ fn a_click_on_install_runs_the_installer() {
     let home = crate::test_support::dir("term-install");
     let env = [("HOME", home.to_str().unwrap()), ("PATH", "/usr/bin:/bin")]
         .map(|(key, value)| (key.to_owned(), value.to_owned()));
-    let command = crate::claude::agent(&FAKE, &home, &env, false);
+    let command = crate::agents::claude::agent(&FAKE, &home, &env, false);
     let (tx, rx) = mpsc::sync_channel(256);
     let mut term = spawn(command, Kind::Agent(&FAKE), 1, (24, 80), tx).unwrap();
     let read_until = |term: &mut Term, done: &dyn Fn(&Term) -> bool| {

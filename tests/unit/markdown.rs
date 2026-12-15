@@ -1,4 +1,4 @@
-//! Unit tests for `src/markdown.rs`.
+//! Unit tests for `src/panes/markdown.rs`.
 
 use super::*;
 

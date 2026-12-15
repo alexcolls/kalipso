@@ -621,5 +621,5 @@ fn hunks(a: &[String], b: &[String]) -> Vec<(usize, usize, usize, usize)> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/git.rs"]
+#[path = "../../tests/unit/git.rs"]
 pub mod tests;

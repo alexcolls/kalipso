@@ -3,7 +3,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
-use crate::git::{Commit, Ref};
+use crate::repo::git::{Commit, Ref};
 
 /// Each lane's color, so a branch keeps one as long as it runs.
 const COLORS: [Color; 6] = [
@@ -135,5 +135,5 @@ fn draw_row(
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/graph.rs"]
+#[path = "../../tests/unit/graph.rs"]
 mod tests;

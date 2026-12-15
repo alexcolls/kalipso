@@ -16,7 +16,7 @@ use ratatui::widgets::Paragraph;
 use tui_term::widget::{Cursor, PseudoTerminal};
 
 use crate::app::Event;
-use crate::ui::{Clicks, TabHits, tab_line};
+use crate::ui::widgets::{Clicks, TabHits, tab_line};
 
 pub const MENU_HINTS: &str = "↑↓ choose  Enter, 1-9 or a-d start  Esc close  Shift+←→ tabs";
 /// The keys that start each of Alt+T's choices, in order.
@@ -51,13 +51,13 @@ pub enum Status {
 pub enum Kind {
     Shell,
     Claude,
-    Agent(&'static crate::claude::Agent),
+    Agent(&'static crate::agents::claude::Agent),
 }
 
 impl Kind {
     /// In the order of Alt+T's menu.
     pub fn all() -> impl Iterator<Item = Kind> {
-        let agents = crate::claude::AGENTS.iter().map(Kind::Agent);
+        let agents = crate::agents::claude::AGENTS.iter().map(Kind::Agent);
         [Kind::Shell, Kind::Claude].into_iter().chain(agents)
     }
 
@@ -601,11 +601,11 @@ fn program(
             for (key, value) in env {
                 command.env(key, value);
             }
-            crate::shell::hook(&mut command);
+            crate::panes::shell::hook(&mut command);
             command
         }
-        Kind::Claude => crate::claude::launch(root, env, claude, conversation, prompt),
-        Kind::Agent(agent) => crate::claude::agent(agent, root, env, resume_last),
+        Kind::Claude => crate::agents::claude::launch(root, env, claude, conversation, prompt),
+        Kind::Agent(agent) => crate::agents::claude::agent(agent, root, env, resume_last),
     }
 }
 
@@ -788,7 +788,7 @@ pub struct Terminals {
     /// The conversation the next Claude tab continues, as after an update.
     pub resume: Option<String>,
     /// The agents whose next tab picks up its last session, while reopening saved tabs.
-    resume_last: Vec<&'static crate::claude::Agent>,
+    resume_last: Vec<&'static crate::agents::claude::Agent>,
     /// The model and effort new Claude tabs start with.
     pub model: String,
     pub effort: String,
@@ -818,8 +818,8 @@ impl Terminals {
             env: Vec::new(),
             resume: None,
             resume_last: Vec::new(),
-            model: crate::claude::DEFAULT.0.to_owned(),
-            effort: crate::claude::DEFAULT.1.to_owned(),
+            model: crate::agents::claude::DEFAULT.0.to_owned(),
+            effort: crate::agents::claude::DEFAULT.1.to_owned(),
             closed: Vec::new(),
             split: None,
             halves: None,
@@ -998,13 +998,13 @@ impl Terminals {
         let session = (kind == Kind::Claude).then(|| {
             let continued = prompt.is_none().then(|| self.resume.take()).flatten();
             (saved.or(continued))
-                .filter(|id| crate::claude::is_id(id))
-                .unwrap_or_else(crate::claude::new_id)
+                .filter(|id| crate::agents::claude::is_id(id))
+                .unwrap_or_else(crate::agents::claude::new_id)
         });
         let id = session.as_deref().unwrap_or_default();
-        let claude_dir = crate::ide::claude_dir();
-        let resume =
-            session.is_some() && crate::claude::conversation(&claude_dir, &self.root, id).is_file();
+        let claude_dir = crate::agents::ide::claude_dir();
+        let resume = session.is_some()
+            && crate::agents::claude::conversation(&claude_dir, &self.root, id).is_file();
         let resume_last = match kind {
             Kind::Agent(agent) => (self.resume_last.iter().position(|a| *a == agent))
                 .map(|index| self.resume_last.swap_remove(index))
@@ -1099,7 +1099,7 @@ impl Terminals {
     /// start.
     pub fn restore(&mut self, tabs: Vec<Saved>, active: usize) -> Option<String> {
         let mut error = None;
-        self.resume_last = crate::claude::AGENTS.iter().collect();
+        self.resume_last = crate::agents::claude::AGENTS.iter().collect();
         for (kind, session, name) in tabs {
             match self.start(kind, self.next_number, None, session) {
                 Ok(mut term) => {
@@ -1394,7 +1394,7 @@ impl Terminals {
             let hint = Paragraph::new(
                 "No tab open. Alt+T opens a terminal, Claude Code, Codex or another coding agent.",
             )
-            .style(Style::new().fg(crate::theme::MUTED));
+            .style(Style::new().fg(crate::ui::theme::MUTED));
             frame.render_widget(hint, area);
             return error;
         }
@@ -1433,7 +1433,7 @@ impl Terminals {
             let halves = [top, bottom];
             self.last_size = (halves[split.focus].height, body.width);
             let color = if focused {
-                crate::theme::accent()
+                crate::ui::theme::accent()
             } else {
                 Color::DarkGray
             };
@@ -1472,20 +1472,20 @@ impl Terminals {
 pub fn mark(status: Status) -> Span<'static> {
     let (icon, style) = match status {
         Status::Idle => return Span::raw(""),
-        Status::Working => ("●", Style::new().fg(crate::theme::accent())),
+        Status::Working => ("●", Style::new().fg(crate::ui::theme::accent())),
         Status::Blocked => (
             "?",
             (Style::new().fg(Color::Black).bg(Color::Yellow)).add_modifier(Modifier::BOLD),
         ),
-        Status::Done => ("✓", Style::new().fg(crate::theme::RISE)),
-        Status::Error => ("✗", Style::new().fg(crate::theme::FALL)),
+        Status::Done => ("✓", Style::new().fg(crate::ui::theme::RISE)),
+        Status::Error => ("✗", Style::new().fg(crate::ui::theme::FALL)),
     };
     Span::styled(icon, style)
 }
 
 /// The menu's chosen row and the Install button.
 pub fn button_style() -> Style {
-    (Style::new().bg(crate::theme::accent()).fg(Color::Black)).add_modifier(Modifier::BOLD)
+    (Style::new().bg(crate::ui::theme::accent()).fg(Color::Black)).add_modifier(Modifier::BOLD)
 }
 
 /// The new tab's question, in the middle of where the program will run. Returns where each
@@ -1598,5 +1598,5 @@ pub fn key_to_bytes(key: KeyEvent, application_cursor: bool) -> Vec<u8> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/term.rs"]
+#[path = "../../tests/unit/term.rs"]
 mod tests;
