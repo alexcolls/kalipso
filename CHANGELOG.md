@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.42.0](https://github.com/nexow-ai/kalipso/compare/v0.41.0...v0.42.0) (2026-12-15)
+
+### Features
+
+* **welcome:** switch from a shell, then Ctrl+O, as in the Project popover ([78885b8](https://github.com/nexow-ai/kalipso/commit/78885b88e632864a2b1bbb3f605d4603c2141949))
+
+### Bug Fixes
+
+* **app:** keep the Project popover's shell label a literal, which the site reads ([b2b8d6b](https://github.com/nexow-ai/kalipso/commit/b2b8d6b1e787682edf1a2e47082621970c073e19))
+
 ## [0.41.0](https://github.com/nexow-ai/kalipso/compare/v0.40.1...v0.41.0) (2026-12-15)
 
 ### Features

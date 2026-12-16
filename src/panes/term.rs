@@ -609,6 +609,12 @@ fn program(
     }
 }
 
+/// A shell that starts in `dir`, on its own rather than in a Terminal pane: the welcome's.
+pub fn shell_in(dir: &Path, tx: SyncSender<Event>) -> Result<Term, String> {
+    let command = program(Kind::Shell, dir, &[], ("", ""), ("", false), false, None);
+    spawn(command, Kind::Shell, 1, (24, 80), tx)
+}
+
 /// Starts `command` in a new terminal. `kind` and `number` name the tab until the program sets
 /// a title.
 pub fn spawn(
